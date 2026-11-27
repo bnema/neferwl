@@ -87,8 +87,9 @@ type connector struct {
 	mmW, mmH      int
 	modes         []modeInfo
 	encoders      []uint32
-	// edidBlob is the EDID property's blob ID (0: none). The kernel
-	// replaces the blob when it reads another EDID.
+	// edidBlob is the EDID property's blob ID (0: none). The kernel creates
+	// a new blob on every EDID update, even an identical one, so an
+	// unchanged ID only lets Scan skip a sysfs read: it proves nothing.
 	edidBlob uint32
 }
 

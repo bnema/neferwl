@@ -22,7 +22,7 @@ func runningCard(t *testing.T, monitor Monitor, blob uint32) (*Card, *mockkms, *
 	o.conn.name = "DP-1"
 	o.hdr.settings = domain.OutputHDRSettings{}.Normalized()
 	c := &Card{k: k, monitors: reader, info: domain.GPUInfo{Path: "/dev/dri/card1"}, log: logging.For(context.Background(), "drm"),
-		outputs: map[string]*Output{"DP-1": o}, edidBlobs: map[string]uint32{"DP-1": blob}, taken: map[uint32]bool{}}
+		outputs: map[string]*Output{"DP-1": o}, edidBlobs: map[string]uint32{"DP-1": blob}, monitorChanges: map[string]monitorCheck{}, taken: map[uint32]bool{}}
 	return c, k, reader, o
 }
 
@@ -48,10 +48,18 @@ func TestScanSwappedMonitorRetiresOutput(t *testing.T) {
 	if o.monitor != old {
 		t.Fatal("swap mutated the running output's monitor")
 	}
+	// While the stop is pending, later scans report the swap again without
+	// reading (or logging) it: the mock refuses a second read.
+	if r = scanConnector(t, c, k, o, 7); !slices.Equal(r.Swapped, []string{"DP-1"}) || len(r.Replaced) != 0 {
+		t.Fatalf("pending swap: %+v", r)
+	}
 	// The stopped output is released; the next scan opens the new monitor.
 	c.Release("DP-1")
 	if _, ok := c.edidBlobs["DP-1"]; ok {
 		t.Fatal("released output kept its EDID blob")
+	}
+	if _, ok := c.monitorChanges["DP-1"]; ok {
+		t.Fatal("released output kept its monitor change")
 	}
 }
 
@@ -62,9 +70,15 @@ func TestScanSameEDIDBlobSkipsSysfs(t *testing.T) {
 	if len(r.Swapped)+len(r.Removed)+len(r.Replaced)+len(r.Added) != 0 {
 		t.Fatalf("unchanged blob: %+v", r)
 	}
-	// Without a blob ID, a known monitor is not read again either.
-	if r = scanConnector(t, c, k, o, 0); len(r.Swapped)+len(r.Replaced) != 0 {
-		t.Fatalf("no blob: %+v", r)
+}
+
+func TestScanKnownMonitorWithoutBlobSkipsSysfs(t *testing.T) {
+	// The old EDID was readable; the connector now reports no blob ID.
+	c, k, _, o := runningCard(t, swapMonitor(1), 5)
+	for range 2 {
+		if r := scanConnector(t, c, k, o, 0); len(r.Swapped)+len(r.Removed)+len(r.Replaced) != 0 {
+			t.Fatalf("no blob: %+v", r)
+		}
 	}
 }
 
@@ -95,6 +109,10 @@ func TestScanEDIDReadableAfterOpenRestartsOutput(t *testing.T) {
 	if !slices.Equal(r.Replaced, []string{"DP-1"}) || len(r.Swapped)+len(r.Removed) != 0 {
 		t.Fatalf("identified: %+v", r)
 	}
+	// Pending restart: reported again without another read.
+	if r = scanConnector(t, c, k, o, 0); !slices.Equal(r.Replaced, []string{"DP-1"}) {
+		t.Fatalf("pending restart: %+v", r)
+	}
 }
 
 func TestScanTransientEDIDFailureKeepsOutput(t *testing.T) {
@@ -108,6 +126,20 @@ func TestScanTransientEDIDFailureKeepsOutput(t *testing.T) {
 	}
 	if o.monitor != monitor {
 		t.Fatal("transient failure changed the monitor")
+	}
+	if c.edidBlobs["DP-1"] != 5 {
+		t.Fatal("failed read recorded the new blob")
+	}
+	// A later successful read of the same monitor records the new blob.
+	reader.EXPECT().read("/dev/dri/card1", "DP-1").Return(monitor).Once()
+	if r := scanConnector(t, c, k, o, 6); len(r.Swapped)+len(r.Replaced) != 0 {
+		t.Fatalf("recovered read: %+v", r)
+	}
+	if c.edidBlobs["DP-1"] != 6 {
+		t.Fatalf("blob after successful read: %d", c.edidBlobs["DP-1"])
+	}
+	if r := scanConnector(t, c, k, o, 6); len(r.Swapped)+len(r.Replaced) != 0 {
+		t.Fatalf("matched blob: %+v", r)
 	}
 }
 

@@ -39,6 +39,9 @@ type Card struct {
 	// edidBlobs are the EDID blob IDs whose sysfs EDID matched each running
 	// output's monitor; owned by the goroutine that calls Scan.
 	edidBlobs map[string]uint32
+	// monitorChanges are monitor changes Scan reported for running outputs,
+	// until Release: the output is stopping, its EDID is not read again.
+	monitorChanges map[string]monitorCheck
 	// monitors reads connector EDIDs (nil: sysfs).
 	monitors monitorReader
 	// offWarned: connectors whose multi-GPU off warning was logged; owned
@@ -88,7 +91,7 @@ func OpenCard(fd int, info domain.GPUInfo, dev CardDevices, want Want, log, rend
 	if err != nil {
 		log.Info().Err(err).Str("card", path).Msg("GBM unavailable; the renderer allocates the output images")
 	}
-	card := &Card{alloc: alloc, fd: fd, info: info, dev: dev, want: want, log: log, renderLog: renderLog, crtcs: crtcs, outputs: map[string]*Output{}, leasable: map[string]connector{}, leases: map[uint32]leaseRecord{}, flips: flips, k: k, taken: map[uint32]bool{}, async: hasCap(fd, capAtomicAsync), cpuFences: fenceGate(fd, log)}
+	card := &Card{alloc: alloc, fd: fd, info: info, dev: dev, want: want, log: log, renderLog: renderLog, crtcs: crtcs, outputs: map[string]*Output{}, edidBlobs: map[string]uint32{}, monitorChanges: map[string]monitorCheck{}, leasable: map[string]connector{}, leases: map[uint32]leaseRecord{}, flips: flips, k: k, taken: map[uint32]bool{}, async: hasCap(fd, capAtomicAsync), cpuFences: fenceGate(fd, log)}
 	card.scanoutFormats = allPlaneFormats(k)
 	return card, nil
 }
@@ -215,9 +218,6 @@ func (c *Card) Scan() (ScanResult, error) {
 			continue
 		}
 		c.outputs[conn.name] = o
-		if c.edidBlobs == nil {
-			c.edidBlobs = map[string]uint32{}
-		}
 		c.edidBlobs[conn.name] = conn.edidBlob
 		r.Added = append(r.Added, o)
 	}
@@ -260,7 +260,12 @@ const (
 // checkMonitor reads the connector's EDID again only when its KMS blob
 // changed, or when the output opened without a readable EDID. A failed read
 // keeps the running output: only two valid, different fingerprints are a swap.
+// A failed read is retried by a later Scan (hotplug or config apply); none is
+// scheduled here. A reported change stands until Release.
 func (c *Card) checkMonitor(o *Output, conn connector) monitorCheck {
+	if check, ok := c.monitorChanges[conn.name]; ok {
+		return check
+	}
 	read := o.monitor.EDIDID == ""
 	if conn.edidBlob != 0 {
 		if prev, ok := c.edidBlobs[conn.name]; !ok || prev != conn.edidBlob {
@@ -274,12 +279,12 @@ func (c *Card) checkMonitor(o *Output, conn connector) monitorCheck {
 	check := compareMonitors(o.monitor, now)
 	switch check {
 	case monitorSame:
+		// Record the blob only once a valid EDID matched it: after a failed
+		// read, the next Scan reads again.
 		if now.EDIDID != "" && conn.edidBlob != 0 {
-			if c.edidBlobs == nil {
-				c.edidBlobs = map[string]uint32{}
-			}
 			c.edidBlobs[conn.name] = conn.edidBlob
 		}
+		return check
 	case monitorSwapped:
 		c.log.Info().Str("connector", conn.name).Msg("output monitor changed")
 		// Serial and EDID identity name one physical monitor: debug only.
@@ -288,6 +293,7 @@ func (c *Card) checkMonitor(o *Output, conn connector) monitorCheck {
 		c.log.Info().Str("connector", conn.name).Msg("output EDID readable")
 		c.log.Debug().Str("connector", conn.name).Str("serial", now.Serial).Str("edid_id", now.EDIDID).Msg("output monitor identity")
 	}
+	c.monitorChanges[conn.name] = check
 	return check
 }
 
@@ -366,6 +372,7 @@ func (c *Card) Release(name string) {
 	}
 	delete(c.outputs, name)
 	delete(c.edidBlobs, name)
+	delete(c.monitorChanges, name)
 }
 
 // Outputs returns the driven outputs.

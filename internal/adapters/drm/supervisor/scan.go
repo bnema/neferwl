@@ -42,39 +42,7 @@ func (run *outputsRun) scan() {
 			continue
 		}
 		run.leases.Publish(c)
-		stop := func(name string, restart bool) {
-			if r := run.set.Outs[name]; r != nil && run.cards[name] == c {
-				if _, ok := run.stopping[name]; !ok {
-					run.stopping[name] = restart
-					run.progress.Stopping(name)
-					r.Stop()
-				}
-			}
-		}
-		for _, name := range result.Removed {
-			run.log.Info().Str("connector", name).Msg("output unplugged")
-			stop(name, false)
-		}
-		for _, name := range result.Replaced {
-			run.log.Info().Str("connector", name).Msg("output mode change")
-			stop(name, true)
-		}
-		for _, name := range result.Swapped {
-			// Another monitor on the connector: core retires the old screen,
-			// then the scan after the stop announces the new monitor.
-			// A pending removal stays a removal; a pending restart becomes a
-			// swap, so core never keeps the screen for another monitor.
-			if restart, ok := run.stopping[name]; (!ok || restart) && run.set.Outs[name] != nil && run.cards[name] == c {
-				if run.swapped == nil {
-					run.swapped = map[string]bool{}
-				}
-				run.swapped[name] = true
-				if ok {
-					run.stopping[name] = false
-				}
-			}
-			stop(name, false)
-		}
+		run.stopScanned(c, result)
 		for _, o := range result.Added {
 			// Every physical lifetime gets the gate before any early exit:
 			// Close must not restore saved desktop, even on a name collision.
@@ -195,6 +163,43 @@ func (run *outputsRun) scan() {
 	run.publishInventory()
 	run.complete(run.progress.ScanError(errors.Join(scanErrors...)))
 	run.barrier()
+}
+
+// stopScanned stops the outputs a scan of c found removed, replaced or
+// swapped. An output already stopping keeps its stop; a swap still marks it
+// so its stop reopens the connector, and turns a pending restart into a
+// removal, so core never keeps the screen for another monitor.
+func (run *outputsRun) stopScanned(c *drmCard, result drm.ScanResult) {
+	stop := func(name string, restart bool) {
+		if r := run.set.Outs[name]; r != nil && run.cards[name] == c {
+			if _, ok := run.stopping[name]; !ok {
+				run.stopping[name] = restart
+				run.progress.Stopping(name)
+				r.Stop()
+			}
+		}
+	}
+	for _, name := range result.Removed {
+		run.log.Info().Str("connector", name).Msg("output unplugged")
+		stop(name, false)
+	}
+	for _, name := range result.Replaced {
+		// A new mode or HDR setting, or an EDID readable since the start.
+		run.log.Info().Str("connector", name).Msg("output restart")
+		stop(name, true)
+	}
+	for _, name := range result.Swapped {
+		if run.set.Outs[name] == nil || run.cards[name] != c {
+			continue
+		}
+		// Core retires the old screen, then the scan after the stop
+		// announces the new monitor.
+		run.swapped[name] = true
+		if _, ok := run.stopping[name]; ok {
+			run.stopping[name] = false
+		}
+		stop(name, false)
+	}
 }
 
 //hexcheck:ignore suspicious-business-logic-in-adapter Reads connected hardware heads and forwards the inventory to core policy.

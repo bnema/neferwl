@@ -152,10 +152,7 @@ func (run *outputsRun) stopLocalDeviceUsers(card *drmCard, name string, err erro
 	card.localLost = true
 	for n, c := range run.cards {
 		if c == card && n != name && run.set.Outs[n] != nil {
-			run.stopping[n] = false
-			delete(run.swapped, n) // a forced stop is a removal, not a swap
-			run.progress.Stopping(n)
-			run.set.Outs[n].Stop()
+			run.forceStop(n)
 		}
 	}
 }
@@ -169,6 +166,15 @@ func (run *outputsRun) beginRecovery(err error) {
 			r.Stop()
 		}
 	}
+}
+
+// forceStop stops a running output as removed (GPU unplug, local device
+// loss), overriding a pending restart or swap: its stop never reopens it.
+func (run *outputsRun) forceStop(name string) {
+	run.stopping[name] = false
+	delete(run.swapped, name)
+	run.progress.Stopping(name)
+	run.set.Outs[name].Stop()
 }
 
 func (run *outputsRun) finishRecovery() (error, bool) {
