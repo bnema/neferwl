@@ -97,7 +97,6 @@ type Core struct {
 	runtimeWake      chan struct{}
 	controlWaits     []controlWait
 	outputWaits      []outputWait
-	freshAdds        map[string]uint64 // per name: OutputAdded events for a name without a screen
 	waitState        domain.State      // evalWaits scratch for Until predicates
 	waitSeqs         map[string]uint64 // evalWaits scratch
 	controlWaitTimer ports.Timer
@@ -1474,12 +1473,7 @@ func (c *Core) Run(ctx context.Context) error {
 				}
 				c.hdrCaps[v.Output] = v.OutputHDRCaps
 			case ports.OutputAdded:
-				if c.screenIndex(v.Info.Name) < 0 {
-					if c.freshAdds == nil {
-						c.freshAdds = map[string]uint64{}
-					}
-					c.freshAdds[v.Info.Name]++
-				}
+				c.noteOutputWaits(v.Info.Name, false)
 				c.addScreen(v.Info)
 				// A drop.<output> entry may apply now.
 				c.sendDropWarnings()
@@ -1490,6 +1484,7 @@ func (c *Core) Run(ctx context.Context) error {
 			case ports.OutputRemoved:
 				// A drop target may be on the output going away.
 				c.abortDrag()
+				c.noteOutputWaits(v.Name, true)
 				c.removeScreen(v.Name)
 				if c.layerChanged {
 					c.setLayers(c.allLayers())

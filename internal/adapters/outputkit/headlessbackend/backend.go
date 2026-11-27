@@ -122,8 +122,12 @@ func Run(ctx context.Context, o BackendOptions, apply *core.OutputApply, ch rout
 			var err error
 			if req.Remove {
 				err = apply.RuntimeRemove(runtimeID, name)
-				// The runtime output ends here: a file declaration taking the
-				// name over is a new output, announced again by the next Sync.
+				// The runtime output's lifetime ends here, before the next Sync:
+				// a file declaration taking the name over starts a new lifetime
+				// with its own announcement. An owner error is only logged, as
+				// the lifetime stopped anyway and the removal itself stands. If
+				// that Sync fails, rollback restores the runtime entry and the
+				// next Sync starts a new lifetime for it, not the old one.
 				if err == nil {
 					if rerr := host.Remove(ctx, name); rerr != nil {
 						log.Warn().Err(rerr).Str("output", name).Msg("runtime output removal")

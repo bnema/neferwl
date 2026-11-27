@@ -29,13 +29,15 @@ type outputWait struct {
 	runtime  <-chan ports.OutputRuntimeResult
 	remove   bool
 	// replaced is a removal whose name a file declaration took over: the
-	// output never leaves, and the wait ends once core processed the fresh
-	// OutputAdded of the replacement, counted past freshAdds (the count when
-	// the request was sent, before the backend could remove anything).
-	replaced  bool
-	freshAdds uint64
-	output    string
-	reply     chan<- ports.ControlReply
+	// output never leaves, and the wait ends once core processed
+	// OutputRemoved then OutputAdded for that name, in that order, after the
+	// request (gone, back). A stale queued add without a removal before it
+	// does not count.
+	replaced bool
+	gone     bool
+	back     bool
+	output   string
+	reply    chan<- ports.ControlReply
 }
 
 // fillSeqs writes each named screen's last published scene sequence.
@@ -195,7 +197,7 @@ func (c *Core) evalOutputWait(pass *waitPass, w *outputWait) bool {
 		}
 	}
 	if w.replaced {
-		if c.freshAdds[w.output] <= w.freshAdds {
+		if !w.back {
 			return false
 		}
 		pass.reply(w.before, w.reply, ports.ControlReply{Done: domain.WaitCommitted})
@@ -206,6 +208,22 @@ func (c *Core) evalOutputWait(pass *waitPass, w *outputWait) bool {
 	}
 	pass.reply(w.before, w.reply, ports.ControlReply{Done: domain.WaitCommitted})
 	return true
+}
+
+// noteOutputWaits records an output event for pending removal waits of name:
+// removed is OutputRemoved, else OutputAdded.
+func (c *Core) noteOutputWaits(name string, removed bool) {
+	for i := range c.outputWaits {
+		w := &c.outputWaits[i]
+		if !w.remove || w.output != name {
+			continue
+		}
+		if removed {
+			w.gone = true
+		} else if w.gone {
+			w.back = true
+		}
+	}
 }
 
 // evalSceneWait reports whether w was answered.

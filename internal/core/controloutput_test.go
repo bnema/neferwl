@@ -105,12 +105,18 @@ func TestControlOutputRemoveReplaced(t *testing.T) {
 		if r := <-reply; r.Err != "" || len(r.State.Outputs) != 1 {
 			t.Fatal(r)
 		}
-		// Without an announcement the wait times out.
+		// A stale queued add of the old lifetime, without a removal before
+		// it, does not end the wait; without a replacement it times out.
 		control <- ports.ControlOutput{Name: "X", Remove: true, Caps: domain.CapAdmin, Reply: reply}
 		synctest.Wait()
 		req = <-runtime
+		output <- ports.OutputAdded{Info: domain.OutputInfo{Name: "X", Width: 300, Height: 80, Virtual: true}}
 		req.Reply <- ports.OutputRuntimeResult{Name: "X", Replaced: true}
 		req.Wake <- struct{}{}
+		synctest.Wait()
+		if len(reply) != 0 {
+			t.Fatal("stale add ended the wait")
+		}
 		time.Sleep(runtimeOutputTimeout)
 		synctest.Wait()
 		if r := <-reply; r.Err != ports.ControlErrTimeout {
