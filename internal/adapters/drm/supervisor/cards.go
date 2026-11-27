@@ -95,6 +95,7 @@ func (run *outputsRun) removeCard(name domain.CardName) {
 	run.b.dying[c] = td
 	for _, n := range names {
 		run.stopping[n] = false
+		delete(run.swapped, n) // a forced stop is a removal, not a swap
 		run.progress.Stopping(n)
 		run.set.Outs[n].Stop()
 	}

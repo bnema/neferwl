@@ -36,6 +36,11 @@ type Card struct {
 	scanoutFormats []domain.DMABufFormat
 	// outputs by connector name; owned by the goroutine that calls Scan.
 	outputs map[string]*Output
+	// edidBlobs are the EDID blob IDs whose sysfs EDID matched each running
+	// output's monitor; owned by the goroutine that calls Scan.
+	edidBlobs map[string]uint32
+	// monitors reads connector EDIDs (nil: sysfs).
+	monitors monitorReader
 	// offWarned: connectors whose multi-GPU off warning was logged; owned
 	// by the goroutine that calls Scan (app's DRM backend loop).
 	offWarned map[string]bool
@@ -138,15 +143,28 @@ func (c *Card) SetWant(w Want) {
 	c.want = w
 }
 
-// Scan compares connectors with the outputs driven now. It returns outputs to
-// start (newly connected, or with a new mode after Release), names of
-// outputs to stop because they are gone (disconnected or disabled), and
-// names to stop because they need a new mode. A stopped output must be
-// closed by its goroutine before its CRTC is reused: call Release.
-func (c *Card) Scan() (added []*Output, removed, replaced []string, err error) {
+// ScanResult lists the output changes found by Scan.
+type ScanResult struct {
+	// Added are outputs to start: newly connected, or reopened after Release.
+	Added []*Output
+	// Removed are outputs to stop because they are gone (disconnected or
+	// disabled).
+	Removed []string
+	// Replaced are outputs to stop and reopen for the same monitor: a new
+	// mode, new HDR settings, or an EDID that was unreadable at open.
+	Replaced []string
+	// Swapped are outputs whose connector now has another monitor. Stop
+	// them as removed, then scan again to open the new monitor.
+	Swapped []string
+}
+
+// Scan compares connectors with the outputs driven now. A stopped output
+// must be closed by its goroutine before its CRTC is reused: call Release.
+func (c *Card) Scan() (ScanResult, error) {
+	var r ScanResult
 	_, ids, err := c.k.resources()
 	if err != nil {
-		return nil, nil, nil, err
+		return r, err
 	}
 	seen := map[string]bool{}
 	available := map[string]connector{}
@@ -176,11 +194,19 @@ func (c *Card) Scan() (added []*Output, removed, replaced []string, err error) {
 		seen[conn.name] = true
 		mode := c.want.pickMode(conn)
 		if o := c.outputs[conn.name]; o != nil {
+			switch c.checkMonitor(o, conn) {
+			case monitorSwapped:
+				r.Swapped = append(r.Swapped, conn.name)
+				continue
+			case monitorIdentified:
+				r.Replaced = append(r.Replaced, conn.name)
+				continue
+			}
 			if !outputNeedsRestart(o, mode, c.want.HDR[conn.name]) {
 				o.updateExpansionPeak(c.want.HDR[conn.name].ExpansionPeakNits)
 				continue
 			}
-			replaced = append(replaced, conn.name)
+			r.Replaced = append(r.Replaced, conn.name)
 			continue
 		}
 		o, err := c.open(conn, mode)
@@ -189,7 +215,11 @@ func (c *Card) Scan() (added []*Output, removed, replaced []string, err error) {
 			continue
 		}
 		c.outputs[conn.name] = o
-		added = append(added, o)
+		if c.edidBlobs == nil {
+			c.edidBlobs = map[string]uint32{}
+		}
+		c.edidBlobs[conn.name] = conn.edidBlob
+		r.Added = append(r.Added, o)
 	}
 	for id, lease := range c.leases {
 		for _, name := range lease.names {
@@ -206,12 +236,74 @@ func (c *Card) Scan() (added []*Output, removed, replaced []string, err error) {
 	c.leasable = available
 	for name := range c.outputs {
 		if !seen[name] {
-			removed = append(removed, name)
+			r.Removed = append(r.Removed, name)
 		}
 	}
-	slices.Sort(removed)
-	slices.Sort(replaced)
-	return added, removed, replaced, nil
+	slices.Sort(r.Removed)
+	slices.Sort(r.Replaced)
+	slices.Sort(r.Swapped)
+	return r, nil
+}
+
+// monitorCheck is how the monitor on a running output's connector compares
+// with the one the output opened.
+type monitorCheck int
+
+const (
+	monitorSame monitorCheck = iota
+	// monitorIdentified: the EDID was unreadable at open and reads now.
+	monitorIdentified
+	// monitorSwapped: another monitor took the connector.
+	monitorSwapped
+)
+
+// checkMonitor reads the connector's EDID again only when its KMS blob
+// changed, or when the output opened without a readable EDID. A failed read
+// keeps the running output: only two valid, different fingerprints are a swap.
+func (c *Card) checkMonitor(o *Output, conn connector) monitorCheck {
+	read := o.monitor.EDIDID == ""
+	if conn.edidBlob != 0 {
+		if prev, ok := c.edidBlobs[conn.name]; !ok || prev != conn.edidBlob {
+			read = true
+		}
+	}
+	if !read {
+		return monitorSame
+	}
+	now := c.readMonitor(conn.name)
+	check := compareMonitors(o.monitor, now)
+	switch check {
+	case monitorSame:
+		if now.EDIDID != "" && conn.edidBlob != 0 {
+			if c.edidBlobs == nil {
+				c.edidBlobs = map[string]uint32{}
+			}
+			c.edidBlobs[conn.name] = conn.edidBlob
+		}
+	case monitorSwapped:
+		c.log.Info().Str("connector", conn.name).Msg("output monitor changed")
+		// Serial and EDID identity name one physical monitor: debug only.
+		c.log.Debug().Str("connector", conn.name).Str("old_serial", o.monitor.Serial).Str("old_edid_id", o.monitor.EDIDID).Str("serial", now.Serial).Str("edid_id", now.EDIDID).Msg("output monitor identity")
+	case monitorIdentified:
+		c.log.Info().Str("connector", conn.name).Msg("output EDID readable")
+		c.log.Debug().Str("connector", conn.name).Str("serial", now.Serial).Str("edid_id", now.EDIDID).Msg("output monitor identity")
+	}
+	return check
+}
+
+// compareMonitors compares an output's monitor with a fresh read. A fresh
+// read without an EDID fingerprint is a transient failure, never a change.
+func compareMonitors(old, now Monitor) monitorCheck {
+	if now.EDIDID == "" || now.EDIDHash == "" {
+		return monitorSame
+	}
+	if old.EDIDID == "" || old.EDIDHash == "" {
+		return monitorIdentified
+	}
+	if old.EDIDID != now.EDIDID || old.EDIDHash != now.EDIDHash {
+		return monitorSwapped
+	}
+	return monitorSame
 }
 
 // ConnectedHeads inventories physical connectors independently of the desired
@@ -239,7 +331,7 @@ func (c *Card) ConnectedHeads() ([]domain.OutputHead, error) {
 			h.Current = &m
 			h.Enabled = true
 		} else {
-			monitor := readMonitor(c.info.Path, conn.name)
+			monitor := c.readMonitor(conn.name)
 			h.Info = domain.OutputInfo{Name: conn.name, Make: monitor.Make, Model: monitor.Model, Serial: monitor.Serial, EDIDID: monitor.EDIDID, EDIDHash: monitor.EDIDHash, PhysicalW: conn.mmW, PhysicalH: conn.mmH}
 			if h.Info.Make == "Unknown" {
 				h.Info.Make = ""
@@ -256,6 +348,14 @@ func (c *Card) ConnectedHeads() ([]domain.OutputHead, error) {
 	return heads, nil
 }
 
+// readMonitor reads the monitor identity of a connector of this card.
+func (c *Card) readMonitor(connector string) Monitor {
+	if c.monitors == nil {
+		return readMonitor(c.info.Path, connector)
+	}
+	return c.monitors.read(c.info.Path, connector)
+}
+
 // Release forgets an output closed by its goroutine, freeing its CRTC and
 // planes for the next Scan.
 func (c *Card) Release(name string) {
@@ -265,6 +365,7 @@ func (c *Card) Release(name string) {
 		}
 	}
 	delete(c.outputs, name)
+	delete(c.edidBlobs, name)
 }
 
 // Outputs returns the driven outputs.

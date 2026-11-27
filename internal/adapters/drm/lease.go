@@ -58,7 +58,7 @@ func (c *Card) Leasable() []domain.LeaseConnector {
 		if !conn.connected || c.leasedName(conn.name) {
 			continue
 		}
-		m := readMonitor(c.info.Path, conn.name)
+		m := c.readMonitor(conn.name)
 		result = append(result, domain.LeaseConnector{Card: c.info.Path, Name: conn.name, Description: fmt.Sprintf("%s %s", m.Make, m.Model), ConnectorID: conn.id})
 	}
 	slices.SortFunc(result, func(a, b domain.LeaseConnector) int {

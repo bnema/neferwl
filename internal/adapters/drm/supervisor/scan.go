@@ -35,7 +35,7 @@ func (run *outputsRun) scan() {
 		w := run.want(run.currentConfig)
 		w.Device = c.Device()
 		c.SetWant(w)
-		added, removed, replaced, err := c.Scan()
+		result, err := c.Scan()
 		if err != nil {
 			run.log.Warn().Err(err).Str("card", c.Path()).Msg("scan connectors")
 			scanErrors = append(scanErrors, fmt.Errorf("scan %s: %w", c.Path(), err))
@@ -51,15 +51,31 @@ func (run *outputsRun) scan() {
 				}
 			}
 		}
-		for _, name := range removed {
+		for _, name := range result.Removed {
 			run.log.Info().Str("connector", name).Msg("output unplugged")
 			stop(name, false)
 		}
-		for _, name := range replaced {
+		for _, name := range result.Replaced {
 			run.log.Info().Str("connector", name).Msg("output mode change")
 			stop(name, true)
 		}
-		for _, o := range added {
+		for _, name := range result.Swapped {
+			// Another monitor on the connector: core retires the old screen,
+			// then the scan after the stop announces the new monitor.
+			// A pending removal stays a removal; a pending restart becomes a
+			// swap, so core never keeps the screen for another monitor.
+			if restart, ok := run.stopping[name]; (!ok || restart) && run.set.Outs[name] != nil && run.cards[name] == c {
+				if run.swapped == nil {
+					run.swapped = map[string]bool{}
+				}
+				run.swapped[name] = true
+				if ok {
+					run.stopping[name] = false
+				}
+			}
+			stop(name, false)
+		}
+		for _, o := range result.Added {
 			// Every physical lifetime gets the gate before any early exit:
 			// Close must not restore saved desktop, even on a name collision.
 			o.Security, o.Frames = run.ch.Security, run.ch.Frames

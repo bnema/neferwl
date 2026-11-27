@@ -87,6 +87,9 @@ type connector struct {
 	mmW, mmH      int
 	modes         []modeInfo
 	encoders      []uint32
+	// edidBlob is the EDID property's blob ID (0: none). The kernel
+	// replaces the blob when it reads another EDID.
+	edidBlob uint32
 }
 
 var connectorTypes = map[uint32]string{1: "VGA", 2: "DVI-I", 3: "DVI-D", 10: "DP", 11: "HDMI-A", 12: "HDMI-B", 7: "LVDS", 14: "eDP", 15: "Virtual", 16: "DSI", 17: "DPI", 20: "USB"}
@@ -228,6 +231,7 @@ func readConnector(fd int, id uint32) (connector, error) {
 		mmW: int(g2.mmW), mmH: int(g2.mmH),
 		modes:    modes[:min(int(g2.countModes), len(modes))],
 		encoders: encs[:min(int(g2.countEncoders), len(encs))],
+		edidBlob: uint32(props["EDID"][1]),
 	}, nil
 }
 

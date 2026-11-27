@@ -55,6 +55,11 @@ packages:
           dir: internal/adapters/drm
           pkgname: drm
           filename: cursor_images_mock_test.go
+      monitorReader:
+        config:
+          dir: internal/adapters/drm
+          pkgname: drm
+          filename: monitor_reader_mock_test.go
   github.com/bnema/neferwl/internal/adapters/seat:
     interfaces:
       disabler:

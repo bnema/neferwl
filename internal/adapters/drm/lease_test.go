@@ -70,15 +70,15 @@ func TestScanNonDesktopAndRevokeDisconnected(t *testing.T) {
 	c := &Card{k: k, info: domain.GPUInfo{Path: "/dev/dri/card-test"}, crtcs: []uint32{30}, outputs: map[string]*Output{}, leases: map[uint32]leaseRecord{7: {names: []string{"DP-1"}, crtcs: []uint32{30}, planes: []uint32{50}}}, want: Want{}, log: logging.For(context.Background(), "drm"), taken: map[uint32]bool{}}
 	k.EXPECT().resources().Return([]uint32{30}, []uint32{40}, nil).Once()
 	k.EXPECT().connector(uint32(40)).Return(conn, nil).Once()
-	added, _, _, err := c.Scan()
-	if err != nil || len(added) != 0 {
-		t.Fatalf("non-desktop output: %v %v", added, err)
+	r, err := c.Scan()
+	if err != nil || len(r.Added) != 0 {
+		t.Fatalf("non-desktop output: %v %v", r.Added, err)
 	}
 	k.EXPECT().resources().Return([]uint32{30}, []uint32{40}, nil).Once()
 	conn.connected = false
 	k.EXPECT().connector(uint32(40)).Return(conn, nil).Once()
 	k.EXPECT().revokeLease(uint32(7)).Return(nil)
-	_, _, _, err = c.Scan()
+	_, err = c.Scan()
 	if err != nil || !slices.Equal(c.FinishedLeases(), []uint32{7}) {
 		t.Fatalf("hotplug revoke: %v", err)
 	}

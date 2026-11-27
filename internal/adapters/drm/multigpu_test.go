@@ -23,9 +23,9 @@ func TestMultiGPUOffScan(t *testing.T) {
 	c := &Card{k: k, info: domain.GPUInfo{Path: "card1"}, dev: CardDevices{Render: dev, Local: func() (ports.RenderDevice, error) { return opener.Open(domain.GPUInfo{}) }, Mode: domain.MultiGPUOff}}
 	k.EXPECT().resources().Return([]uint32{30}, []uint32{40}, nil).Once()
 	k.EXPECT().connector(uint32(40)).Return(connector{id: 40, name: "DP-1", connected: true}, nil).Once()
-	added, _, _, err := c.Scan()
-	if err != nil || len(added) != 0 {
-		t.Fatalf("%v %v", added, err)
+	r, err := c.Scan()
+	if err != nil || len(r.Added) != 0 {
+		t.Fatalf("%v %v", r.Added, err)
 	}
 }
 

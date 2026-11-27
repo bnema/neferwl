@@ -22,6 +22,7 @@ func (run *outputsRun) onStopped(stopped routing.Stopped) (error, bool) {
 		err := run.virtuals.Remove(run.ctx, name)
 		// Remove joined this lifetime; later applies must not wait for it.
 		delete(run.stopping, name)
+		delete(run.swapped, name)
 		if run.ctx.Err() != nil {
 			return errors.Join(err, run.set.Wait()), true
 		}
@@ -63,6 +64,8 @@ func (run *outputsRun) onStopped(stopped routing.Stopped) (error, bool) {
 	run.beginRecovery(err)
 	restart := run.stopping[name]
 	delete(run.stopping, name)
+	swapped := run.swapped[name]
+	delete(run.swapped, name)
 	run.curs.Set(name, nil)
 	card := run.cards[name]
 	if card.removed && err != nil {
@@ -87,7 +90,8 @@ func (run *outputsRun) onStopped(stopped routing.Stopped) (error, bool) {
 		close(stopped)
 		delete(run.stopReady, name)
 	}
-	stopDecision := run.progress.Stopped(name, source, restart, err)
+	// A swapped monitor is replaced by the scan after its removal.
+	stopDecision := run.progress.Stopped(name, source, restart || swapped, err)
 	if run.policy.Recovering {
 		run.complete(stopDecision)
 		run.send(ports.OutputRemoved{Name: name})
@@ -104,6 +108,7 @@ func (run *outputsRun) onStopped(stopped routing.Stopped) (error, bool) {
 		run.log.Error().Err(err).Str("connector", name).Msg("output stopped")
 	}
 	restart = run.policy.RestartOutput(restart, err)
+	rescan := !restart && run.policy.RestartOutput(swapped, err)
 	// Release changes the enabled state in ConnectedHeads. Do not
 	// restart a failed or disabled output just to refresh inventory.
 	if restart {
@@ -125,6 +130,11 @@ func (run *outputsRun) onStopped(stopped routing.Stopped) (error, bool) {
 		}
 	}
 	run.send(ports.OutputRemoved{Name: name})
+	if rescan {
+		// Another monitor took the connector: core retired the old screen
+		// and its workspaces; the new monitor is announced as a new output.
+		run.scan()
+	}
 	running := map[string]domain.OutputInstance{}
 	for n := range run.set.Outs {
 		running[n] = run.readySources[n]
@@ -143,6 +153,7 @@ func (run *outputsRun) stopLocalDeviceUsers(card *drmCard, name string, err erro
 	for n, c := range run.cards {
 		if c == card && n != name && run.set.Outs[n] != nil {
 			run.stopping[n] = false
+			delete(run.swapped, n) // a forced stop is a removal, not a swap
 			run.progress.Stopping(n)
 			run.set.Outs[n].Stop()
 		}
@@ -154,6 +165,7 @@ func (run *outputsRun) beginRecovery(err error) {
 	if run.policy.OnOutputFailure(err) {
 		for n, r := range run.set.Outs {
 			run.stopping[n] = false
+			delete(run.swapped, n) // a forced stop is a removal, not a swap
 			r.Stop()
 		}
 	}

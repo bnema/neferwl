@@ -100,9 +100,9 @@ func TestExpansionPeakLiveUpdate(t *testing.T) {
 		scan := func(peak float64) {
 			t.Helper()
 			c.SetWant(Want{HDR: map[string]domain.OutputHDRSettings{"DP-1": {Enabled: true, SDRBrightness: 203, ExpansionPeakNits: peak}}})
-			added, removed, replaced, err := c.Scan()
-			if err != nil || len(added)+len(removed)+len(replaced) != 0 {
-				t.Fatalf("peak-only scan: added=%v removed=%v replaced=%v err=%v", added, removed, replaced, err)
+			r, err := c.Scan()
+			if err != nil || len(r.Added)+len(r.Removed)+len(r.Replaced)+len(r.Swapped) != 0 {
+				t.Fatalf("peak-only scan: %+v err=%v", r, err)
 			}
 		}
 		// A busy owner keeps only the newest request, without blocking Scan.

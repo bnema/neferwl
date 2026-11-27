@@ -35,6 +35,11 @@ type HDRMetadata struct {
 	MaxLuminance, MaxFrameAverage, MinLuminance     float64 // cd/m²; zero when unspecified
 }
 
+// monitorReader reads the monitor identity of a card's connector.
+type monitorReader interface {
+	read(card, connector string) Monitor
+}
+
 // readMonitor parses the connector's EDID from sysfs. Missing data yields "Unknown".
 func readMonitor(card, connector string) Monitor {
 	data, err := os.ReadFile(filepath.Join("/sys/class/drm", filepath.Base(card)+"-"+connector, "edid"))
