@@ -183,6 +183,11 @@ func (c *Core) evalOutputWait(pass *waitPass, w *outputWait) bool {
 				return true
 			}
 			w.output, w.runtime = result.Name, nil
+			if w.remove && result.Replaced {
+				// A file declaration took the name over: it never leaves.
+				pass.reply(w.before, w.reply, ports.ControlReply{Done: domain.WaitCommitted})
+				return true
+			}
 		default:
 			return false
 		}

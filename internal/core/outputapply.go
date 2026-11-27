@@ -39,6 +39,9 @@ type OutputApply struct {
 	headsDue   bool
 	warnings   []domain.OutputWarning
 	collisions map[string]bool
+	// runtimeCollisions lists file virtual declarations shadowed by a
+	// runtime output, warned once while they remain.
+	runtimeCollisions map[string]bool
 }
 
 func NewOutputApply(state *OutputOverrides) *OutputApply {
@@ -134,6 +137,7 @@ func (a *OutputApply) Finished(err error) (decision OutputApplyDecision) {
 	if err != nil {
 		if a.runtimeChange {
 			a.state.runtime = a.runtimePrevious
+			a.checkVirtuals()
 		}
 		cfg := a.state.Restore(a.previous)
 		a.setConfig(cfg)

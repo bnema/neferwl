@@ -51,10 +51,19 @@ func (o *OutputOverrides) Restore(previous map[string]domain.OutputConfig) domai
 	return o.Effective()
 }
 
-// Effective is the file configuration with the overrides applied.
+// Effective is the file configuration with the overrides applied. A runtime
+// output owns its name: a same-name file settings entry merges into it, and a
+// same-name file virtual declaration is ignored until the runtime output goes.
 func (o *OutputOverrides) Effective() domain.Config {
 	cfg := o.file
-	cfg.Outputs = append(slices.Clone(o.file.Outputs), o.runtime...)
+	runtime := slices.Clone(o.runtime)
+	for _, entry := range o.file.Outputs {
+		if i := slices.IndexFunc(runtime, func(v domain.OutputConfig) bool { return v.Name == entry.Name }); i >= 0 && !entry.Virtual {
+			runtime[i] = withFileSettings(runtime[i], entry)
+		}
+	}
+	outputs := slices.DeleteFunc(slices.Clone(o.file.Outputs), func(v domain.OutputConfig) bool { return o.runtimeName(v.Name) })
+	cfg.Outputs = append(outputs, runtime...)
 	// Virtual overrides also apply before a head is announced or after it stops.
 	for i, entry := range cfg.Outputs {
 		if override, ok := o.overrides[entry.Name]; entry.Virtual && ok {
@@ -78,15 +87,38 @@ func (o *OutputOverrides) Effective() domain.Config {
 	return cfg
 }
 
+// runtimeName reports whether a runtime-added output owns name.
+func (o *OutputOverrides) runtimeName(name string) bool {
+	return slices.ContainsFunc(o.runtime, func(v domain.OutputConfig) bool { return v.Name == name })
+}
+
+// withFileSettings applies the output.<name> settings of a file entry to a
+// runtime output. The runtime output keeps its identity, mode and enabled
+// state: the file entry does not declare it, so its mode or off is ignored.
+func withFileSettings(runtime, file domain.OutputConfig) domain.OutputConfig {
+	merged := runtime
+	merged.Scale, merged.Transform, merged.Anchor, merged.Primary = file.Scale, file.Transform, file.Anchor, file.Primary
+	merged.HDR, merged.SDRBrightness = file.HDR, file.SDRBrightness
+	merged.SDRExpand, merged.SDRExpandIntensity, merged.SDRExpandPeak, merged.SDRDecode = file.SDRExpand, file.SDRExpandIntensity, file.SDRExpandPeak, file.SDRDecode
+	merged.Inputs, merged.KeepFocus = slices.Clone(file.Inputs), file.KeepFocus
+	return merged
+}
+
 // Reload replaces the file configuration. Runtime overrides are dropped,
-// except modes of unchanged virtual entries. If only output scales changed
-// (a saved scale bind), all overrides stay and take the new file scales.
+// except modes of unchanged file virtual entries. If only output scales
+// changed (a saved scale bind), all overrides stay and take the new file
+// scales. Overrides of runtime outputs never follow a shadowed file
+// declaration: a full reload drops them.
 func (o *OutputOverrides) Reload(file domain.Config) domain.Config {
 	scales, onlyScales := scaleChanges(o.file, file)
 	old := o.file
 	o.file = file
 	if !onlyScales {
 		for name, entry := range o.overrides {
+			if o.runtimeName(name) {
+				delete(o.overrides, name)
+				continue
+			}
 			previous := slices.IndexFunc(old.Outputs, func(v domain.OutputConfig) bool { return v.Name == name && v.Virtual })
 			current := slices.IndexFunc(file.Outputs, func(v domain.OutputConfig) bool { return v.Name == name && v.Virtual })
 			if previous < 0 || current < 0 || !sameVirtualEntry(withoutKeepFocus(old.Outputs[previous]), withoutKeepFocus(file.Outputs[current])) {
@@ -203,11 +235,11 @@ func (o *OutputOverrides) Apply(req domain.OutputApply) (domain.Config, error) {
 	for _, h := range req.Heads {
 		entry, ok := o.overrides[h.Name]
 		if !ok {
-			index := slices.IndexFunc(o.file.Outputs, func(v domain.OutputConfig) bool { return v.Name == h.Name })
-			if index >= 0 {
-				entry = o.file.Outputs[index]
-			} else if index := slices.IndexFunc(o.runtime, func(v domain.OutputConfig) bool { return v.Name == h.Name }); index >= 0 {
-				entry = o.runtime[index]
+			// Without an override, the effective entry is the file or runtime one,
+			// with file settings merged into a runtime output.
+			effective := o.Effective().Outputs
+			if index := slices.IndexFunc(effective, func(v domain.OutputConfig) bool { return v.Name == h.Name }); index >= 0 {
+				entry = effective[index]
 			} else {
 				entry.Name = h.Name
 			}

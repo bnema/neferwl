@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/headless"
@@ -87,8 +88,10 @@ func Run(ctx context.Context, o BackendOptions, apply *core.OutputApply, ch rout
 		replies, replyNext := apply.ReplyOut(ch.Replies)
 		heads, headsNext := apply.HeadsOut(ch.Heads)
 		if pending, ok := runtimeReplies[replyNext.ID]; ok {
+			// A removed name the file declares again stays as a file output.
+			replaced := pending.Remove && replyNext.Err == nil && slices.ContainsFunc(apply.Virtuals(), func(v domain.OutputConfig) bool { return v.Name == pending.Name })
 			select {
-			case pending.Reply <- ports.OutputRuntimeResult{Name: pending.Name, Err: core.RuntimeOutputCode(replyNext.Err)}:
+			case pending.Reply <- ports.OutputRuntimeResult{Name: pending.Name, Err: core.RuntimeOutputCode(replyNext.Err), Replaced: replaced}:
 			default:
 			}
 			select {

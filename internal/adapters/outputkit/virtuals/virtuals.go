@@ -65,6 +65,13 @@ func (h *Host) Sync(ctx context.Context, want []domain.OutputConfig) error {
 		mode := modes[cfg.Name]
 		info := domain.OutputInfo{Name: cfg.Name, Virtual: true, EDIDID: cfg.EDIDID, Width: mode.Width, Height: mode.Height, RefreshMilli: mode.RefreshMilli}
 		current := h.outputs[cfg.Name]
+		if current != nil && current.head.Info.EDIDID != cfg.EDIDID {
+			// Another monitor identity on the same name is another monitor.
+			if err := h.Remove(ctx, cfg.Name); err != nil {
+				result = errors.Join(result, err)
+			}
+			current = nil
+		}
 		if current != nil {
 			select {
 			case <-h.set.Outs[cfg.Name].Done:

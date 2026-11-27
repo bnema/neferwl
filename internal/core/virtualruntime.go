@@ -64,7 +64,9 @@ func (a *OutputApply) RuntimeAdd(id uint64, name string, mode domain.OutputMode,
 }
 
 // RuntimeRemove removes only runtime-added outputs, never file declarations or
-// fixed heads. Reload keeps the runtime desired set independent of file edits.
+// fixed heads. Reload keeps the runtime desired set independent of file edits:
+// a runtime output stays removable when a file entry has its name, and a
+// shadowed file declaration takes effect again once it is gone.
 func (a *OutputApply) RuntimeRemove(id uint64, name string) error {
 	if a.running || a.pending {
 		return errors.New("output apply already pending")
@@ -73,14 +75,10 @@ func (a *OutputApply) RuntimeRemove(id uint64, name string) error {
 	if !a.state.Headless() || index < 0 {
 		return ErrRuntimeOutputForbidden
 	}
-	for _, o := range a.state.file.Outputs {
-		if o.Name == name {
-			return ErrRuntimeOutputForbidden
-		}
-	}
 	a.beginRuntime(id)
 	a.state.runtime = slices.Delete(slices.Clone(a.state.runtime), index, index+1)
 	delete(a.state.overrides, name)
+	a.checkVirtuals()
 	a.setConfig(a.state.Effective())
 	a.due(a.state.Effective())
 	return nil
