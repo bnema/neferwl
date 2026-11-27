@@ -28,8 +28,14 @@ type outputWait struct {
 	deadline time.Time
 	runtime  <-chan ports.OutputRuntimeResult
 	remove   bool
-	output   string
-	reply    chan<- ports.ControlReply
+	// replaced is a removal whose name a file declaration took over: the
+	// output never leaves, and the wait ends once core processed the fresh
+	// OutputAdded of the replacement, counted past freshAdds (the count when
+	// the request was sent, before the backend could remove anything).
+	replaced  bool
+	freshAdds uint64
+	output    string
+	reply     chan<- ports.ControlReply
 }
 
 // fillSeqs writes each named screen's last published scene sequence.
@@ -183,14 +189,17 @@ func (c *Core) evalOutputWait(pass *waitPass, w *outputWait) bool {
 				return true
 			}
 			w.output, w.runtime = result.Name, nil
-			if w.remove && result.Replaced {
-				// A file declaration took the name over: it never leaves.
-				pass.reply(w.before, w.reply, ports.ControlReply{Done: domain.WaitCommitted})
-				return true
-			}
+			w.replaced = w.remove && result.Replaced
 		default:
 			return false
 		}
+	}
+	if w.replaced {
+		if c.freshAdds[w.output] <= w.freshAdds {
+			return false
+		}
+		pass.reply(w.before, w.reply, ports.ControlReply{Done: domain.WaitCommitted})
+		return true
 	}
 	if _, exists := pass.seqs[w.output]; exists == w.remove {
 		return false

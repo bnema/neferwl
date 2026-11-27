@@ -6,6 +6,7 @@ import (
 	"github.com/bnema/neferwl/internal/ports"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 func TestControlOutputCompletion(t *testing.T) {
@@ -55,8 +56,8 @@ func TestControlOutputCompletion(t *testing.T) {
 	})
 }
 
-// A removal whose name a file declaration takes over completes on the
-// backend's answer: the output never leaves.
+// A removal whose name a file declaration takes over completes once core
+// processed the replacement's announcement, so the reply shows it.
 func TestControlOutputRemoveReplaced(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var cfg domain.Config
@@ -80,7 +81,39 @@ func TestControlOutputRemoveReplaced(t *testing.T) {
 		req.Reply <- ports.OutputRuntimeResult{Name: "X", Replaced: true}
 		req.Wake <- struct{}{}
 		synctest.Wait()
+		output <- ports.OutputRemoved{Name: "X"}
+		synctest.Wait()
+		if len(reply) != 0 {
+			t.Fatal("replied before the replacement was announced")
+		}
+		output <- ports.OutputAdded{Info: domain.OutputInfo{Name: "X", Width: 200, Height: 80, Virtual: true}}
+		synctest.Wait()
+		r := <-reply
+		if r.Err != "" || len(r.State.Outputs) != 1 || r.State.Outputs[0].Name != "X" {
+			t.Fatal(r)
+		}
+		// An announcement that follows the request counts even when core
+		// processes it before the backend's answer.
+		control <- ports.ControlOutput{Name: "X", Remove: true, Caps: domain.CapAdmin, Reply: reply}
+		synctest.Wait()
+		req = <-runtime
+		output <- ports.OutputRemoved{Name: "X"}
+		output <- ports.OutputAdded{Info: domain.OutputInfo{Name: "X", Width: 300, Height: 80, Virtual: true}}
+		req.Reply <- ports.OutputRuntimeResult{Name: "X", Replaced: true}
+		req.Wake <- struct{}{}
+		synctest.Wait()
 		if r := <-reply; r.Err != "" || len(r.State.Outputs) != 1 {
+			t.Fatal(r)
+		}
+		// Without an announcement the wait times out.
+		control <- ports.ControlOutput{Name: "X", Remove: true, Caps: domain.CapAdmin, Reply: reply}
+		synctest.Wait()
+		req = <-runtime
+		req.Reply <- ports.OutputRuntimeResult{Name: "X", Replaced: true}
+		req.Wake <- struct{}{}
+		time.Sleep(runtimeOutputTimeout)
+		synctest.Wait()
+		if r := <-reply; r.Err != ports.ControlErrTimeout {
 			t.Fatal(r)
 		}
 	})

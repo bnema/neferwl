@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/headless"
@@ -88,10 +87,8 @@ func Run(ctx context.Context, o BackendOptions, apply *core.OutputApply, ch rout
 		replies, replyNext := apply.ReplyOut(ch.Replies)
 		heads, headsNext := apply.HeadsOut(ch.Heads)
 		if pending, ok := runtimeReplies[replyNext.ID]; ok {
-			// A removed name the file declares again stays as a file output.
-			replaced := pending.Remove && replyNext.Err == nil && slices.ContainsFunc(apply.Virtuals(), func(v domain.OutputConfig) bool { return v.Name == pending.Name })
 			select {
-			case pending.Reply <- ports.OutputRuntimeResult{Name: pending.Name, Err: core.RuntimeOutputCode(replyNext.Err), Replaced: replaced}:
+			case pending.Reply <- ports.OutputRuntimeResult{Name: pending.Name, Err: core.RuntimeOutputCode(replyNext.Err), Replaced: replaced(host, pending, replyNext.Err)}:
 			default:
 			}
 			select {
@@ -125,6 +122,13 @@ func Run(ctx context.Context, o BackendOptions, apply *core.OutputApply, ch rout
 			var err error
 			if req.Remove {
 				err = apply.RuntimeRemove(runtimeID, name)
+				// The runtime output ends here: a file declaration taking the
+				// name over is a new output, announced again by the next Sync.
+				if err == nil {
+					if rerr := host.Remove(ctx, name); rerr != nil {
+						log.Warn().Err(rerr).Str("output", name).Msg("runtime output removal")
+					}
+				}
 			} else {
 				name, err = apply.RuntimeAdd(runtimeID, name, req.Mode, req.EDIDID)
 			}
@@ -234,4 +238,11 @@ func sendContinuous(ctx context.Context, writers map[string]chan ports.OutputCon
 	case <-ctx.Done():
 		return "", true
 	}
+}
+
+// replaced reports whether a successful removal left its name hosted for a
+// file declaration that took the name over. Fixed heads are not hosted, so a
+// declaration they hide is no replacement.
+func replaced(host *virtuals.Host, req ports.OutputRuntimeRequest, err error) bool {
+	return req.Remove && err == nil && host.Owns(req.Name)
 }

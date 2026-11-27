@@ -167,7 +167,7 @@ func scaleChanges(old, cur domain.Config) (map[string]float64, bool) {
 			c.Outputs[i].Scale = 0
 		}
 		c.Outputs = slices.DeleteFunc(c.Outputs, func(o domain.OutputConfig) bool {
-			return sameVirtualEntry(o, domain.OutputConfig{Name: o.Name, ScaleOnly: true, SDRBrightness: domain.DefaultSDRBrightness})
+			return sameVirtualEntry(o, domain.OutputSettingsEntry(o.Name))
 		})
 		return c
 	}
@@ -232,12 +232,12 @@ func (o *OutputOverrides) Apply(req domain.OutputApply) (domain.Config, error) {
 	if req.Test {
 		return o.Effective(), nil
 	}
+	// Without an override, a head starts from its effective entry: the file
+	// or runtime one, with file settings merged into a runtime output.
+	effective := o.Effective().Outputs
 	for _, h := range req.Heads {
 		entry, ok := o.overrides[h.Name]
 		if !ok {
-			// Without an override, the effective entry is the file or runtime one,
-			// with file settings merged into a runtime output.
-			effective := o.Effective().Outputs
 			if index := slices.IndexFunc(effective, func(v domain.OutputConfig) bool { return v.Name == h.Name }); index >= 0 {
 				entry = effective[index]
 			} else {

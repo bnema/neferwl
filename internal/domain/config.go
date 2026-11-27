@@ -59,6 +59,12 @@ type OutputConfig struct {
 	EDIDID string
 }
 
+// OutputSettingsEntry is the entry an output.<name>.<key> line starts
+// before any key applies: settings only, with the default SDR values.
+func OutputSettingsEntry(name string) OutputConfig {
+	return OutputConfig{Name: name, ScaleOnly: true, SDRBrightness: DefaultSDRBrightness, SDRExpandIntensity: DefaultSDRExpandIntensity}
+}
+
 // OutputAnchor places an output against another connected one, named by To.
 // Offset is in logical pixels, along the shared edge: y for right-of and
 // left-of (positive is down), x for above and below (positive is right).

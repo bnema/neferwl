@@ -154,18 +154,27 @@ func TestRuntimeOutputOwnsNameAcrossReloads(t *testing.T) {
 	}
 	runtimeEntry(settle(), 0)
 	state.SetHeads(domain.OutputHeads{Heads: []domain.OutputHead{{Info: domain.OutputInfo{Name: "X", Virtual: true}, Enabled: true, Current: &mode, Modes: []domain.OutputMode{mode}}}})
-	a.Request(domain.OutputApply{ID: 3, Heads: []domain.HeadChange{{Name: "X", Enabled: true, Scale: 1.5}}})
+	transform := domain.BufferTransform(3)
+	a.Request(domain.OutputApply{ID: 3, Heads: []domain.HeadChange{{Name: "X", Enabled: true, Scale: 1.5, Transform: &transform}}})
 	runtimeEntry(settle(), 1.5)
 
-	// A scale-only entry is a saved scale: the override takes the file scale.
+	// A scale-only entry, as the parser writes it, is a saved scale: the
+	// override stays (its transform survives) and takes the file scale.
 	scaled := file
-	scaled.Outputs = append(slices.Clone(file.Outputs), domain.OutputConfig{Name: "X", Scale: 2, ScaleOnly: true, SDRBrightness: domain.DefaultSDRBrightness, SDRExpandIntensity: domain.DefaultSDRExpandIntensity})
-	a.Reload(scaled)
-	runtimeEntry(settle(), 2)
-	// A full reload drops the runtime override; file settings stay merged.
-	scaled.Outputs[1].Transform = 1
+	saved := domain.OutputSettingsEntry("X")
+	saved.Scale = 2
+	scaled.Outputs = append(slices.Clone(file.Outputs), saved)
 	a.Reload(scaled)
 	cfg := settle()
+	runtimeEntry(cfg, 2)
+	if only(cfg, "X").Transform != 3 {
+		t.Fatalf("scale-only reload dropped the override: %+v", cfg.Outputs)
+	}
+	// A full reload drops the runtime override; file settings stay merged.
+	scaled.Outputs = slices.Clone(scaled.Outputs)
+	scaled.Outputs[1].Transform = 1
+	a.Reload(scaled)
+	cfg = settle()
 	runtimeEntry(cfg, 2)
 	if only(cfg, "X").Transform != 1 {
 		t.Fatalf("file transform not merged: %+v", cfg.Outputs)
@@ -211,7 +220,9 @@ func TestRuntimeOutputOwnsNameAcrossReloads(t *testing.T) {
 	}
 	a.ReplySent()
 	runtimeEntry(state.Effective(), 0)
-	a.TakeWarnings()
+	if w := a.TakeWarnings(); len(w) != 0 {
+		t.Fatalf("failed removal warned again: %+v", w)
+	}
 
 	// Removal succeeds; the file declaration takes over.
 	if err := a.RuntimeRemove(6, "X"); err != nil {
@@ -242,4 +253,25 @@ func mustNext(t *testing.T, a *OutputApply) domain.Config {
 		t.Fatal("no backend work")
 	}
 	return cfg
+}
+
+// A settings-only file entry does not declare an output: a runtime output
+// may take its name and gets its settings.
+func TestRuntimeAddOverSettingsEntry(t *testing.T) {
+	settings := domain.OutputSettingsEntry("X")
+	settings.Scale = 2
+	a := NewOutputApply(NewOutputOverrides(domain.Config{Outputs: []domain.OutputConfig{settings}}, true))
+	mode := domain.OutputMode{Width: 1280, Height: 720, RefreshMilli: 60000}
+	if _, err := a.RuntimeAdd(1, "X", mode, ""); err != nil {
+		t.Fatal(err)
+	}
+	cfg := mustNext(t, a)
+	if len(cfg.Outputs) != 1 || !cfg.Outputs[0].Virtual || cfg.Outputs[0].Scale != 2 || cfg.Outputs[0].Mode != domain.FormatOutputMode(mode) {
+		t.Fatalf("outputs: %+v", cfg.Outputs)
+	}
+	a.Finished(nil)
+	a.ReplySent()
+	if _, err := a.RuntimeAdd(2, "X", mode, ""); err == nil {
+		t.Fatal("second runtime X accepted")
+	}
 }

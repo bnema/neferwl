@@ -252,3 +252,93 @@ func TestConfigHDRRawCaptureWithoutGlobalFlag(t *testing.T) {
 		}
 	})
 }
+
+// A runtime removal reports Replaced only when a file declaration took its
+// name over. The replacement is a new lifetime, announced after the removal
+// and with the file's identity. A fixed head can never share a runtime
+// output's name (RuntimeAdd refuses it), so a declaration hidden by a fixed
+// head cannot reach this path.
+func TestRuntimeRemoveReplaced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		file := domain.Config{Outputs: []domain.OutputConfig{{Name: "tv", Virtual: true, Mode: "10x10"}}}
+		apply := core.NewOutputApply(core.NewOutputOverrides(file, true))
+		events := make(chan ports.OutputEvent, 64)
+		heads := make(chan domain.OutputHeads, 64)
+		reload := make(chan domain.ConfigChanged)
+		runtime := make(chan ports.OutputRuntimeRequest)
+		ch := routing.Channels{Events: events, Heads: heads, Reloads: reload, RuntimeOutputs: runtime}
+		r := portsmocks.NewMockRenderer(t)
+		r.EXPECT().Close().Return().Maybe()
+		done := make(chan error, 1)
+		go func() {
+			done <- Run(ctx, BackendOptions{Sizes: [][2]int{{20, 20}}}, apply, ch, cursors.New(nil, 0), func(int, int) (ports.Renderer, error) { return r, nil }, logging.For(ctx, "render"))
+		}()
+		mode := domain.OutputMode{Width: 30, Height: 30, RefreshMilli: 60000}
+		call := func(req ports.OutputRuntimeRequest) ports.OutputRuntimeResult {
+			t.Helper()
+			reply := make(chan ports.OutputRuntimeResult, 1)
+			req.Reply, req.Wake = reply, make(chan struct{}, 1)
+			runtime <- req
+			synctest.Wait()
+			return <-reply
+		}
+		drain := func() []ports.OutputEvent {
+			synctest.Wait()
+			var got []ports.OutputEvent
+			for len(events) > 0 {
+				got = append(got, <-events)
+			}
+			return got
+		}
+		synctest.Wait()
+		drain()
+
+		if res := call(ports.OutputRuntimeRequest{Name: "X", Mode: mode, EDIDID: "id1"}); res.Err != "" || res.Replaced {
+			t.Fatalf("add: %+v", res)
+		}
+		if res := call(ports.OutputRuntimeRequest{Name: "Y", Mode: mode}); res.Err != "" {
+			t.Fatalf("add Y: %+v", res)
+		}
+		declared := file
+		declared.Outputs = append(declared.Outputs, domain.OutputConfig{Name: "X", Virtual: true, Mode: "40x40"})
+		reload <- domain.ConfigChanged{Config: declared}
+		drain()
+
+		// Without a file declaration the output leaves.
+		if res := call(ports.OutputRuntimeRequest{Name: "Y", Remove: true}); res.Err != "" || res.Replaced {
+			t.Fatalf("remove Y: %+v", res)
+		}
+		// Refused removals are never replacements.
+		if res := call(ports.OutputRuntimeRequest{Name: "tv", Remove: true}); res.Err != ports.ControlErrForbidden || res.Replaced {
+			t.Fatalf("remove tv: %+v", res)
+		}
+		drain()
+		// The file declaration takes the name over as a new output.
+		if res := call(ports.OutputRuntimeRequest{Name: "X", Remove: true}); res.Err != "" || !res.Replaced {
+			t.Fatalf("remove X: %+v", res)
+		}
+		got := drain()
+		removed, added := -1, -1
+		for i, ev := range got {
+			switch v := ev.(type) {
+			case ports.OutputRemoved:
+				if v.Name == "X" && removed < 0 {
+					removed = i
+				}
+			case ports.OutputAdded:
+				if v.Info.Name == "X" && v.Info.EDIDID == "" && v.Info.Width == 40 {
+					added = i
+				}
+			}
+		}
+		if removed < 0 || added < removed {
+			t.Fatalf("events: %+v", got)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}

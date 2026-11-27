@@ -39,7 +39,9 @@ func TestReloadScaleOnlyKeepsOverrides(t *testing.T) {
 		}
 		scaled := file
 		scaled.Rules = []domain.WindowRule{{Title: regexp.MustCompile("^title$")}}
-		scaled.Outputs = []domain.OutputConfig{{Name: "DP-1", Scale: 1.5}, {Name: "DP-2", Scale: 1.25, ScaleOnly: true, SDRBrightness: domain.DefaultSDRBrightness}}
+		saved := domain.OutputSettingsEntry("DP-2")
+		saved.Scale = 1.25
+		scaled.Outputs = []domain.OutputConfig{{Name: "DP-1", Scale: 1.5}, saved}
 		cfg := state.Reload(scaled)
 		if len(cfg.Outputs) != 2 || cfg.Outputs[0].Pos == nil || cfg.Outputs[0].Scale != 1.5 || cfg.Outputs[1].Scale != 1.25 {
 			t.Fatalf("scale-only reload: %+v", cfg.Outputs)
