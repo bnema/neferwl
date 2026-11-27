@@ -166,36 +166,41 @@ func (run *outputsRun) scan() {
 }
 
 // stopScanned stops the outputs a scan of c found removed, replaced or
-// swapped. An output already stopping keeps its stop; a swap still marks it
-// so its stop reopens the connector, and turns a pending restart into a
-// removal, so core never keeps the screen for another monitor.
+// swapped. Each of these stops rescans once after it: the connector may
+// have come back (an HPD flap) or hold another monitor by then. An output
+// already stopping keeps its stop, except that a swap turns a pending
+// restart into a removal, so core never keeps the screen for another monitor.
 func (run *outputsRun) stopScanned(c *drmCard, result drm.ScanResult) {
-	stop := func(name string, restart bool) {
-		if r := run.set.Outs[name]; r != nil && run.cards[name] == c {
-			if _, ok := run.stopping[name]; !ok {
-				run.stopping[name] = restart
-				run.progress.Stopping(name)
-				r.Stop()
-			}
+	// stop reports whether it started a stop now.
+	stop := func(name string, restart bool) bool {
+		r := run.set.Outs[name]
+		if r == nil || run.cards[name] != c {
+			return false
 		}
+		run.rescan[name] = true
+		if _, ok := run.stopping[name]; ok {
+			return false
+		}
+		run.stopping[name] = restart
+		run.progress.Stopping(name)
+		r.Stop()
+		return true
 	}
 	for _, name := range result.Removed {
-		run.log.Info().Str("connector", name).Msg("output unplugged")
-		stop(name, false)
+		if stop(name, false) {
+			run.log.Info().Str("connector", name).Msg("output unplugged")
+		}
 	}
 	for _, name := range result.Replaced {
 		// A new mode or HDR setting, or an EDID readable since the start.
-		run.log.Info().Str("connector", name).Msg("output restart")
-		stop(name, true)
+		if stop(name, true) {
+			run.log.Info().Str("connector", name).Msg("output restart")
+		}
 	}
 	for _, name := range result.Swapped {
-		if run.set.Outs[name] == nil || run.cards[name] != c {
-			continue
-		}
 		// Core retires the old screen, then the scan after the stop
 		// announces the new monitor.
-		run.swapped[name] = true
-		if _, ok := run.stopping[name]; ok {
+		if restart, ok := run.stopping[name]; ok && restart {
 			run.stopping[name] = false
 		}
 		stop(name, false)

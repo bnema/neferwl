@@ -56,9 +56,9 @@ func (b *Backend) RunOutputs(ctx context.Context, initial domain.Config, apply *
 	// stopping holds outputs asked to stop: true when they restart with a
 	// new mode (core keeps the screen), false when they are gone.
 	run.stopping = map[string]bool{}
-	// swapped holds stopping outputs whose connector has another monitor:
-	// their stop is a removal followed by a scan.
-	run.swapped = map[string]bool{}
+	// rescan holds outputs stopped by a scan: their stop scans once more,
+	// to reopen a connector that came back or holds another monitor.
+	run.rescan = map[string]bool{}
 	run.currentConfig = initial
 	run.lastHeads = map[*drmCard][]domain.OutputHead{}
 	run.progress = &core.ApplyProgress{}
@@ -103,7 +103,7 @@ type outputsRun struct {
 	cards              map[string]*drmCard
 	outputs            map[string]*drm.Output
 	stopping           map[string]bool
-	swapped            map[string]bool
+	rescan             map[string]bool
 	currentConfig      domain.Config
 	currentHeads       domain.OutputHeads
 	lastHeads          map[*drmCard][]domain.OutputHead

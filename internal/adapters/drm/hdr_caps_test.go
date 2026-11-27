@@ -94,7 +94,10 @@ func TestExpansionPeakLiveUpdate(t *testing.T) {
 		o.hdr.cap = hdrCapability{Capable: true, HDRMetadata: HDRMetadata{MaxLuminance: 604}}
 		o.hdr.on = true
 		o.hdr.settings = domain.OutputHDRSettings{Enabled: true, SDRBrightness: 203}
-		c := &Card{k: k, outputs: map[string]*Output{"DP-1": o}}
+		reader := newMockmonitorReader(t)
+		// The output opened without an EDID: each scan reads it again.
+		reader.EXPECT().read("/dev/dri/card1", "DP-1").Return(Monitor{Make: "Unknown", Model: "Unknown"})
+		c := newTestCard(k, reader, map[string]*Output{"DP-1": o})
 		k.EXPECT().resources().Return([]uint32{30}, []uint32{40}, nil)
 		k.EXPECT().connector(uint32(40)).Return(connector{id: 40, name: "DP-1", connected: true, modes: []modeInfo{o.mode}}, nil)
 		scan := func(peak float64) {

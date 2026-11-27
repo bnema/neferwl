@@ -13,6 +13,17 @@ func swapMonitor(id byte) Monitor {
 	return parseEDID(fingerprintEDID([10]byte{0x10, 0xac, id, 1, 2, 3, 4, 5, 1, 30}))
 }
 
+// newTestCard builds a Card with the maps OpenCard makes. EDIDs come from
+// reader, never from the host's sysfs.
+func newTestCard(k kms, reader monitorReader, outputs map[string]*Output) *Card {
+	if outputs == nil {
+		outputs = map[string]*Output{}
+	}
+	return &Card{k: k, monitors: reader, info: domain.GPUInfo{Path: "/dev/dri/card1"}, log: logging.For(context.Background(), "drm"),
+		outputs: outputs, edidBlobs: map[string]uint32{}, swaps: map[string]bool{}, identified: map[string]Monitor{},
+		leasable: map[string]connector{}, leases: map[uint32]leaseRecord{}, taken: map[uint32]bool{}}
+}
+
 // runningCard drives DP-1 with monitor, last matched to KMS EDID blob.
 func runningCard(t *testing.T, monitor Monitor, blob uint32) (*Card, *mockkms, *mockmonitorReader, *Output) {
 	t.Helper()
@@ -21,8 +32,8 @@ func runningCard(t *testing.T, monitor Monitor, blob uint32) (*Card, *mockkms, *
 	o := &Output{monitor: monitor, primary: &plane{id: 50}, mode: modeInfo{HDisplay: 1920, VDisplay: 1080, VRefresh: 60}, expansionPeak: make(chan float64, 1)}
 	o.conn.name = "DP-1"
 	o.hdr.settings = domain.OutputHDRSettings{}.Normalized()
-	c := &Card{k: k, monitors: reader, info: domain.GPUInfo{Path: "/dev/dri/card1"}, log: logging.For(context.Background(), "drm"),
-		outputs: map[string]*Output{"DP-1": o}, edidBlobs: map[string]uint32{"DP-1": blob}, monitorChanges: map[string]monitorCheck{}, taken: map[uint32]bool{}}
+	c := newTestCard(k, reader, map[string]*Output{"DP-1": o})
+	c.edidBlobs["DP-1"] = blob
 	return c, k, reader, o
 }
 
@@ -58,8 +69,8 @@ func TestScanSwappedMonitorRetiresOutput(t *testing.T) {
 	if _, ok := c.edidBlobs["DP-1"]; ok {
 		t.Fatal("released output kept its EDID blob")
 	}
-	if _, ok := c.monitorChanges["DP-1"]; ok {
-		t.Fatal("released output kept its monitor change")
+	if c.swaps["DP-1"] {
+		t.Fatal("released output kept its swap")
 	}
 }
 
@@ -112,6 +123,34 @@ func TestScanEDIDReadableAfterOpenRestartsOutput(t *testing.T) {
 	// Pending restart: reported again without another read.
 	if r = scanConnector(t, c, k, o, 0); !slices.Equal(r.Replaced, []string{"DP-1"}) {
 		t.Fatalf("pending restart: %+v", r)
+	}
+	c.Release("DP-1")
+	if _, ok := c.identified["DP-1"]; ok {
+		t.Fatal("released output kept its identified monitor")
+	}
+}
+
+func TestScanSwapAfterIdentifiedEDID(t *testing.T) {
+	unknown := Monitor{Make: "Unknown", Model: "Unknown"}
+	c, k, reader, o := runningCard(t, unknown, 0)
+	first, other := swapMonitor(1), swapMonitor(2)
+	reader.EXPECT().read("/dev/dri/card1", "DP-1").Return(first).Once()
+	if r := scanConnector(t, c, k, o, 5); !slices.Equal(r.Replaced, []string{"DP-1"}) {
+		t.Fatalf("identified: %+v", r)
+	}
+	// The same identified monitor under a new blob stays a restart.
+	reader.EXPECT().read("/dev/dri/card1", "DP-1").Return(first).Once()
+	if r := scanConnector(t, c, k, o, 6); !slices.Equal(r.Replaced, []string{"DP-1"}) || len(r.Swapped) != 0 {
+		t.Fatalf("same identified monitor: %+v", r)
+	}
+	// Another monitor before the restart finished: a swap, not a restart.
+	reader.EXPECT().read("/dev/dri/card1", "DP-1").Return(other).Once()
+	if r := scanConnector(t, c, k, o, 7); !slices.Equal(r.Swapped, []string{"DP-1"}) || len(r.Replaced) != 0 {
+		t.Fatalf("swap after identified: %+v", r)
+	}
+	// The swap stands without another read.
+	if r := scanConnector(t, c, k, o, 8); !slices.Equal(r.Swapped, []string{"DP-1"}) {
+		t.Fatalf("pending swap: %+v", r)
 	}
 }
 

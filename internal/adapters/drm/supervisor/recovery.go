@@ -22,7 +22,7 @@ func (run *outputsRun) onStopped(stopped routing.Stopped) (error, bool) {
 		err := run.virtuals.Remove(run.ctx, name)
 		// Remove joined this lifetime; later applies must not wait for it.
 		delete(run.stopping, name)
-		delete(run.swapped, name)
+		delete(run.rescan, name)
 		if run.ctx.Err() != nil {
 			return errors.Join(err, run.set.Wait()), true
 		}
@@ -64,8 +64,8 @@ func (run *outputsRun) onStopped(stopped routing.Stopped) (error, bool) {
 	run.beginRecovery(err)
 	restart := run.stopping[name]
 	delete(run.stopping, name)
-	swapped := run.swapped[name]
-	delete(run.swapped, name)
+	rescan := run.rescan[name]
+	delete(run.rescan, name)
 	run.curs.Set(name, nil)
 	card := run.cards[name]
 	if card.removed && err != nil {
@@ -90,8 +90,8 @@ func (run *outputsRun) onStopped(stopped routing.Stopped) (error, bool) {
 		close(stopped)
 		delete(run.stopReady, name)
 	}
-	// A swapped monitor is replaced by the scan after its removal.
-	stopDecision := run.progress.Stopped(name, source, restart || swapped, err)
+	// A rescan after the removal may reopen the connector.
+	stopDecision := run.progress.Stopped(name, source, restart || rescan, err)
 	if run.policy.Recovering {
 		run.complete(stopDecision)
 		run.send(ports.OutputRemoved{Name: name})
@@ -108,7 +108,8 @@ func (run *outputsRun) onStopped(stopped routing.Stopped) (error, bool) {
 		run.log.Error().Err(err).Str("connector", name).Msg("output stopped")
 	}
 	restart = run.policy.RestartOutput(restart, err)
-	rescan := !restart && run.policy.RestartOutput(swapped, err)
+	// One rescan per stop, never after a failure (like a restart).
+	rescan = !restart && run.policy.RestartOutput(rescan, err)
 	// Release changes the enabled state in ConnectedHeads. Do not
 	// restart a failed or disabled output just to refresh inventory.
 	if restart {
@@ -131,8 +132,9 @@ func (run *outputsRun) onStopped(stopped routing.Stopped) (error, bool) {
 	}
 	run.send(ports.OutputRemoved{Name: name})
 	if rescan {
-		// Another monitor took the connector: core retired the old screen
-		// and its workspaces; the new monitor is announced as a new output.
+		// Core retired the old screen and its workspaces; a monitor now on
+		// the connector (the same one back, or another) is a new output.
+		// A connector still gone adds nothing.
 		run.scan()
 	}
 	running := map[string]domain.OutputInstance{}
@@ -162,17 +164,17 @@ func (run *outputsRun) beginRecovery(err error) {
 	if run.policy.OnOutputFailure(err) {
 		for n, r := range run.set.Outs {
 			run.stopping[n] = false
-			delete(run.swapped, n) // a forced stop is a removal, not a swap
+			delete(run.rescan, n) // a forced stop never reopens its output
 			r.Stop()
 		}
 	}
 }
 
 // forceStop stops a running output as removed (GPU unplug, local device
-// loss), overriding a pending restart or swap: its stop never reopens it.
+// loss), overriding a pending restart or rescan: its stop never reopens it.
 func (run *outputsRun) forceStop(name string) {
 	run.stopping[name] = false
-	delete(run.swapped, name)
+	delete(run.rescan, name)
 	run.progress.Stopping(name)
 	run.set.Outs[name].Stop()
 }
