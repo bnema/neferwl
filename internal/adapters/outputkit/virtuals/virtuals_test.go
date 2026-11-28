@@ -418,3 +418,56 @@ func TestHostHDRChangesKeepScreen(t *testing.T) {
 		cancel()
 	})
 }
+
+// A desired entry with the same name but another EDID identity (a file
+// declaration taking over a removed runtime output) is another monitor: the
+// lifetime restarts and the inventory carries the new identity.
+func TestHostEDIDChangeRestartsLifetime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		events := make(chan ports.OutputEvent, 16)
+		security := make(chan ports.SecurityBackendEvent, 32)
+		ch := routing.Channels{Events: events, SecurityEvents: security}
+		set := routing.NewSet(ctx, nil, ch.Routes())
+		set.WireSecurity(ch)
+		first := portsmocks.NewMockRenderer(t)
+		first.EXPECT().Close().Return().Once()
+		second := portsmocks.NewMockRenderer(t)
+		second.EXPECT().Close().Return().Once()
+		renderers := []ports.Renderer{first, second}
+		host := New(set, ch, cursors.New(nil, 0), func(int, int) (ports.Renderer, error) {
+			r := renderers[0]
+			renderers = renderers[1:]
+			return r, nil
+		}, logging.For(ctx, "virtuals"))
+		if err := host.Sync(ctx, []domain.OutputConfig{{Name: "X", Virtual: true, Mode: "1280x720", EDIDID: "10ac0000aaaa0000011e"}}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		instance := set.Outs["X"].Instance
+		for len(events) > 0 {
+			<-events
+		}
+		if err := host.Sync(ctx, []domain.OutputConfig{{Name: "X", Virtual: true, Mode: "1280x720"}}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if removed, ok := (<-events).(ports.OutputRemoved); !ok || removed.Name != "X" {
+			t.Fatalf("removed=%+v", removed)
+		}
+		if added, ok := (<-events).(ports.OutputAdded); !ok || added.Info.EDIDID != "" {
+			t.Fatalf("added=%+v", added)
+		}
+		if set.Outs["X"].Instance == instance {
+			t.Fatal("identity change kept the lifetime")
+		}
+		if heads := host.Heads(); len(heads) != 1 || heads[0].Info.EDIDID != "" {
+			t.Fatalf("heads=%+v", heads)
+		}
+		cancel()
+		if err := set.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

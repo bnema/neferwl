@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/bnema/neferwl/internal/domain"
@@ -28,11 +29,16 @@ func (a *OutputApply) RuntimeAdd(id uint64, name string, mode domain.OutputMode,
 	if edidID != "" && !domain.ValidEDIDID(edidID) {
 		return "", errors.New("invalid EDID identifier")
 	}
+	// Settings-only file entries do not declare an output: they merge into
+	// a runtime output of their name.
 	used := func(name string) bool {
-		for _, o := range a.state.Effective().Outputs {
-			if o.Name == name {
+		for _, o := range a.state.file.Outputs {
+			if o.Virtual && o.Name == name {
 				return true
 			}
+		}
+		if a.state.runtimeName(name) {
+			return true
 		}
 		for _, h := range a.state.heads.Heads {
 			if h.Info.Name == name {
@@ -64,7 +70,9 @@ func (a *OutputApply) RuntimeAdd(id uint64, name string, mode domain.OutputMode,
 }
 
 // RuntimeRemove removes only runtime-added outputs, never file declarations or
-// fixed heads. Reload keeps the runtime desired set independent of file edits.
+// fixed heads. Reload keeps the runtime desired set independent of file edits:
+// a runtime output stays removable when a file entry has its name, and a
+// shadowed file declaration takes effect again once it is gone.
 func (a *OutputApply) RuntimeRemove(id uint64, name string) error {
 	if a.running || a.pending {
 		return errors.New("output apply already pending")
@@ -73,14 +81,10 @@ func (a *OutputApply) RuntimeRemove(id uint64, name string) error {
 	if !a.state.Headless() || index < 0 {
 		return ErrRuntimeOutputForbidden
 	}
-	for _, o := range a.state.file.Outputs {
-		if o.Name == name {
-			return ErrRuntimeOutputForbidden
-		}
-	}
 	a.beginRuntime(id)
 	a.state.runtime = slices.Delete(slices.Clone(a.state.runtime), index, index+1)
 	delete(a.state.overrides, name)
+	a.checkVirtuals()
 	a.setConfig(a.state.Effective())
 	a.due(a.state.Effective())
 	return nil
@@ -89,6 +93,7 @@ func (a *OutputApply) RuntimeRemove(id uint64, name string) error {
 func (a *OutputApply) beginRuntime(id uint64) {
 	a.previous = a.state.Snapshot()
 	a.runtimePrevious = slices.Clone(a.state.runtime)
+	a.runtimeCollisionsPrevious = maps.Clone(a.runtimeCollisions)
 	a.runtimeChange = true
 	a.req = &domain.OutputApply{ID: id}
 	a.rollback, a.failure = false, nil

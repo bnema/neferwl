@@ -88,7 +88,7 @@ func Run(ctx context.Context, o BackendOptions, apply *core.OutputApply, ch rout
 		heads, headsNext := apply.HeadsOut(ch.Heads)
 		if pending, ok := runtimeReplies[replyNext.ID]; ok {
 			select {
-			case pending.Reply <- ports.OutputRuntimeResult{Name: pending.Name, Err: core.RuntimeOutputCode(replyNext.Err)}:
+			case pending.Reply <- ports.OutputRuntimeResult{Name: pending.Name, Err: core.RuntimeOutputCode(replyNext.Err), Replaced: replaced(host, pending, replyNext.Err)}:
 			default:
 			}
 			select {
@@ -122,6 +122,17 @@ func Run(ctx context.Context, o BackendOptions, apply *core.OutputApply, ch rout
 			var err error
 			if req.Remove {
 				err = apply.RuntimeRemove(runtimeID, name)
+				// The runtime output's lifetime ends here, before the next Sync:
+				// a file declaration taking the name over starts a new lifetime
+				// with its own announcement. An owner error is only logged, as
+				// the lifetime stopped anyway and the removal itself stands. If
+				// that Sync fails, rollback restores the runtime entry and the
+				// next Sync starts a new lifetime for it, not the old one.
+				if err == nil {
+					if rerr := host.Remove(ctx, name); rerr != nil {
+						log.Warn().Err(rerr).Str("output", name).Msg("runtime output removal")
+					}
+				}
 			} else {
 				name, err = apply.RuntimeAdd(runtimeID, name, req.Mode, req.EDIDID)
 			}
@@ -231,4 +242,11 @@ func sendContinuous(ctx context.Context, writers map[string]chan ports.OutputCon
 	case <-ctx.Done():
 		return "", true
 	}
+}
+
+// replaced reports whether a successful removal left its name hosted for a
+// file declaration that took the name over. Fixed heads are not hosted, so a
+// declaration they hide is no replacement.
+func replaced(host *virtuals.Host, req ports.OutputRuntimeRequest, err error) bool {
+	return req.Remove && err == nil && host.Owns(req.Name)
 }

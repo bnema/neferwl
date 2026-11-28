@@ -29,17 +29,25 @@ func (a *OutputApply) Virtuals() []domain.OutputConfig { return a.state.Virtuals
 // checkVirtuals queues each collision once while it remains present. Inventory
 // scans must not flood the log; resolving and reintroducing a collision warns again.
 func (a *OutputApply) checkVirtuals() {
-	current := map[string]bool{}
+	current, runtime := map[string]bool{}, map[string]bool{}
 	for _, entry := range a.state.file.Outputs {
-		if !entry.Virtual || !a.state.physicalName(entry.Name) {
+		if !entry.Virtual {
 			continue
 		}
-		current[entry.Name] = true
-		if !a.collisions[entry.Name] {
-			a.warnings = append(a.warnings, domain.OutputWarning{Name: entry.Name, Message: "virtual output ignored: name collides with a physical head"})
+		switch {
+		case a.state.physicalName(entry.Name):
+			current[entry.Name] = true
+			if !a.collisions[entry.Name] {
+				a.warnings = append(a.warnings, domain.OutputWarning{Name: entry.Name, Message: "virtual output ignored: name collides with a physical head"})
+			}
+		case a.state.runtimeName(entry.Name):
+			runtime[entry.Name] = true
+			if !a.runtimeCollisions[entry.Name] {
+				a.warnings = append(a.warnings, domain.OutputWarning{Name: entry.Name, Message: "virtual output ignored: name is a runtime output"})
+			}
 		}
 	}
-	a.collisions = current
+	a.collisions, a.runtimeCollisions = current, runtime
 }
 
 // TakeWarnings drains configuration diagnostics independently of protocol replies.

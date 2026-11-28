@@ -28,6 +28,14 @@ type outputWait struct {
 	deadline time.Time
 	runtime  <-chan ports.OutputRuntimeResult
 	remove   bool
+	// replaced is a removal whose name a file declaration took over: the
+	// output never leaves, and the wait ends once core processed
+	// OutputRemoved then OutputAdded for that name, in that order, after the
+	// request (gone, back). A stale queued add without a removal before it
+	// does not count.
+	replaced bool
+	gone     bool
+	back     bool
 	output   string
 	reply    chan<- ports.ControlReply
 }
@@ -183,15 +191,39 @@ func (c *Core) evalOutputWait(pass *waitPass, w *outputWait) bool {
 				return true
 			}
 			w.output, w.runtime = result.Name, nil
+			w.replaced = w.remove && result.Replaced
 		default:
 			return false
 		}
+	}
+	if w.replaced {
+		if !w.back {
+			return false
+		}
+		pass.reply(w.before, w.reply, ports.ControlReply{Done: domain.WaitCommitted})
+		return true
 	}
 	if _, exists := pass.seqs[w.output]; exists == w.remove {
 		return false
 	}
 	pass.reply(w.before, w.reply, ports.ControlReply{Done: domain.WaitCommitted})
 	return true
+}
+
+// noteOutputWaits records an output event for pending removal waits of name:
+// removed is OutputRemoved, else OutputAdded.
+func (c *Core) noteOutputWaits(name string, removed bool) {
+	for i := range c.outputWaits {
+		w := &c.outputWaits[i]
+		if !w.remove || w.output != name {
+			continue
+		}
+		if removed {
+			w.gone = true
+		} else if w.gone {
+			w.back = true
+		}
+	}
 }
 
 // evalSceneWait reports whether w was answered.

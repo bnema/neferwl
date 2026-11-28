@@ -21,7 +21,13 @@ func (OutputRuntimeRequest) outputRuntimeRequest() {}
 const OutputApplyIDRuntime uint64 = 1 << 63
 
 // OutputRuntimeResult reports the selected name and a control error code.
-type OutputRuntimeResult struct{ Name, Err string }
+// Replaced reports that a removed runtime output's name stays, now hosted
+// for a configuration file declaration: the output does not disappear, and
+// the removal completes once core processes the replacement's OutputAdded.
+type OutputRuntimeResult struct {
+	Name, Err string
+	Replaced  bool
+}
 
 func (OutputRuntimeResult) outputRuntimeResult() {}
 

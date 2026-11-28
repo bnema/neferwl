@@ -429,7 +429,7 @@ func parseBytes(data []byte) (domain.Config, map[string]string, []Warning, error
 					return &c.Outputs[i]
 				}
 				outputs[name] = len(c.Outputs)
-				c.Outputs = append(c.Outputs, domain.OutputConfig{Name: name, ScaleOnly: true, SDRBrightness: domain.DefaultSDRBrightness, SDRExpandIntensity: domain.DefaultSDRExpandIntensity})
+				c.Outputs = append(c.Outputs, domain.OutputSettingsEntry(name))
 				return &c.Outputs[len(c.Outputs)-1]
 			}
 			if base, ok := strings.CutSuffix(name, ".input"); ok {
