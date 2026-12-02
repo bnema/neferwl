@@ -191,3 +191,23 @@ expansion also includes `intensity`, `top` (SDR-white units), and `decode`.
 neferwl state | jq '.outputs[] | {name, hdr}'
 neferwl state | jq '.windows[] | {app_id, sdr_expansion}'
 ```
+
+## Dropped clients
+
+libwayland logs only `error in client communication (pid N)` when NeferWL disconnects a client. NeferWL adds one `client disconnected by the compositor` warning to its log for each client it disconnects. It keeps the last 32 messages of each client for this, at under 100 ns per message and no allocation.
+
+`reason` is a best-effort reading of what the compositor saw:
+
+- `protocol_error`: NeferWL posted `wl_display.error`. The entry adds `error_object`, `error_code`, `error_message`, and `peer_closed`: whether a hangup was seen at teardown. It is logged even if the client hung up after the error.
+- `dropped`: the client still had its socket open, most often after a failed send or flush (the client stopped reading) or a read error.
+- `socket_error`: the socket reported an error instead of a hangup, or its state could not be read.
+
+The entry also has the client's `pid` (`client: xwayland` for Xwayland), up to 8 `app_ids`, and `recent`: its last messages, `->` for requests and `<-` for events, with interface, object ID and message name but no arguments. A client that exits or crashes without a protocol error, and every client at shutdown, is not logged. Check the PID, app IDs and error text before sharing an entry.
+
+With [`log.level`](config.md) set to `error`, neither the warning nor the message tracking runs.
+
+```sh
+grep 'disconnected by the compositor' "${XDG_STATE_HOME:-$HOME/.local/state}/neferwl/runs/drm/latest.log" | jq .
+```
+
+Headless and named sessions log to `neferwl/sessions/<id>/latest.log` instead.

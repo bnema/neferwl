@@ -27,8 +27,13 @@ func (s *Server) AttachXwayland(wlFD int) {
 			return
 		}
 		s.forgetXwayland()
-		// The mark's listener is registered first: listeners run in
-		// registration order, so teardownXWM sees it set and the X11
+		// Trace first: its destroy listener must see the X11 windows and
+		// s.xwayland before the teardown below removes them.
+		if t := s.wireTraceFor(c); t != nil {
+			t.xwayland = true
+		}
+		// The mark's listener is registered before XWM teardown: listeners
+		// run in registration order, so teardownXWM sees it set and the X11
 		// windows it closes report client_disconnected.
 		s.xwayland = xwaylandClient{client: c, life: s.clientLife(c)}
 		c.OnDestroy(func() {

@@ -117,6 +117,13 @@ type Server struct {
 	// clientLives holds the teardown mark of each client that owns a
 	// toplevel (xdg.go clientLife).
 	clientLives map[server.Client]*clientLife
+	// wireTraces keep each client's last messages to explain a disconnect;
+	// wireDying holds clients whose destruction is in progress
+	// (wiretrace.go).
+	wireTraces map[server.Client]*wireTrace
+	wireDying  map[server.Client]struct{}
+	// wireTracing is false when the log level hides warnings.
+	wireTracing bool
 
 	processes          *peerexe.Processes
 	knownProc          map[domain.WindowID][]domain.ProcNode
@@ -461,6 +468,7 @@ func New(opts Options, ch Channels, log zerowrap.Logger) (*Server, error) {
 	}
 	s.sandboxed, s.securityStop = map[server.Client]*sandbox{}, -1
 	s.clientLives = map[server.Client]*clientLife{}
+	s.wireTraces, s.wireDying = map[server.Client]*wireTrace{}, map[server.Client]struct{}{}
 	s.captureReplies = map[uint64]func(domain.CaptureDone){}
 	s.captureInflight = map[uint64]struct{}{}
 	s.outputReplies = map[uint64]*outputConfiguration{}
@@ -547,6 +555,12 @@ func New(opts Options, ch Channels, log zerowrap.Logger) (*Server, error) {
 		return abort(err)
 	}
 	d.SetGlobalFilter(s.globalVisible)
+	// Disconnect reports are warnings: below that level, trace nothing.
+	if s.wireTracing = s.log.Warn().Enabled(); s.wireTracing {
+		if _, err = d.AddProtocolLogger(s.traceWire); err != nil {
+			return abort(err)
+		}
+	}
 	if err = registerGlobals(d, opts, s); err != nil {
 		return abort(err)
 	}
