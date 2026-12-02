@@ -60,14 +60,14 @@ func TestControlCapturePlan(t *testing.T) {
 		// All outputs: one subdirectory each, in screen order.
 		plan, code := ask(ports.ControlCapture{Dir: dir + "/", Raw: true, Caps: domain.CapCapture})
 		want := []ports.ContinuousTarget{{Output: "A", Dir: filepath.Join(dir, "A")}, {Output: "B", Dir: filepath.Join(dir, "B")}}
-		if code != "" || !plan.Raw || len(plan.Targets) != 2 || plan.Targets[0] != want[0] || plan.Targets[1] != want[1] || cap(plan.Reply) != 1 {
+		if code != "" || plan.Dir != dir || !plan.Raw || len(plan.Targets) != 2 || plan.Targets[0] != want[0] || plan.Targets[1] != want[1] || cap(plan.Reply) != 1 {
 			t.Fatalf("all: %+v %q", plan, code)
 		}
 		// One output writes into the directory itself; stop needs no dir.
 		if plan, _ := ask(ports.ControlCapture{Outputs: []string{"B"}, Dir: dir, Caps: domain.CapCapture}); len(plan.Targets) != 1 || plan.Targets[0].Dir != dir {
 			t.Fatalf("one: %+v", plan)
 		}
-		if plan, _ := ask(ports.ControlCapture{Stop: true, Caps: domain.CapCapture}); !plan.Stop || len(plan.Targets) != 2 || plan.Targets[0].Dir != "" {
+		if plan, _ := ask(ports.ControlCapture{Stop: true, Caps: domain.CapCapture}); !plan.Stop || plan.Dir != "" || len(plan.Targets) != 2 || plan.Targets[0].Dir != "" {
 			t.Fatalf("stop: %+v", plan)
 		}
 		// Even a connected dot-name output cannot escape the capture directory.
@@ -95,4 +95,23 @@ func TestControlCapturePlan(t *testing.T) {
 			t.Fatalf("locked: %q", code)
 		}
 	})
+}
+
+func TestStoppedCaptureDir(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dirs []string
+		want string
+	}{
+		{"none", nil, ""},
+		{"idle", []string{"", ""}, ""},
+		{"idle and recording", []string{"", "/a", ""}, "/a"},
+		{"shared", []string{"/a", "/a"}, "/a"},
+		{"different", []string{"/a", "/b"}, ""},
+		{"interleaved", []string{"/a", "/b", "/a"}, ""},
+	} {
+		if got := StoppedCaptureDir(tc.dirs); got != tc.want {
+			t.Errorf("%s: %q want %q", tc.name, got, tc.want)
+		}
+	}
 }

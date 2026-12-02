@@ -97,10 +97,9 @@ const (
 )
 
 // ControlCapture starts or stops continuous frame capture. Empty Outputs
-// selects every current output; Dir must be absolute to start and is
-// empty to stop. Core answers
-// a refusal on Reply itself, else hands the resolved plan to the backend,
-// which answers on Reply. Reply must have capacity one.
+// selects every current output; Dir must be absolute to start and is empty to
+// stop. Core answers a refusal on Reply itself, else hands the resolved plan to
+// the backend, which answers on Reply. Reply must have capacity one.
 type ControlCapture struct {
 	Outputs   []string
 	Dir       string

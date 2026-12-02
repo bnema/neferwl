@@ -16,13 +16,15 @@ func TestContinuousDispatch(t *testing.T) {
 		s := &Server{framesDir: "/session/shots/frames"}
 		out := make(chan ports.ControlRequest)
 		for _, tc := range []struct {
-			stop       bool
-			code       string
-			dir, reply string
+			stop            bool
+			code            string
+			req, dir, reply string
 		}{
-			{false, "", s.framesDir, s.framesDir},
-			{true, "", "", "/elsewhere/rec"},
-			{false, ports.ControlErrLocked, s.framesDir, s.framesDir},
+			{false, "", "", s.framesDir, s.framesDir},
+			{false, "", "/rec", "/rec", "/rec"},
+			{true, "", "", "", "/elsewhere/rec"},
+			{true, "", "/ignored", "", "/elsewhere/rec"},
+			{false, ports.ControlErrLocked, "", s.framesDir, s.framesDir},
 		} {
 			go func() {
 				r := (<-out).(ports.ControlCapture)
@@ -32,7 +34,7 @@ func TestContinuousDispatch(t *testing.T) {
 				r.Reply <- ports.ContinuousCaptureResult{Dir: tc.reply, Err: tc.code}
 			}()
 			announced := false
-			got := s.dispatch(context.Background(), request{Op: "shot", EveryFrame: !tc.stop, Stop: tc.stop}, out, &announced)
+			got := s.dispatch(context.Background(), request{Op: "shot", EveryFrame: !tc.stop, Stop: tc.stop, Dir: tc.req}, out, &announced)
 			if got.OK != (tc.code == "") || got.Error != tc.code || got.Dir != tc.reply {
 				t.Fatal(got)
 			}

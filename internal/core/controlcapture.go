@@ -41,18 +41,19 @@ func (c *Core) controlCapture(ctx context.Context, r ports.ControlCapture) error
 	if len(names) == 0 {
 		return refuse(ports.ControlErrBadRequest)
 	}
-	plan := ports.ContinuousCaptureRequest{Dir: r.Dir, Raw: r.Raw, Stop: r.Stop, Reply: r.Reply, Targets: make([]ports.ContinuousTarget, 0, len(names))}
+	dir := ""
+	if !r.Stop {
+		dir = filepath.Clean(r.Dir)
+	}
+	plan := ports.ContinuousCaptureRequest{Dir: dir, Raw: r.Raw, Stop: r.Stop, Reply: r.Reply, Targets: make([]ports.ContinuousTarget, 0, len(names))}
 	for _, name := range names {
 		if !domain.ValidOutputName(name) || c.screenIndex(name) < 0 {
 			return refuse(ports.ControlErrBadRequest)
 		}
-		target := ports.ContinuousTarget{Output: name}
-		if !r.Stop {
+		target := ports.ContinuousTarget{Output: name, Dir: dir}
+		if !r.Stop && len(names) > 1 {
 			// Several outputs share the directory: one subdirectory each.
-			target.Dir = filepath.Clean(r.Dir)
-			if len(names) > 1 {
-				target.Dir = filepath.Join(target.Dir, name)
-			}
+			target.Dir = filepath.Join(dir, name)
 		}
 		plan.Targets = append(plan.Targets, target)
 	}
@@ -65,4 +66,21 @@ func (c *Core) controlCapture(ctx context.Context, r ports.ControlCapture) error
 		return refuse(ports.ControlErrBusy)
 	}
 	return nil
+}
+
+// StoppedCaptureDir is the directory a successful stop reports, from the one
+// each output was recording for (empty when idle): the single directory they
+// share, or empty when nothing was recording or they differ.
+func StoppedCaptureDir(dirs []string) string {
+	shared := ""
+	for _, dir := range dirs {
+		switch {
+		case dir == "" || dir == shared:
+		case shared == "":
+			shared = dir
+		default:
+			return ""
+		}
+	}
+	return shared
 }

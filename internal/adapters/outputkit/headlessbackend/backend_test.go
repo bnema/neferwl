@@ -166,6 +166,13 @@ func TestContinuousCapturePlan(t *testing.T) {
 		if res := ask(ports.ContinuousCaptureRequest{Stop: true, Targets: []ports.ContinuousTarget{{Output: first}, {Output: second}}}); res.Err != "" || res.Dir != dir {
 			t.Fatalf("stop of a shared directory: %+v", res)
 		}
+		// An idle output does not hide the directory of one still recording.
+		if res := ask(ports.ContinuousCaptureRequest{Dir: dir, Targets: plan.Targets[:1]}); res.Err != "" {
+			t.Fatalf("start one: %+v", res)
+		}
+		if res := ask(ports.ContinuousCaptureRequest{Stop: true, Targets: []ports.ContinuousTarget{{Output: first}, {Output: second}}}); res.Err != "" || res.Dir != dir {
+			t.Fatalf("stop of idle and recording: %+v", res)
+		}
 		cancel()
 		if err := <-done; err != nil {
 			t.Fatal(err)

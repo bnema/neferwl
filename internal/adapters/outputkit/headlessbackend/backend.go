@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/headless"
@@ -180,10 +179,10 @@ func Run(ctx context.Context, o BackendOptions, apply *core.OutputApply, ch rout
 	}
 }
 
-// handleContinuous carries out core's resolved plan: every target's writer
-// changes, or none. A start that fails partway stops the outputs already
-// started before replying. A stop replies with the directory its recordings
-// share, if they share one. It reports false when ctx ended.
+// handleContinuous carries out core's resolved plan. A start changes every
+// target's writer or none: one that fails partway stops the outputs already
+// started before replying. A stop that fails partway leaves earlier outputs
+// stopped. It reports false when ctx ended.
 func handleContinuous(ctx context.Context, writers map[string]chan ports.OutputContinuous, host *virtuals.Host, set *routing.Set, req ports.ContinuousCaptureRequest) bool {
 	code, dir := "", req.Dir
 	for _, t := range req.Targets {
@@ -194,7 +193,7 @@ func handleContinuous(ctx context.Context, writers map[string]chan ports.OutputC
 		}
 	}
 	if code == "" {
-		var started, bases []string
+		var started, dirs []string
 		for _, t := range req.Targets {
 			result, stopped := sendContinuous(ctx, writers, host, set, t.Output, ports.OutputContinuous{Base: req.Dir, Dir: t.Dir, Raw: req.Raw, Stop: req.Stop})
 			if stopped {
@@ -203,13 +202,10 @@ func handleContinuous(ctx context.Context, writers map[string]chan ports.OutputC
 			if code = result.Err; code != "" {
 				break
 			}
-			if req.Stop && result.Dir != "" {
-				bases = append(bases, result.Dir)
-			}
-			started = append(started, t.Output)
+			started, dirs = append(started, t.Output), append(dirs, result.Dir)
 		}
-		if bases = slices.Compact(bases); len(bases) == 1 {
-			dir = bases[0]
+		if code == "" && req.Stop {
+			dir = core.StoppedCaptureDir(dirs)
 		}
 		if code != "" && !req.Stop {
 			for _, name := range started {
