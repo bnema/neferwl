@@ -20,10 +20,9 @@ type ContinuousCaptureRequest struct {
 func (ContinuousCaptureRequest) continuousCaptureRequest() {}
 
 // ContinuousCaptureResult acknowledges writer changes: Dir is the requested
-// directory of the recording started or stopped (empty on a failed
-// stop, or when nothing was still recording or the stopped outputs had
-// different ones), Err a control error
-// code (empty on success).
+// directory of the recording started or stopped (empty on a failed stop, or
+// when nothing was still recording or the stopped outputs had different
+// ones), Err a control error code (empty on success).
 type ContinuousCaptureResult struct{ Dir, Err string }
 
 func (ContinuousCaptureResult) continuousCaptureResult() {}
