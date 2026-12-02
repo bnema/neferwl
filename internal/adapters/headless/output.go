@@ -624,7 +624,10 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 			continue
 		case req := <-opts.Continuous:
 			activity()
-			code := ""
+			code, base := "", req.Base
+			if req.Stop {
+				base = writer.base
+			}
 			if opts.protected() {
 				code = ports.ControlErrLocked
 			} else if !req.Stop {
@@ -640,12 +643,12 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 				writer.close(opts.Log)
 				writer = frameWriter{}
 				if !req.Stop {
-					writer = frameWriter{dir: req.Dir, raw: req.Raw}
+					writer = frameWriter{base: req.Base, dir: req.Dir, raw: req.Raw}
 					dirty = haveScene
 				}
 			}
 			select {
-			case req.Reply <- ports.ContinuousCaptureResult{Dir: req.Dir, Err: code}:
+			case req.Reply <- ports.ContinuousCaptureResult{Dir: base, Err: code}:
 			default:
 			}
 		case q, ok := <-incoming:
@@ -1002,8 +1005,9 @@ func prepareRecordingDir(dir string) error {
 }
 
 // frameWriter is the continuous capture state of one output: where frames go
-// and the ffconcat index being written.
+// and the ffconcat index being written. base is the requested directory.
 type frameWriter struct {
+	base         string
 	dir          string
 	raw          bool
 	index        *os.File

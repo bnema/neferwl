@@ -125,7 +125,7 @@ Both wait until state lists or drops the output (10s deadline).
 | `state` | state after the request (empty on early refusals) |
 | `late` | on timeout, windows still pending; else `null` |
 | `shots` | `[{output, path, seq, png?}]` |
-| `dir` | continuous capture directory |
+| `dir` | continuous capture: requested directory of the recording started or stopped; omitted on a stop when nothing was recording or the outputs had different directories |
 | `error` | code, omitted on success |
 | `detail` | extra text for some errors, e.g. `timeout exceeds 5m`, `raw shots need --every-frame` |
 

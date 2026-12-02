@@ -24,7 +24,7 @@ func TestContinuousCaptureStartStop(t *testing.T) {
 		}()
 		dir := t.TempDir()
 		ack := make(chan ports.ContinuousCaptureResult, 1)
-		changes <- ports.OutputContinuous{Dir: dir, Reply: ack}
+		changes <- ports.OutputContinuous{Base: "/base", Dir: dir, Reply: ack}
 		if result := <-ack; result.Err != "" {
 			t.Fatal(result)
 		}
@@ -36,7 +36,13 @@ func TestContinuousCaptureStartStop(t *testing.T) {
 			}
 		}
 		changes <- ports.OutputContinuous{Stop: true, Reply: ack}
-		<-ack
+		if result := <-ack; result.Dir != "/base" || result.Err != "" {
+			t.Fatal("stop", result)
+		}
+		changes <- ports.OutputContinuous{Stop: true, Reply: ack}
+		if result := <-ack; result.Dir != "" || result.Err != "" {
+			t.Fatal("idle stop", result)
+		}
 		scenes <- domain.Scene{Seq: 2, Scale: 1, OutputWidth: 2, OutputHeight: 2}
 		synctest.Wait()
 		if _, err := os.Stat(filepath.Join(dir, "frame-000002.png")); !os.IsNotExist(err) {

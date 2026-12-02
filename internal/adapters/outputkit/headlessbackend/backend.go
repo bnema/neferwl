@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/headless"
@@ -181,9 +182,10 @@ func Run(ctx context.Context, o BackendOptions, apply *core.OutputApply, ch rout
 
 // handleContinuous carries out core's resolved plan: every target's writer
 // changes, or none. A start that fails partway stops the outputs already
-// started before replying. It reports false when ctx ended.
+// started before replying. A stop replies with the directory its recordings
+// share, if they share one. It reports false when ctx ended.
 func handleContinuous(ctx context.Context, writers map[string]chan ports.OutputContinuous, host *virtuals.Host, set *routing.Set, req ports.ContinuousCaptureRequest) bool {
-	code := ""
+	code, dir := "", req.Dir
 	for _, t := range req.Targets {
 		if writers[t.Output] == nil && host.Continuous(t.Output) == nil {
 			// Gone since core planned: nothing has started yet.
@@ -192,16 +194,22 @@ func handleContinuous(ctx context.Context, writers map[string]chan ports.OutputC
 		}
 	}
 	if code == "" {
-		var started []string
+		var started, bases []string
 		for _, t := range req.Targets {
-			var stopped bool
-			if code, stopped = sendContinuous(ctx, writers, host, set, t.Output, ports.OutputContinuous{Dir: t.Dir, Raw: req.Raw, Stop: req.Stop}); stopped {
+			result, stopped := sendContinuous(ctx, writers, host, set, t.Output, ports.OutputContinuous{Base: req.Dir, Dir: t.Dir, Raw: req.Raw, Stop: req.Stop})
+			if stopped {
 				return false
 			}
-			if code != "" {
+			if code = result.Err; code != "" {
 				break
 			}
+			if req.Stop && result.Dir != "" {
+				bases = append(bases, result.Dir)
+			}
 			started = append(started, t.Output)
+		}
+		if bases = slices.Compact(bases); len(bases) == 1 {
+			dir = bases[0]
 		}
 		if code != "" && !req.Stop {
 			for _, name := range started {
@@ -212,7 +220,7 @@ func handleContinuous(ctx context.Context, writers map[string]chan ports.OutputC
 		}
 	}
 	select {
-	case req.Reply <- ports.ContinuousCaptureResult{Dir: req.Dir, Err: code}:
+	case req.Reply <- ports.ContinuousCaptureResult{Dir: dir, Err: code}:
 	default:
 	}
 	return true
@@ -220,7 +228,7 @@ func handleContinuous(ctx context.Context, writers map[string]chan ports.OutputC
 
 // sendContinuous hands req to the frame writer of name and waits for its
 // acknowledgement. stopped reports that ctx ended.
-func sendContinuous(ctx context.Context, writers map[string]chan ports.OutputContinuous, host *virtuals.Host, set *routing.Set, name string, req ports.OutputContinuous) (code string, stopped bool) {
+func sendContinuous(ctx context.Context, writers map[string]chan ports.OutputContinuous, host *virtuals.Host, set *routing.Set, name string, req ports.OutputContinuous) (result ports.ContinuousCaptureResult, stopped bool) {
 	writer := chan<- ports.OutputContinuous(writers[name])
 	if writer == nil {
 		writer = host.Continuous(name)
@@ -230,17 +238,17 @@ func sendContinuous(ctx context.Context, writers map[string]chan ports.OutputCon
 	select {
 	case writer <- req:
 	case <-set.Outs[name].Done:
-		return ports.ControlErrCaptureFailed, false
+		return ports.ContinuousCaptureResult{Err: ports.ControlErrCaptureFailed}, false
 	case <-ctx.Done():
-		return "", true
+		return result, true
 	}
 	select {
-	case result := <-ack:
-		return result.Err, false
+	case result = <-ack:
+		return result, false
 	case <-set.Outs[name].Done:
-		return ports.ControlErrCaptureFailed, false
+		return ports.ContinuousCaptureResult{Err: ports.ControlErrCaptureFailed}, false
 	case <-ctx.Done():
-		return "", true
+		return result, true
 	}
 }
 

@@ -10,7 +10,7 @@ func (ContinuousTarget) continuousTarget() {}
 // writers: every target is a live output and every Dir is absolute. Reply
 // must have capacity one; the backend acknowledges the whole plan once.
 type ContinuousCaptureRequest struct {
-	// Dir is the requested directory, echoed in the reply.
+	// Dir is the requested directory, echoed in a start's reply; empty to stop.
 	Dir       string
 	Targets   []ContinuousTarget
 	Raw, Stop bool
@@ -20,13 +20,18 @@ type ContinuousCaptureRequest struct {
 func (ContinuousCaptureRequest) continuousCaptureRequest() {}
 
 // ContinuousCaptureResult acknowledges writer changes: Dir is the requested
-// directory, Err a control error code (empty on success).
+// directory of the recording started or stopped (empty when nothing was
+// recording or the stopped outputs had different ones), Err a control error
+// code (empty on success).
 type ContinuousCaptureResult struct{ Dir, Err string }
 
 func (ContinuousCaptureResult) continuousCaptureResult() {}
 
 // OutputContinuous is one output owner's writer change (backend → output).
+// Base is the directory the whole request asked for, which Dir is in; a stop
+// acknowledges with the Base its recording started with.
 type OutputContinuous struct {
+	Base      string
 	Dir       string
 	Raw, Stop bool
 	Reply     chan<- ContinuousCaptureResult

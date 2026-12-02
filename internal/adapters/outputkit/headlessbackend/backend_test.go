@@ -143,7 +143,7 @@ func TestContinuousCapturePlan(t *testing.T) {
 		}
 		// Stop only the second: starting it first in a new plan must roll it
 		// back when the already-active first target refuses, not stop first.
-		if res := ask(ports.ContinuousCaptureRequest{Stop: true, Targets: []ports.ContinuousTarget{{Output: second}}}); res.Err != "" {
+		if res := ask(ports.ContinuousCaptureRequest{Stop: true, Targets: []ports.ContinuousTarget{{Output: second}}}); res.Err != "" || res.Dir != dir {
 			t.Fatal(res)
 		}
 		reversed := plan
@@ -154,11 +154,17 @@ func TestContinuousCapturePlan(t *testing.T) {
 		if res := ask(ports.ContinuousCaptureRequest{Targets: []ports.ContinuousTarget{plan.Targets[0]}}); res.Err != ports.ControlErrBadRequest {
 			t.Fatalf("active recording lost: %+v", res)
 		}
-		if res := ask(ports.ContinuousCaptureRequest{Targets: []ports.ContinuousTarget{plan.Targets[1]}}); res.Err != "" {
+		if res := ask(ports.ContinuousCaptureRequest{Dir: filepath.Join(dir, "other"), Targets: []ports.ContinuousTarget{plan.Targets[1]}}); res.Err != "" {
 			t.Fatalf("new recording not rolled back: %+v", res)
 		}
-		if res := ask(ports.ContinuousCaptureRequest{Stop: true, Targets: []ports.ContinuousTarget{{Output: first}, {Output: second}}}); res.Err != "" {
-			t.Fatalf("stop: %+v", res)
+		if res := ask(ports.ContinuousCaptureRequest{Stop: true, Targets: []ports.ContinuousTarget{{Output: first}, {Output: second}}}); res.Err != "" || res.Dir != "" {
+			t.Fatalf("stop of different directories: %+v", res)
+		}
+		if res := ask(plan); res.Err != "" {
+			t.Fatalf("restart: %+v", res)
+		}
+		if res := ask(ports.ContinuousCaptureRequest{Stop: true, Targets: []ports.ContinuousTarget{{Output: first}, {Output: second}}}); res.Err != "" || res.Dir != dir {
+			t.Fatalf("stop of a shared directory: %+v", res)
 		}
 		cancel()
 		if err := <-done; err != nil {

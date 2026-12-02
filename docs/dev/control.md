@@ -110,7 +110,7 @@ this.
 | `state` | State after the request, in the state file's shape, without window titles |
 | `late` | Window IDs still not settled at timeout |
 | `shots` | Captures: `{output, path, seq, png?}` |
-| `dir` | Continuous capture directory |
+| `dir` | Continuous capture: requested directory of the recording started or stopped; omitted on a stop when nothing was recording or the outputs had different directories |
 | `error` | Error code, omitted on success |
 | `detail` | Human-readable detail for some errors |
 

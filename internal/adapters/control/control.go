@@ -549,14 +549,17 @@ func requestShots(req request) ([]domain.ShotRequest, error) {
 }
 
 // continuousCapture forwards an every-frame start or stop to core, which
-// decides it; the default directory is the session's frames directory.
+// decides it; a start defaults to the session's frames directory.
 func (s *Server) continuousCapture(ctx context.Context, req request, out chan<- ports.ControlRequest) reply {
 	response := reply{ID: req.ID, Error: ports.ControlErrBadRequest}
 	if (req.EveryFrame && req.Stop) || req.Inline {
 		return response
 	}
 	dir := req.Dir
-	if dir == "" {
+	switch {
+	case req.Stop:
+		dir = "" // the outputs know where they were recording
+	case dir == "":
 		dir = s.framesDir
 	}
 	ack := make(chan ports.ContinuousCaptureResult, 1)
