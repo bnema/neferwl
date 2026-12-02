@@ -45,8 +45,10 @@ The child starts without `NEFERWL_STATE`, `NEFERWL_SLOT`, `NEFERWL_CONTROL`, `NE
 | `press <combo>` / `release <combo>` | `inject press/release` | release goes in reverse order |
 | `type <text>` | `inject type` | one argument; keymap letters and digits, space, newline, ASCII punctuation |
 | `click [left\|right\|middle]` | `inject pointer click` | default `left` |
+| `down` / `up [left\|right\|middle]` | `inject pointer` | press or release a button; `move` between them drags |
 | `move <x> <y>` | `inject pointer move` | absolute global logical coordinates; core clamps to the layout |
 | `swipe <3\|4> <up\|down\|left\|right>` | `inject swipe` | touchpad swipe |
+| `pointer <action>...` | Wayland | scroll, drag, hold, relative moves; targets `WAYLAND_DISPLAY`, takes no `-s`; see `pointer --help` |
 
 Combos: modifiers `Super`, `Shift`, `Ctrl`, `Alt` (exact case), joined by `+`, then one xkb key name (`Return`, `Escape`, `space`, `F1`, `a`, `bracketleft`). A modifier alone is valid (`press Super`). Unknown names give `bad-request`.
 
@@ -57,6 +59,7 @@ Shared flags (before or after arguments; `--` ends flags):
 | `-s ID` | | target |
 | `--wait L` | `settled` | `committed`, `settled`, `presented` |
 | `--until P` | | predicate, see below |
+| `--target mark:NAME` | | `do` only: act on the marked window |
 | `--timeout D` | `10s` | > 0 and <= `5m`, else usage error |
 | `--shot` | off | capture all outputs; implies `presented` |
 
@@ -74,6 +77,8 @@ Wait levels:
 |---|---|
 | `window-mapped app_id=<id>` | a window with that app ID is mapped that was not mapped when the request started |
 | `unmapped id=<n>` | window n (n > 0) existed when the request started and is gone |
+| `window-mapped mark=<name>` | a window gains the mark (`do 'spawn --mark <name> <command>'`) |
+| `focused mark=<name>` | the focused window holds the mark |
 | `focused app_id=<id>` | the focused window has that app ID (also if it already had) |
 
 The reply comes when both the wait level and the predicate hold, or at the timeout with `error: "timeout"`.

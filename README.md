@@ -242,7 +242,7 @@ Each headless session has a control socket for scripts and AI agents. Every comm
    neferwl session rm demo
    ```
 
-Give an agent the [`skills/neferwl`](skills/neferwl/SKILL.md) skill so it knows the commands. [Scripting and agents](docs/control.md) covers waits, captures, video and security; the wire protocol is in [docs/dev/control.md](docs/dev/control.md).
+Give an agent the [`skills/neferwl`](skills/neferwl/SKILL.md) skill so it can see and drive any graphical app: open it, take screenshots, click and type. [Scripting and agents](docs/control.md) covers waits, captures, video and security; the wire protocol is in [docs/dev/control.md](docs/dev/control.md).
 
 ## Hardware support
 
