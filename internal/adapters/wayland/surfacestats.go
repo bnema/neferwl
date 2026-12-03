@@ -53,13 +53,26 @@ func (s *surface) headState(now time.Time) (time.Duration, headBlock) {
 	return max(now.Sub(u.enqueued), 0), u.blocked
 }
 
+// stallReport is the strongest stall report sent for a queue head.
+type stallReport uint8
+
+const (
+	stallNone stallReport = iota
+	stallDebug
+	stallWarn
+)
+
 // logSurfaceState runs only on the display goroutine. Stall messages leave the
 // interval baselines untouched so the next stats line still covers all activity.
-func (s *surface) logSurfaceState(now time.Time, stalled bool) {
+// A stall is logged at level; stats lines are info.
+func (s *surface) logSurfaceState(now time.Time, stall stallReport) {
 	age, block := s.headState(now)
 	level := zerolog.InfoLevel
-	if stalled {
+	switch stall {
+	case stallWarn:
 		level = zerolog.WarnLevel
+	case stallDebug:
+		level = zerolog.DebugLevel
 	}
 	e := s.server.log.WithLevel(level)
 	e = e.Uint64("window", uint64(s.root().windowID())).
@@ -73,7 +86,7 @@ func (s *surface) logSurfaceState(now time.Time, stalled bool) {
 		Uint64("release_points_signalled", s.releasePointsSignalled-s.statsSignalled).
 		Uint64("release_points_dropped", s.releasePointsDropped-s.statsDropped).
 		Uint64("release_points_deferred", s.releasePointsDeferred-s.statsDeferred)
-	if stalled {
+	if stall != stallNone {
 		if block == blockAcquire {
 			cs := s.queue[0].sync
 			if cs != nil && cs.acquire.set() {
@@ -86,6 +99,18 @@ func (s *surface) logSurfaceState(now time.Time, stalled bool) {
 	e.Msg("surface stats")
 }
 
+// unseen reports that no powered-on display shows surf: its window is
+// suspended, or the output it is paced on is turned off. Override-redirect
+// X11 windows are paced on the output of their origin but drawn on every
+// output they cross, so they are never unseen.
+func (s *Server) unseen(surf *surface) bool {
+	if w := toplevelRoot(surf).x11win; w != nil && w.isOverride() {
+		return false
+	}
+	name := s.frameOutput(surf)
+	return name == suspendedFrameQueue || (name != "" && s.outputsOff[name])
+}
+
 func (s *surface) reportStall(now time.Time) {
 	if s.root().windowID() == 0 || len(s.queue) == 0 {
 		return
@@ -94,11 +119,21 @@ func (s *surface) reportStall(now time.Time) {
 	age, block := s.headState(now)
 	// FIFO barriers intentionally wait for refresh and are not evidence of a
 	// wedged acquire. A later non-barrier block can still warn for this head.
-	if u.stalled || age <= 500*time.Millisecond || block == blockBarrier || block == blockNone {
+	if u.stall == stallWarn || age <= 500*time.Millisecond || block == blockBarrier || block == blockNone {
 		return
 	}
-	u.stalled = true
-	s.logSurfaceState(now, true)
+	// A client nobody sees may throttle its GPU work: a slow acquire is
+	// expected then and logs at debug. The same head still warns once
+	// a display shows it.
+	stall := stallWarn
+	if block == blockAcquire && s.server.unseen(s) {
+		stall = stallDebug
+	}
+	if stall <= u.stall {
+		return
+	}
+	u.stall = stall
+	s.logSurfaceState(now, stall)
 }
 
 // reportSurfaceStats is posted by the existing ten-second command stats timer.
@@ -109,7 +144,7 @@ func (s *Server) reportSurfaceStats(now time.Time) {
 			surf.releasePointsSignalled != surf.statsSignalled || surf.releasePointsDropped != surf.statsDropped ||
 			surf.releasePointsDeferred != surf.statsDeferred || len(surf.queue) != 0) {
 			surf.reportStall(now)
-			surf.logSurfaceState(now, false)
+			surf.logSurfaceState(now, stallNone)
 		}
 		surf.statsDeferred = surf.releasePointsDeferred
 		surf.statsReceived, surf.statsApplied = surf.commitsReceived, surf.commitsApplied

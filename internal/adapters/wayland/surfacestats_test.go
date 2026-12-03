@@ -3,12 +3,15 @@ package wayland
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"bnema.dev/purego-libwayland/server"
 	"bnema.dev/zerowrap"
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 func TestSurfaceAcquireStallAndStats(t *testing.T) {
@@ -90,6 +93,86 @@ func TestSurfaceAcquireStallAndStats(t *testing.T) {
 			t.Fatalf("idle surface logged: %s", out.String())
 		}
 	})
+}
+
+// A stall on an acquire nobody can see (output off, or window suspended)
+// is logged at debug: the client may throttle its GPU work then. The same
+// head warns once a display shows it. Override-redirect windows, drawn on
+// every output they cross, and other blocks always warn.
+func TestSurfaceStallUnseenIsDebug(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		off       bool
+		visible   bool
+		override  bool
+		timestamp bool
+		unseen    []string // stall levels while unseen
+		shown     []string // stall levels once shown
+	}{
+		{name: "seen", visible: true, unseen: []string{"warn"}},
+		{name: "output off", off: true, visible: true, unseen: []string{"debug"}, shown: []string{"warn"}},
+		{name: "suspended", visible: false, unseen: []string{"debug"}, shown: []string{"warn"}},
+		{name: "override across outputs", off: true, override: true, unseen: []string{"warn"}},
+		{name: "timestamp while off", off: true, visible: true, timestamp: true, unseen: []string{"warn"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var out bytes.Buffer
+				srv := &Server{log: zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &out}).WithField("component", "wayland"), syncWait: &syncWaiter{}, fifoSurfaces: map[*surface]struct{}{}, lastFlip: map[string]time.Time{}, outputsOff: map[string]bool{"DP-1": tc.off}}
+				win := &window{id: 42, mapped: true, hasLast: true}
+				win.last.Output, win.last.Visible = "DP-1", tc.visible
+				if tc.override {
+					// Its origin is on DP-1, which is off; it also crosses DP-2.
+					win.x11 = &x11Window{override: true, rect: domain.Rect{X: 4, Y: 0, W: 8, H: 8}}
+					srv.outputPlaces = domain.Layout{
+						{Info: domain.OutputInfo{Name: "DP-1"}, Width: 8, Height: 8, Scale: 1},
+						{Info: domain.OutputInfo{Name: "DP-2"}, X: 8, Width: 8, Height: 8, Scale: 1},
+					}
+				}
+				surf := &surface{server: srv, x11win: win}
+				srv.surfaces = map[*server.Resource]*surface{nil: surf}
+				u := &update{owner: surf, enqueued: time.Now(), pendingCommit: pendingCommit{sync: &commitSync{wait: &syncWait{explicit: true}, acquire: syncPoint{tl: &timeline{handle: 7, alive: true, uses: 1}, point: 11}}}}
+				if tc.timestamp {
+					u.sync, u.at = nil, time.Now().Add(time.Second)
+				}
+				surf.queue = []*update{u}
+				srv.fifoSurfaces[surf] = struct{}{}
+				srv.tickFifo(time.Now(), nil)
+				time.Sleep(501 * time.Millisecond)
+				synctest.Wait()
+				srv.tickFifo(time.Now(), nil)
+				srv.tickFifo(time.Now(), nil)
+				if got := stallLevels(t, &out); !slices.Equal(got, tc.unseen) {
+					t.Fatalf("unseen stall levels %v, want %v", got, tc.unseen)
+				}
+				out.Reset()
+				// Shown again: power on and make visible.
+				srv.outputsOff = map[string]bool{}
+				win.last.Visible = true
+				srv.tickFifo(time.Now(), nil)
+				srv.tickFifo(time.Now(), nil)
+				if got := stallLevels(t, &out); !slices.Equal(got, tc.shown) {
+					t.Fatalf("shown stall levels %v, want %v", got, tc.shown)
+				}
+			})
+		})
+	}
+}
+
+// stallLevels returns the levels of the stall entries in out.
+func stallLevels(t *testing.T, out *bytes.Buffer) []string {
+	t.Helper()
+	var got []string
+	for line := range strings.Lines(out.String()) {
+		var e map[string]any
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("%v: %s", err, line)
+		}
+		if e["message"] == "surface commit stalled" {
+			got = append(got, e["level"].(string))
+		}
+	}
+	return got
 }
 
 func TestSurfaceBarrierWaitDoesNotWarn(t *testing.T) {

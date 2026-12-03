@@ -112,7 +112,12 @@ func TestDropSyncDeferredLifecycle(t *testing.T) {
 				if err := dec.Decode(&warning); err != nil {
 					t.Fatal(err)
 				}
-				if warning["reason"] != want || warning["window"] != float64(42) || warning["sub"] != true {
+				// Only a failed wait is a problem; the other drops are expected.
+				level := "debug"
+				if want == "wait_failed" {
+					level = "warn"
+				}
+				if warning["reason"] != want || warning["level"] != level || warning["window"] != float64(42) || warning["sub"] != true {
 					t.Fatalf("abandon diagnostic: %v", warning)
 				}
 			}
@@ -165,7 +170,7 @@ func TestDeferredReleaseClientTeardownAndBudget(t *testing.T) {
 			var client *deferredClient
 			gone := make(chan struct{})
 			h.s.display.Do(func() {
-				h.s.log = zerowrap.New(zerowrap.Config{Format: "json", Output: &out}).WithField("component", "wayland")
+				h.s.log = zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &out}).WithField("component", "wayland")
 				var surf *surface
 				for _, s := range h.s.surfaces {
 					if s.wl.ID() == h.surf {
@@ -205,7 +210,19 @@ func TestDeferredReleaseClientTeardownAndBudget(t *testing.T) {
 					t.Error("client state retained")
 				}
 			})
-			if !strings.Contains(out.String(), `"reason":"client_gone"`) {
+			// A gone client's dropped points are expected: debug, not warn.
+			var dropped int
+			for line := range strings.Lines(out.String()) {
+				var e map[string]any
+				if json.Unmarshal([]byte(line), &e) != nil || e["message"] != "surface release point dropped without signal" {
+					continue
+				}
+				if e["reason"] != "client_gone" || e["level"] != "debug" {
+					t.Fatalf("dropped point entry %v", e)
+				}
+				dropped++
+			}
+			if dropped == 0 {
 				t.Fatalf("missing client_gone: %s", out.String())
 			}
 		})

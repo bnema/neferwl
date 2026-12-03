@@ -14,6 +14,7 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/fdwait"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
+	"github.com/rs/zerolog"
 	"golang.org/x/sys/unix"
 )
 
@@ -786,8 +787,13 @@ func (s *surface) finishDroppedSync(cs *commitSync, shutdown bool) {
 		return
 	}
 	s.releasePointsDropped++
-	s.server.log.Warn().
-		Uint64("window", uint64(s.root().windowID())).
+	// A gone client or a shutdown no longer waits on its release points:
+	// dropping them is expected. Other reasons mean a wait went wrong.
+	level := zerolog.WarnLevel
+	if reason == "client_gone" || reason == "shutdown" {
+		level = zerolog.DebugLevel
+	}
+	s.server.log.WithLevel(level).Uint64("window", uint64(s.root().windowID())).
 		Bool("sub", s.sub.parent != nil).
 		Uint32("surface", s.surfaceID()).
 		Str("reason", reason).

@@ -214,7 +214,9 @@ func (s *Server) surfaceOf(w *wayland.Surface) *surface {
 type update struct {
 	enqueued time.Time
 	blocked  headBlock
-	stalled  bool
+	// stall is the strongest stall report sent for this head: none, a
+	// debug one while unseen, or a warning.
+	stall stallReport
 	// pendingCommit is the wl_surface state captured by the commit.
 	pendingCommit
 	vp              *viewport
