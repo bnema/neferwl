@@ -8,7 +8,7 @@ import (
 )
 
 func hintGrid(cols, rows int) domain.PositionHint {
-	h := domain.PositionHint{Opacity: 1, Columns: uint8(cols), ActiveCol: 1, ActiveRow: 1}
+	h := domain.PositionHint{Opacity: 1, Columns: uint8(cols), ActiveCol: 1, ActiveRow: 1, PourRows: [2]uint8{1, 1}}
 	for c := range cols {
 		h.Counts[c] = uint8(rows)
 	}

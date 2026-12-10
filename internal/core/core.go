@@ -887,7 +887,7 @@ func (c *Core) step(ctx context.Context, only *screen) error {
 // other than only.
 func (c *Core) animatingOther(only *screen) bool {
 	for _, sc := range c.screens {
-		if sc != only && (sc.springing() || c.flashing(sc) || c.positionHintFading(sc) || c.dropAnimating(sc)) {
+		if sc != only && (sc.springing() || c.flashing(sc) || c.positionHintAnimating(sc) || c.dropAnimating(sc)) {
 			return true
 		}
 	}

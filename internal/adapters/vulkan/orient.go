@@ -51,6 +51,14 @@ func (r *Renderer) orient(ds []draw, t domain.BufferTransform) {
 			}
 			ds[i].square = squareTables[t&7][ds[i].square&15]
 		}
+		if pc.misc[1]&flagDrop != 0 {
+			// The drop's centers (map, mapy, crop) are target pixels too;
+			// its radii do not change.
+			for _, pt := range [][2]*float32{{&pc.mapv[0], &pc.mapv[1]}, {&pc.mapy[0], &pc.mapy[1]}, {&pc.crop[0], &pc.crop[1]}} {
+				x, y := t.ToBuffer(float64(*pt[0]), float64(*pt[1]), float64(sw), float64(sh))
+				*pt[0], *pt[1] = float32(x), float32(y)
+			}
+		}
 		if pc.misc[0] == modeSolid {
 			continue
 		}

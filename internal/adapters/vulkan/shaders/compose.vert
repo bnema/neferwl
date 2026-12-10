@@ -1,6 +1,8 @@
 #version 450
 // One quad per instance, in the scene's paint order. Draw parameters are
 // fetched in the vertex stage and passed flat, not read per fragment.
+// A flagDrop solid reuses map, mapy, crop and expand for its shape (see
+// dropCoverage in the fragment shaders).
 
 struct Draw {
     ivec4 rect; // visible x0, y0, x1, y1 in target pixels

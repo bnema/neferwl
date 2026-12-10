@@ -56,6 +56,9 @@ const (
 	flagSmooth  = 64
 	flagRounded = 128
 	flagRing    = 256
+	// flagDrop clips a solid to the position hint's pouring drop: the
+	// shader reads its shape from map, mapy, crop and expand.
+	flagDrop = 512
 )
 
 // drawParameters is the parameter portion of the shaders' std430 Draw.
