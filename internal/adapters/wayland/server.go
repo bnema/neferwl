@@ -847,6 +847,12 @@ func (s *Server) apply(cmd ports.ClientCommand) {
 			s.log.Debug().Uint64("id", uint64(c.ID)).Msg("configure missing window")
 			return
 		}
+		if w.xdg != nil && !w.mapped && w.gen > 0 {
+			// A configure core sent before the unmap reached it: the
+			// next mapping starts from the bootstrap configure.
+			s.log.Debug().Uint64("id", uint64(c.ID)).Msg("configure unmapped window")
+			return
+		}
 		s.log.Info().Uint64("id", uint64(c.ID)).Int("w", c.Width).Int("h", c.Height).Bool("fullscreen", c.Fullscreen).Bool("activated", c.Activated).Msg("configure")
 		// Callbacks move when the tree stops or starts being throttled: on
 		// Visible or on Captured.

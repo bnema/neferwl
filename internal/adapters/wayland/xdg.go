@@ -184,8 +184,9 @@ type window struct {
 	lastGen uint32
 }
 
-// currentLast reports whether last belongs to the current mapping.
-func (w *window) currentLast() bool { return w.hasLast && w.lastGen == w.gen }
+// currentLast reports whether last belongs to the current mapping: an
+// unmapped window has none until core configures its next one.
+func (w *window) currentLast() bool { return w.mapped && w.hasLast && w.lastGen == w.gen }
 
 // sendXDGConfigure sends w.last as xdg_toplevel + xdg_surface configure.
 func (w *window) sendXDGConfigure() {
@@ -217,12 +218,14 @@ func (w *window) wantsMaximized(fw, fh int) bool {
 // core configure (restateMaximized).
 func (w *window) held() bool { return w.heldFor != 0 && w.heldFor == w.last.Serial }
 
-// restateMaximized resends the last configure when the client's committed
-// size changed what wantsMaximized answers since it was sent. A maximized
-// state a resend put back is kept for that core configure (heldFor): a
-// client that grows back once the state drops is left maximized.
-func (w *window) restateMaximized() {
-	if !w.mapped || !w.currentLast() || !w.toplevelAlive() || !w.alive() {
+// restateMaximized resends the last configure of an xdg toplevel when its
+// committed size changed what wantsMaximized answers since it was sent.
+// With hold, a maximized state a resend put back is kept for that core
+// configure (heldFor): a client that grows back once the state drops is
+// left maximized. An output resize restates without hold: the client did
+// not flip, the output changed.
+func (w *window) restateMaximized(hold bool) {
+	if w.xdg == nil || w.toplevel == nil || !w.currentLast() || !w.toplevelAlive() || !w.alive() {
 		return
 	}
 	fw, fh := w.size()
@@ -234,7 +237,7 @@ func (w *window) restateMaximized() {
 	if want == w.sentMaximized || !want && w.held() {
 		return
 	}
-	if want {
+	if want && hold {
 		w.heldFor = w.last.Serial
 	}
 	w.sendXDGConfigure()
@@ -542,7 +545,7 @@ func (w *window) afterCommit(ackedCore uint64) {
 		if ackedCore > w.lastCommittedReported {
 			w.reportCommitted(ackedCore)
 		}
-		w.restateMaximized()
+		w.restateMaximized(true)
 	} else if w.x11 != nil && w.last.Serial > w.lastCommittedReported {
 		// A zero dimension leaves the size to the client (an unsized
 		// float): any drawn size answers it.

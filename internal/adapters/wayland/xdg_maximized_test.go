@@ -8,6 +8,7 @@ import (
 
 	"bnema.dev/wlturbo"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"github.com/bnema/go-wayland-bindings/server/xdgdecoration"
 	"github.com/bnema/go-wayland-bindings/server/xdgshell"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
@@ -47,6 +48,13 @@ type maximizedRig struct {
 
 func newMaximizedRig(t *testing.T, xdgVersion uint32) *maximizedRig {
 	t.Helper()
+	return newMaximizedRigWith(t, xdgVersion, nil)
+}
+
+// newMaximizedRigWith is newMaximizedRig with role run on the toplevel
+// before the initial commit.
+func newMaximizedRigWith(t *testing.T, xdgVersion uint32, role func(c *wlturbo.Display, top uint32)) *maximizedRig {
+	t.Helper()
 	s, events, dir := outputSizedServer(t, 4, 4)
 	c := protocolClient(t, s, dir)
 	comp := bindProtocol(t, c, "wl_compositor")
@@ -57,6 +65,9 @@ func newMaximizedRig(t *testing.T, xdgVersion uint32) *maximizedRig {
 		r.p.SetID(top)
 		registerWireProxy(c, r.p)
 		requestProtocol(t, c, xdg, xdgshell.SurfaceRequestGetToplevel, top)
+		if role != nil {
+			role(c, top)
+		}
 	})
 	ackAndAttach(t, c, r.surf, r.xdg, r.big, r.serials)
 	r.id = mapped(t, events, 2*time.Second).ID
@@ -180,9 +191,11 @@ func TestRemapDoesNotReplayLastConfigure(t *testing.T) {
 }
 
 // When an output shrinks under a window that keeps its size, the window
-// covers it now and is told maximized once.
+// covers it now and is told maximized once. The client did not flip: once
+// it shrinks, the state drops again.
 func TestMaximizedFollowsOutputResize(t *testing.T) {
 	r := newMaximizedRig(t, 2)
+	tiny := shmBufferSized(t, r.c, 1, 1)
 	r.configure(t, 1)
 	r.commit(t, r.small)
 	r.want(t, "shrunk", true, false)
@@ -193,4 +206,49 @@ func TestMaximizedFollowsOutputResize(t *testing.T) {
 	}
 	r.sync(t)
 	r.want(t, "output shrunk", true, false, true)
+	r.commit(t, tiny)
+	r.want(t, "client shrunk", true, false, true, false)
+}
+
+// An output resize under a mapped X11 tile leaves it to the XWM: only xdg
+// toplevels are restated (an X11 window has no xdg toplevel).
+func TestOutputResizeSkipsX11Tile(t *testing.T) {
+	r := newX11Rig(t)
+	r.x11Window(x11Win)
+	r.pair(x11Win, x11Serial)
+	m := awaitEvent[ports.WindowMapped](t, r.events)
+	onDisplay(t, r.s, func() {
+		r.s.apply(ports.ConfigureWindow{ID: m.ID, Serial: 1, Width: 1, Height: 1, Output: "HEADLESS-1", Visible: true})
+		r.s.setOutputs(ports.SetOutputs{Outputs: domain.Layout{{Info: domain.OutputInfo{Name: "HEADLESS-1", Width: 1, Height: 1}, Width: 1, Height: 1, Scale: 1}}, Focused: "HEADLESS-1"})
+	})
+}
+
+// Between an unmap and the next mapping, neither a decoration request nor
+// a late core configure sends the previous mapping's configure; the remap
+// starts from a fresh bootstrap configure.
+func TestUnmappedSendsNoConfigure(t *testing.T) {
+	var deco uint32
+	r := newMaximizedRigWith(t, 2, func(c *wlturbo.Display, top uint32) {
+		mgr := bindProtocol(t, c, "zxdg_decoration_manager_v1")
+		deco = c.AllocateID()
+		requestProtocol(t, c, mgr, xdgdecoration.ZxdgDecorationManagerV1RequestGetToplevelDecoration, deco, top)
+		registerProtocol(t, c, deco)
+	})
+	r.configure(t, 1)
+	r.commit(t, r.small)
+	requestProtocol(t, r.c, r.surf, wayland.SurfaceRequestAttach, uint32(0), int32(0), int32(0))
+	r.commit(t, 0) // unmapped
+	r.p.maximized = nil
+	requestProtocol(t, r.c, deco, xdgdecoration.ZxdgToplevelDecorationV1RequestSetMode, uint32(xdgdecoration.ZxdgToplevelDecorationV1ModeServerSide))
+	r.configure(t, 2)
+	r.want(t, "unmapped")
+	requestProtocol(t, r.c, r.surf, wayland.SurfaceRequestCommit)
+	r.sync(t)
+	r.want(t, "bootstrap", false)
+	r.commit(t, r.small) // acks it and maps again
+	onDisplay(t, r.s, func() {
+		if w := r.s.windows[r.id]; w == nil || !w.mapped {
+			t.Error("not remapped")
+		}
+	})
 }

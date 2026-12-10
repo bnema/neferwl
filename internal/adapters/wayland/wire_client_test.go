@@ -51,6 +51,7 @@ import (
 	client_screencopy "github.com/bnema/go-wayland-bindings/client/wlrscreencopy"
 	client_wlrvirtualpointer "github.com/bnema/go-wayland-bindings/client/wlrvirtualpointer"
 	client_xdgactivation "github.com/bnema/go-wayland-bindings/client/xdgactivation"
+	client_xdgdecoration "github.com/bnema/go-wayland-bindings/client/xdgdecoration"
 	client_xdgoutput "github.com/bnema/go-wayland-bindings/client/xdgoutput"
 	client_xdgshell "github.com/bnema/go-wayland-bindings/client/xdgshell"
 	wire_alphamodifier "github.com/bnema/go-wayland-bindings/server/alphamodifier"
@@ -96,6 +97,7 @@ import (
 	wire_wlrscreencopy "github.com/bnema/go-wayland-bindings/server/wlrscreencopy"
 	wire_wlrvirtualpointer "github.com/bnema/go-wayland-bindings/server/wlrvirtualpointer"
 	wire_xdgactivation "github.com/bnema/go-wayland-bindings/server/xdgactivation"
+	wire_xdgdecoration "github.com/bnema/go-wayland-bindings/server/xdgdecoration"
 	wire_xdgdialog "github.com/bnema/go-wayland-bindings/server/xdgdialog"
 	wire_xdgforeign "github.com/bnema/go-wayland-bindings/server/xdgforeign"
 	wire_xdgoutput "github.com/bnema/go-wayland-bindings/server/xdgoutput"
@@ -207,6 +209,8 @@ var wireSchemas = map[string]wireSchema{
 	"xdg_dialog_v1":                                        {wire_xdgdialog.DialogV1Interface, nil, map[uint16]bool{0: true}, nil},
 	"xdg_wm_dialog_v1":                                     {wire_xdgdialog.WmDialogV1Interface, nil, map[uint16]bool{0: true}, nil},
 	"xdg_activation_v1":                                    {wire_xdgactivation.ActivationV1Interface, &client_xdgactivation.XdgActivation{}, map[uint16]bool{0: true}, nil},
+	"zxdg_decoration_manager_v1":                           {wire_xdgdecoration.ZxdgDecorationManagerV1Interface, &client_xdgdecoration.ZxdgDecorationManager{}, map[uint16]bool{0: true}, nil},
+	"zxdg_toplevel_decoration_v1":                          {wire_xdgdecoration.ZxdgToplevelDecorationV1Interface, &client_xdgdecoration.ZxdgToplevelDecoration{}, map[uint16]bool{0: true}, nil},
 	"zxdg_exporter_v2":                                     {wire_xdgforeign.ZxdgExporterV2Interface, nil, map[uint16]bool{0: true}, nil},
 	"zxdg_importer_v2":                                     {wire_xdgforeign.ZxdgImporterV2Interface, nil, map[uint16]bool{0: true}, nil},
 	"zxdg_exported_v2":                                     {wire_xdgforeign.ZxdgExportedV2Interface, nil, map[uint16]bool{0: true}, nil},
