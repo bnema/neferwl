@@ -49,8 +49,11 @@ func TestToggleFloatingRoundTrip(t *testing.T) {
 		if got := w.floatRect(w.Floats[i]); got.X+got.W/2 != w.Usable.X+w.Usable.W/2 {
 			t.Fatal(got)
 		}
-		if !w.ImposedFloat(3) || len(w.Columns[1].Windows) != 1 {
+		if len(w.Columns[1].Windows) != 1 {
 			t.Fatal(w.Columns)
+		}
+		if k := slices.IndexFunc(w.Layout(), func(p Placement) bool { return p.ID == 3 }); k < 0 || !w.Layout()[k].Imposed {
+			t.Fatal("free float placement not imposed", w.Layout())
 		}
 		// Client reports do not change a free float's size.
 		w.ResizeFloating(3, 10, 10)

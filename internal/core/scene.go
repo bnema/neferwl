@@ -109,13 +109,7 @@ func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, ca
 		t := configureTarget{output: sc.name(), view: view, focused: focused || p.ID == c.x11.held, captured: capture != nil && capture.window == p.ID}
 		if !p.Hidden && p.Preview == 0 {
 			// Only a sized configure needs the client size.
-			t.client = c.clientRect(ps)
-			if p.Floating {
-				// Its own workspace says: a slide shows a neighbor's floats.
-				if w, _ := sc.mon.find(p.ID); w != nil {
-					t.imposed = w.ImposedFloat(p.ID)
-				}
-			}
+			t.client, t.imposed = c.clientRect(ps), ps.Imposed
 		} else if t.captured && p.Hidden {
 			// A captured hidden window is sized like its capture.
 			t.client = capture.windowSz

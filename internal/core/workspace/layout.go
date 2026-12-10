@@ -635,7 +635,7 @@ func (w *Workspace) AppendLayout(dst []Placement) []Placement {
 			// A covering fullscreen window hides every float but the
 			// dialogs over it (overCover): the others show again when it
 			// leaves fullscreen.
-			p := Placement{ID: f.ID, Rect: w.floatRect(f), Floating: true, Below: below, Focused: f.ID == focusedID, Inset: domain.SideAll, Hidden: cover != 0 && f.ID != cover && !dialog || w.IsHeld(f.ID)}
+			p := Placement{ID: f.ID, Rect: w.floatRect(f), Floating: true, Imposed: f.free, Below: below, Focused: f.ID == focusedID, Inset: domain.SideAll, Hidden: cover != 0 && f.ID != cover && !dialog || w.IsHeld(f.ID)}
 			if p.Hidden {
 				p.Rect = Rect{}
 				result = append(result, p)
@@ -720,15 +720,6 @@ func (w *Workspace) floatRect(f Float) Rect {
 	x = min(max(x, u.X), u.X+u.W-fw)
 	y = min(max(y, u.Y), u.Y+u.H-fh)
 	return Rect{X: x, Y: y, W: fw, H: fh}
-}
-
-// ImposedFloat reports whether core, rather than the client, owns the
-// size of a floating window: a stashed one or a free float.
-func (w *Workspace) ImposedFloat(id WindowID) bool {
-	if i := w.floatIndex(id); i >= 0 {
-		return w.Floats[i].free
-	}
-	return w.StashIndex(id) >= 0
 }
 
 // ToggleWindowStash stashes the focused tile, or returns the focused

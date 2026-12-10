@@ -343,7 +343,7 @@ func (w *Workspace) appendStash(out []Placement, focusedID, cover WindowID) []Pl
 	pitch := w.stashPitch(fw)
 	shift := int(math.Round(w.st().view.Off * float64(pitch)))
 	for i, f := range w.st().entries {
-		p := Placement{ID: f.ID, Floating: true, Focused: f.ID == focusedID, Inset: domain.SideAll}
+		p := Placement{ID: f.ID, Floating: true, Imposed: true, Focused: f.ID == focusedID, Inset: domain.SideAll}
 		d := i - w.st().at
 		r := Rect{X: center.X + d*pitch - shift, Y: center.Y, W: fw, H: fh}
 		switch {

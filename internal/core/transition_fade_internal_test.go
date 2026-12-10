@@ -462,16 +462,23 @@ func TestDimOffsetClamped(t *testing.T) {
 	})
 }
 
-// A stash member of the workspace a slide moves off keeps its core-owned
-// size: the configures sent mid-slide stay Imposed with its stash size.
+// A stash member or free float of the workspace a slide moves off keeps
+// its core-owned size: the configures sent while it shows mid-slide stay
+// Imposed with its size.
 func TestSlideKeepsNeighborStashImposed(t *testing.T) {
+	for name, action := range map[string]Action{"stash": ActionToggleWindowStash, "free float": ActionToggleFloating} {
+		t.Run(name, func(t *testing.T) { slideKeepsImposed(t, action) })
+	}
+}
+
+func slideKeepsImposed(t *testing.T, action Action) {
 	synctest.Test(t, func(t *testing.T) {
 		c, ic, cmds := fadeCore(t)
 		c.cfg.Animations.On = true
 		ctx := context.Background()
 		c.clientEvent(ctx, ports.WindowMapped{ID: 1})
 		c.clientEvent(ctx, ports.WindowMapped{ID: 2})
-		c.applyAction(ActionToggleWindowStash) // 2 stashed and shown
+		c.applyAction(action) // 2 core-sized and shown
 		ic.now = ic.now.Add(10 * time.Second)
 		c.animate(ic.now, nil)
 		indicatorScene(t, c)
@@ -487,10 +494,17 @@ func TestSlideKeepsNeighborStashImposed(t *testing.T) {
 		shots := c.snapshot(ic.now)
 		c.applyAction(ActionFocusWorkspaceNext)
 		c.transition(shots, ic.now)
+		shown := false
 		for range 4 {
 			ic.now = ic.now.Add(30 * time.Millisecond)
 			c.animate(ic.now, nil)
-			indicatorScene(t, c)
+			s := indicatorScene(t, c)
+			if i := slices.IndexFunc(s.Windows, func(w domain.SceneWindow) bool { return w.ID == 2 }); i >= 0 && !s.Windows[i].Hidden {
+				shown = true
+			}
+		}
+		if !shown {
+			t.Fatal("window 2 not shown mid-slide")
 		}
 		for len(cmds) > 0 {
 			if v, ok := (<-cmds).(ports.ConfigureWindow); ok && v.ID == 2 && v.Visible && (!v.Imposed || v.Width != stashed.Width || v.Height != stashed.Height) {

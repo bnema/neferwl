@@ -17,6 +17,9 @@ type Placement struct {
 	// Floating windows sit at their own size. Below marks a native float
 	// ordered behind the columns (never a stashed window).
 	Floating, Below bool
+	// Imposed marks a float whose size core owns, not its client: a stash
+	// member or a free float.
+	Imposed bool
 	// Peek is a stashed window peeking in beside the selected one, or an
 	// overview preview of a neighbor workspace: dimmed.
 	Peek bool

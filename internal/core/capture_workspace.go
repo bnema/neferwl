@@ -108,7 +108,7 @@ func (c *Core) captureConfigure(sc *screen, p Placement, t configureTarget) (*Pl
 	t.focused = false
 	t.client, t.imposed = Rect{}, false
 	if !cp.Hidden {
-		t.client, t.imposed = c.clientRect(*cp), cw.ws.ImposedFloat(cp.ID)
+		t.client, t.imposed = c.clientRect(*cp), cp.Imposed
 	}
 	return cp, t
 }
