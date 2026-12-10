@@ -110,9 +110,9 @@ func (w *Workspace) stashContains(id WindowID) bool {
 	return i >= 0 && w.st().entries[i].contained
 }
 
-// releaseStashContain lets id's client go fullscreen again: the user
-// asked for its fullscreen.
-func (w *Workspace) releaseStashContain(id WindowID) {
+// ReleaseStashContain lets id's client go fullscreen again: the user
+// asked for its fullscreen (toggle-fullscreen, a taskbar).
+func (w *Workspace) ReleaseStashContain(id WindowID) {
 	if i := w.StashIndex(id); i >= 0 {
 		w.st().entries[i].contained = false
 	}

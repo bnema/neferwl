@@ -229,6 +229,9 @@ func (c *Core) fullscreenRequest(ctx context.Context, v ports.WindowFullscreenRe
 	// activation: it comes on screen with the focus, leaving
 	// another window's fullscreen.
 	if v.External && v.Fullscreen {
+		if _, w := c.screenOf(v.ID); w != nil {
+			w.ReleaseStashContain(v.ID)
+		}
 		if err := c.activate(ctx, v.ID); err != nil {
 			return err
 		}

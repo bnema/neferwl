@@ -332,6 +332,24 @@ func TestCapturedMappedFullscreenStaysInStash(t *testing.T) {
 	}
 }
 
+// A taskbar fullscreen is the user's: it makes a window kept in the stash
+// fullscreen.
+func TestContainedFullscreenFromTaskbar(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := stashSpawnRig(t, func(c *domain.Config) { c.Stash.Capture = true })
+		r.mapWindow(t, 1)
+		r.key(t, "s", domain.ModAlt|domain.ModShift)
+		r.client <- ports.WindowMapped{ID: 2, Fullscreen: true}
+		if w, _ := sceneWindow(lastScene(t, r), 2); w.Fullscreen {
+			t.Fatalf("not contained: %+v", w)
+		}
+		r.client <- ports.WindowFullscreenRequest{ID: 2, Fullscreen: true, External: true}
+		if w, _ := sceneWindow(lastScene(t, r), 2); !w.Fullscreen {
+			t.Fatalf("taskbar fullscreen: %+v", w)
+		}
+	})
+}
+
 // A window kept in the stash leaves it with toggle-window-stash and may
 // then go fullscreen.
 func TestCapturedMappedFullscreenCanUnstash(t *testing.T) {

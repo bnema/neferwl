@@ -15,7 +15,7 @@ func (w *Workspace) ToggleFullscreen() {
 	if !ok {
 		return
 	}
-	w.releaseStashContain(id)
+	w.ReleaseStashContain(id)
 	if w.stashOverCover() {
 		// A stashed window the user picked over the cover replaces it.
 		w.leaveFullscreen()
