@@ -53,6 +53,8 @@ const uint flagP010 = 32u;
 const uint flagSmooth = 64u;
 const uint flagRounded = 128u;
 const uint flagRing = 256u;
+// flagDrop makes a solid the position hint's pouring drop (dropCoverage).
+const uint flagDrop = 512u;
 
 // The HDR composition target holds linear BT.709 in SDR-white units.
 vec3 decodeSRGB(vec3 v) {
@@ -168,6 +170,33 @@ float coverage(vec4 rect, float radius) {
     return cov;
 }
 
+// smin is a smooth minimum of two distances: shapes closer than k melt.
+float smin(float a, float b, float k) {
+    if (k <= 0.0) return min(a, b);
+    float h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
+}
+
+// dropCoverage of the fragment by the position hint's drop, in target
+// pixels: three circles, the tail (map.xyz), the head (mapy.xyz) and the
+// filling target (crop.xyz), the tail and head joined by a neck of radius
+// expand.x, all melted together (smooth union over expand.y). A radius of
+// 0 drops the part. A solid draw uses none of these fields otherwise.
+float dropCoverage() {
+    vec2 p = gl_FragCoord.xy;
+    float k = d.expand.y;
+    float dist = 1e4;
+    if (d.map.z > 0.0) dist = length(p - d.map.xy) - d.map.z;
+    if (d.mapy.z > 0.0) dist = smin(dist, length(p - d.mapy.xy) - d.mapy.z, k * 1.5);
+    if (d.expand.x > 0.0) {
+        vec2 ab = d.mapy.xy - d.map.xy;
+        float t = clamp(dot(p - d.map.xy, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+        dist = smin(dist, length(p - d.map.xy - ab * t) - d.expand.x, k * 1.25);
+    }
+    if (d.crop.z > 0.0) dist = smin(dist, length(p - d.crop.xy) - d.crop.z, k);
+    return clamp(0.5 - dist, 0.0, 1.0);
+}
+
 void main() {
     vec2 src = d.map.xy + gl_FragCoord.x * d.map.zw + gl_FragCoord.y * d.mapy.xy;
     bool exact = (d.misc.y & flagExact) != 0u;
@@ -197,6 +226,7 @@ void main() {
         // The surface's alpha modifier; premultiplied, it scales all four.
         c *= d.color.a;
     }
+    if ((d.misc.y & flagDrop) != 0u) c *= dropCoverage();
     if ((d.misc.y & flagRounded) != 0u) {
         c *= coverage(d.round, d.radii.x);
         if ((d.misc.y & flagRing) != 0u) c *= 1.0 - coverage(d.roundInner, d.radii.y);

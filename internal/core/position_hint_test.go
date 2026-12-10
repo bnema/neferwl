@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -41,7 +42,7 @@ func TestPositionHintChangesAndTiming(t *testing.T) {
 		require.Equal(t, clock.now, a.positionHint.start)
 		clock.now = clock.now.Add(positionHintHold)
 		c.updatePositionHints(nil)
-		require.True(t, c.positionHintFading(a), "hold boundary must start frame scheduling")
+		require.True(t, c.positionHintAnimating(a), "hold boundary must start frame scheduling")
 		clock.now = clock.now.Add(positionHintFade / 2)
 		c.updatePositionHints(nil)
 		require.Equal(t, float32(0.5), a.positionHint.sample.Opacity)
@@ -55,6 +56,144 @@ func TestPositionHintChangesAndTiming(t *testing.T) {
 		require.False(t, a.positionHint.live)
 		require.True(t, b.positionHint.live)
 
+	})
+}
+
+// The white pours from the dot it left: on a dot it rests, in a gap its
+// source stays the dot it left even when it turns back, and a jump past
+// the source takes the gap's near end.
+func TestPositionHintPour(t *testing.T) {
+	var h positionHintState
+	for _, step := range []struct {
+		pos       float64
+		from, dir int
+	}{
+		{0, 0, 0},
+		{0.3, 0, 1},
+		{0.9, 0, 1},
+		{0.6, 0, 1},  // turns back: still pouring from 0
+		{1, 1, 0},    // landed
+		{0.7, 1, -1}, // pours back
+		{2.4, 2, 1},  // jumped past: from the gap's near end
+		{0.5, 1, -1}, // jumped back
+	} {
+		h.pour(step.pos)
+		require.Equal(t, step.from, h.pourFrom, "from at %v", step.pos)
+		require.Equal(t, step.dir, h.pourDir, "dir at %v", step.pos)
+	}
+}
+
+// The white follows a landing slide through list changes: a spare dot added
+// after the current one keeps the slide, a workspace dropped before it
+// (indices renumbered) puts the white on its dot at once.
+func TestPositionHintSlideListChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(m *Monitor)
+		// from is the workspace the slide leaves; to the one it lands on.
+		from, to int
+		// during runs while the slide lands.
+		during   func(m *Monitor)
+		wantDots int
+		follows  bool
+	}{
+		// [w1, spare] -> focus the spare, which gets a window mid-slide: a
+		// new spare dot appears after it.
+		{"spare added", func(m *Monitor) { m.AddWindow(1) }, 0, 1, func(m *Monitor) {
+			m.AddWindow(2)
+			m.normalize()
+		}, 3, true},
+		// [empty (current), w2, spare] -> focus w2: the empty one is dropped.
+		{"empty dropped", func(m *Monitor) {
+			m.Workspaces = append(m.Workspaces, m.newWorkspace())
+			m.Workspaces[1].Columns = []Column{{Windows: []WindowID{2}}}
+		}, 0, 1, func(*Monitor) {}, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, clock := indicatorCore(t)
+				c.cfg.Focus.PositionHint, c.cfg.Animations.On = true, true
+				sc := c.cur()
+				m := sc.mon
+				tc.setup(m)
+				m.Active = tc.from
+				c.updatePositionHints(nil)
+				// A key switch as transition.go starts it: the slide measures in
+				// the list before the switch, from the workspace it left.
+				list := slices.Clone(m.Workspaces)
+				m.Focus(tc.to)
+				m.switchList = list
+				m.switchView.Off = float64(tc.from - indexOf(list, m.Current()))
+				c.updatePositionHints(nil)
+				h := sc.positionHint.sample
+				// The white rests on a dot: the one it left, or the new one.
+				require.Zero(t, h.PourDir)
+				if tc.follows {
+					require.Equal(t, int8(tc.from-tc.to), h.PourFrom, "the white starts on the dot it left")
+				} else {
+					require.Zero(t, h.PourFrom, "the white is on the new dot")
+				}
+				clock.now = clock.now.Add(16 * time.Millisecond)
+				m.switchView.Off /= 2
+				tc.during(m)
+				// The first frame toward the new place starts the spring, the
+				// next one moves the white.
+				c.updatePositionHints(nil)
+				clock.now = clock.now.Add(16 * time.Millisecond)
+				c.updatePositionHints(nil)
+				h = sc.positionHint.sample
+				dots := int(h.Columns)
+				if h.Vertical {
+					dots = int(h.Counts[0])
+				}
+				require.Equal(t, tc.wantDots, dots)
+				if tc.follows {
+					// Pouring from -1 (the dot left) into 0.
+					require.Equal(t, int8(tc.from-tc.to), h.PourFrom)
+					require.Equal(t, int8(1), h.PourDir)
+					require.Greater(t, h.Pour, float32(0))
+					require.Less(t, h.Pour, float32(1))
+				} else {
+					require.Zero(t, h.PourDir)
+					require.Zero(t, h.PourFrom)
+				}
+			})
+		})
+	}
+}
+
+// With the workspaces as columns, the drop pours from the band focused in
+// the workspace it left into the one focused in the new workspace.
+func TestPositionHintPourRows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, clock := indicatorCore(t)
+		c.cfg.Focus.PositionHint, c.cfg.Animations.On = true, true
+		sc := c.cur()
+		m := sc.mon
+		m.Current().Overflow, m.Current().MaxColumns = OverflowCascade, 1
+		m.AddWindow(1)
+		m.AddWindow(2)
+		next := m.Workspaces[1]
+		next.Overflow, next.MaxColumns = OverflowCascade, 1
+		next.Columns = []Column{{Windows: []WindowID{3}}}
+		c.updatePositionHints(nil)
+		h, _, _, _ := positionHintLayout(m)
+		require.Equal(t, uint8(1), h.ActiveRow, "the second band is focused")
+		list := slices.Clone(m.Workspaces)
+		m.Focus(1)
+		m.switchList = list
+		m.switchView.Off = -1
+		c.updatePositionHints(nil)
+		clock.now = clock.now.Add(16 * time.Millisecond)
+		m.switchView.Off = -0.5
+		c.updatePositionHints(nil)
+		clock.now = clock.now.Add(16 * time.Millisecond)
+		c.updatePositionHints(nil)
+		h = sc.positionHint.sample
+		require.False(t, h.Vertical)
+		require.Equal(t, int8(-1), h.PourFrom)
+		require.Equal(t, int8(1), h.PourDir)
+		require.Equal(t, [2]uint8{1, 0}, h.PourRows, "from band 1 of the first workspace into band 0 of the second")
 	})
 }
 
@@ -90,6 +229,12 @@ func TestPositionHintWorkspaceAndSuppression(t *testing.T) {
 	}
 }
 
+// hintGrid is the hint's grid for m, without the layout's indices.
+func hintGrid(m *Monitor) domain.PositionHint {
+	h, _, _, _ := positionHintLayout(m)
+	return h
+}
+
 func TestPositionHintGrid(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _ := indicatorCore(t)
@@ -98,13 +243,13 @@ func TestPositionHintGrid(t *testing.T) {
 		w.Overflow, w.MaxColumns = OverflowCascade, 1
 		m.AddWindow(1)
 		m.AddWindow(2)
-		h := positionHintGrid(m)
+		h := hintGrid(m)
 		require.False(t, h.Vertical)
 		require.Equal(t, uint8(2), h.Counts[0])
 		require.Equal(t, uint8(1), h.Counts[1], "empty noncascade workspace")
 		require.Equal(t, uint8(1), h.ActiveRow)
 		m.show(m.Workspaces[1])
-		h = positionHintGrid(m)
+		h = hintGrid(m)
 		require.True(t, h.Vertical, "current workspace decides axis")
 		require.Equal(t, uint8(1), h.Columns)
 		require.Equal(t, uint8(2), h.Counts[0])
@@ -168,11 +313,11 @@ func TestPositionHintCapsAndProtection(t *testing.T) {
 			m.Workspaces = append(m.Workspaces, m.newWorkspace())
 		}
 		m.Active = 20
-		h := positionHintGrid(m)
+		h := hintGrid(m)
 		require.Equal(t, uint8(16), h.Counts[0])
 		require.Equal(t, uint8(15), h.ActiveRow)
 		m.Current().Overflow = OverflowCascade
-		h = positionHintGrid(m)
+		h = hintGrid(m)
 		require.Equal(t, uint8(16), h.Columns)
 		require.Equal(t, uint8(15), h.ActiveCol)
 		c.updatePositionHints(nil)
@@ -204,25 +349,25 @@ func TestPositionHintSkipsEmptyHiddenNamedAndMixesOverflow(t *testing.T) {
 		empty.Name, empty.Overflow = "empty", OverflowCascade
 		m.hidden = append(m.hidden, empty)
 		// Empty hidden named workspaces have no dot, as in the overview.
-		h := positionHintGrid(m)
+		h := hintGrid(m)
 		require.Equal(t, uint8(3), h.Columns)
 		require.Equal(t, [16]uint8{2, 1, 1}, h.Counts)
 		require.Equal(t, uint8(0), h.ActiveCol)
 		// A skipped entry before the active one shifts no index (vertical
 		// axis: the shown workspace scrolls).
 		m.show(named)
-		h = positionHintGrid(m)
+		h = hintGrid(m)
 		require.True(t, h.Vertical)
 		require.Equal(t, uint8(3), h.Counts[0])
 		require.Equal(t, uint8(2), h.ActiveRow)
 		// Shown, an empty one gets its dot back and is the active one.
 		m.show(empty)
-		h = positionHintGrid(m)
+		h = hintGrid(m)
 		require.Equal(t, uint8(4), h.Columns)
 		require.Equal(t, uint8(3), h.ActiveCol)
 		// Left, it loses it again.
 		m.Focus(0)
-		require.Equal(t, uint8(3), positionHintGrid(m).Columns)
+		require.Equal(t, uint8(3), hintGrid(m).Columns)
 
 	})
 }
