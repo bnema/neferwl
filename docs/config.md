@@ -115,10 +115,11 @@ With `layout.gaps = 0`, borders are tmux-style lines between tiles. With gaps, e
 `<output>` is a connector such as `DP-2`, or a monitor key (`make model serial`).
 
 The position hint follows actual workspace/band changes and monitor focus, regardless
-of input method. It lists all ext-workspace entries in monitor order: numbered
-workspaces (including the empty spare), then configured hidden named workspaces,
-even when empty. Cascade workspaces use top-aligned band columns; scroll/fixed
-workspaces use one vertical workspace column. Large lists show at most 16 entries
+of input method. It shows one dot per workspace in monitor order: numbered
+workspaces (including the empty spare), then hidden named workspaces that hold
+windows or are on screen; like the overview, it skips empty ones. Cascade
+workspaces use top-aligned band columns; scroll/fixed workspaces use one
+vertical workspace column. Large lists show at most 16 entries
 with the active entry kept visible; band rows are capped at 16.
 
 ### Navigation edge policy

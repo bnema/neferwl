@@ -184,7 +184,7 @@ func TestPositionHintCapsAndProtection(t *testing.T) {
 	})
 }
 
-func TestPositionHintIncludesNamedEmptyAndMixedOverflow(t *testing.T) {
+func TestPositionHintSkipsEmptyHiddenNamedAndMixesOverflow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _ := indicatorCore(t)
 		m := c.cur().mon
@@ -192,18 +192,37 @@ func TestPositionHintIncludesNamedEmptyAndMixedOverflow(t *testing.T) {
 		w.Overflow, w.MaxColumns = OverflowCascade, 1
 		m.AddWindow(1)
 		m.AddWindow(2)
+		before := m.newWorkspace()
+		before.Name = "before"
+		m.hidden = append(m.hidden, before)
 		named := m.newWorkspace()
 		named.Name, named.Overflow = "hidden", OverflowScroll
 		named.Columns = []Column{{Windows: []WindowID{3}}, {Windows: []WindowID{4}}}
 		named.SetBandStart(1, true)
 		m.hidden = append(m.hidden, named)
 		empty := m.newWorkspace()
-		empty.Name = "empty"
+		empty.Name, empty.Overflow = "empty", OverflowCascade
 		m.hidden = append(m.hidden, empty)
+		// Empty hidden named workspaces have no dot, as in the overview.
 		h := positionHintGrid(m)
-		require.Equal(t, uint8(4), h.Columns)
-		require.Equal(t, [16]uint8{2, 1, 1, 1}, h.Counts)
+		require.Equal(t, uint8(3), h.Columns)
+		require.Equal(t, [16]uint8{2, 1, 1}, h.Counts)
 		require.Equal(t, uint8(0), h.ActiveCol)
+		// A skipped entry before the active one shifts no index (vertical
+		// axis: the shown workspace scrolls).
+		m.show(named)
+		h = positionHintGrid(m)
+		require.True(t, h.Vertical)
+		require.Equal(t, uint8(3), h.Counts[0])
+		require.Equal(t, uint8(2), h.ActiveRow)
+		// Shown, an empty one gets its dot back and is the active one.
+		m.show(empty)
+		h = positionHintGrid(m)
+		require.Equal(t, uint8(4), h.Columns)
+		require.Equal(t, uint8(3), h.ActiveCol)
+		// Left, it loses it again.
+		m.Focus(0)
+		require.Equal(t, uint8(3), positionHintGrid(m).Columns)
 
 	})
 }

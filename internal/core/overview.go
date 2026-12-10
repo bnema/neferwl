@@ -306,7 +306,7 @@ func (m *Monitor) overviewWorkspaces() []*Workspace {
 	}
 	cur := m.Current()
 	named := append(m.ovNamed[:0], m.hidden...)
-	named = slices.DeleteFunc(named, func(n *Workspace) bool { return n.Empty() && n != cur })
+	named = slices.DeleteFunc(named, func(n *Workspace) bool { return !m.listsHidden(n) })
 	m.ovNamed = named
 	slices.SortStableFunc(named, func(a, b *Workspace) int { return rank(a) - rank(b) })
 	rows := m.ovList[:0]

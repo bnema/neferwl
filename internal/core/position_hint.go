@@ -93,14 +93,26 @@ func (c *Core) updatePositionHints(only *screen) {
 	c.armPositionHintTimer()
 }
 
-// Use ext-workspace's complete ordered list: numbered (including empty
-// spares), then configured hidden named workspaces. Unlike overview cards,
-// these remain addressable even when empty. Window the list at its active
-// entry when it exceeds the cap. Bands stay top-aligned; excess rows clamp.
+// listsHidden reports whether the hidden workspace n is listed in the
+// overview and the position hint: when it holds windows or is on screen.
+func (m *Monitor) listsHidden(n *Workspace) bool { return !n.Empty() || n == m.Current() }
+
+// hasPositionDot reports whether w has a dot: every numbered workspace
+// (the empty spare included), and the hidden ones listsHidden keeps.
+func (m *Monitor) hasPositionDot(w *Workspace) bool {
+	return m.listsHidden(w) || !m.isHidden(w)
+}
+
+// positionHintGrid has one dot per workspace of m.all() with
+// hasPositionDot, windowed at the active one when they exceed the cap.
+// Bands stay top-aligned; excess rows clamp.
 func positionHintGrid(m *Monitor) domain.PositionHint {
 	h := domain.PositionHint{Vertical: m.overviewAxis() == layout.Vertical}
 	active, total := 0, 0
 	for w := range m.all() {
+		if !m.hasPositionDot(w) {
+			continue
+		}
 		if w == m.Current() {
 			active = total
 		}
@@ -118,6 +130,9 @@ func positionHintGrid(m *Monitor) domain.PositionHint {
 	h.Columns, h.ActiveCol = uint8(min(total, cap)), uint8(active-first)
 	i := 0
 	for w := range m.all() {
+		if !m.hasPositionDot(w) {
+			continue
+		}
 		if i >= first && i < first+cap {
 			n := max(1, w.Engine().LaneCount(w.Snapshot()))
 			content, _ := w.Engine().Axes()
