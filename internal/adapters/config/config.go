@@ -729,6 +729,10 @@ func parseBytes(data []byte) (domain.Config, map[string]string, []Warning, error
 			}
 		}
 	}
+	// Cmd resolves first, "none" lines included: a none on super+x with
+	// keyboard.cmd = super removes the default cmd+x, and the later line
+	// wins between two spellings of the same keys.
+	warnings = append(warnings, resolveCmdCollisions(c.Binds, "bind.", c.Keyboard.CmdKey, seen, raw)...)
 	// "none" only removes a default bind; core still needs the user's to
 	// let a key event skip the default help bind.
 	for combo, a := range c.Binds {
@@ -748,7 +752,6 @@ func parseBytes(data []byte) (domain.Config, map[string]string, []Warning, error
 			}
 		}
 	}
-	warnings = append(warnings, resolveCmdCollisions(c.Binds, "bind.", c.Keyboard.CmdKey, seen, raw)...)
 	for _, name := range slices.Sorted(maps.Keys(c.Modes)) {
 		warnings = append(warnings, resolveCmdCollisions(c.Modes[name], "mode."+name+".bind.", c.Keyboard.CmdKey, seen, raw)...)
 	}
@@ -2079,7 +2082,9 @@ func keysym(k string) (string, error) {
 	// code:N is the physical key (evdev code), the same on every layout.
 	if rest, ok := strings.CutPrefix(strings.ToLower(k), "code:"); ok {
 		if n, err := strconv.Atoi(rest); err == nil && n > 0 && n < 768 {
-			return "code:" + rest, nil
+			// One spelling per key (code:053 is code:53), as key
+			// events are looked up.
+			return "code:" + strconv.Itoa(n), nil
 		}
 		return "", fmt.Errorf("code must be an evdev key code like code:2")
 	}

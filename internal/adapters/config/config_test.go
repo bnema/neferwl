@@ -1350,9 +1350,25 @@ func TestHelpConfig(t *testing.T) {
 		}
 	}
 	// User "none" lines reach core, sorted; mode ones do not.
-	c, _ = parseString(t, "bind.cmd+shift+/ = none\nbind.cmd+shift+code:51 = none\nmode.m.bind.a = none\nbind.cmd+x = mode m\n")
+	c, _ = parseString(t, "bind.cmd+shift+/ = none\nbind.cmd+shift+code:051 = none\nmode.m.bind.a = none\nbind.cmd+x = mode m\n")
 	if !reflect.DeepEqual(c.Unbound, []string{"Cmd+Shift+code:51", "Cmd+Shift+slash"}) {
 		t.Fatalf("unbound: %v", c.Unbound)
+	}
+	// Cmd resolves before "none" is collected: an alias of the default
+	// help bind removes it, and a none that repeats cmd is a warning, not
+	// a combo core would reject.
+	c, w := parseString(t, "bind.super+shift+question = none\n")
+	if _, ok := c.Binds["Cmd+Shift+question"]; ok || c.Help.DefaultBind != "" || len(w) != 0 {
+		t.Fatalf("alias none: %v %+v %v", c.Binds["Cmd+Shift+question"], c.Help, w)
+	}
+	c, w = parseString(t, "keyboard.cmd = ctrl\nbind.cmd+ctrl+shift+slash = none\n")
+	if len(c.Unbound) != 0 || len(w) != 1 {
+		t.Fatalf("repeated cmd: %v %v", c.Unbound, w)
+	}
+	// The later of two spellings wins, none included.
+	c, _ = parseString(t, "bind.super+x = spawn foot\nbind.cmd+x = none\n")
+	if _, ok := c.Binds["Super+x"]; ok || !reflect.DeepEqual(c.Unbound, []string{"Cmd+x"}) {
+		t.Fatalf("later none: %v %v", c.Binds, c.Unbound)
 	}
 }
 
