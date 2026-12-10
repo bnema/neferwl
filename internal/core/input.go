@@ -487,14 +487,7 @@ func (c *Core) keyEvent(ctx context.Context, key ports.KeyEvent) error {
 		return nil
 	}
 	name := keyName(key.Keysym)
-	// A bind on the keysym wins; then the unshifted keysym (Cmd+Shift+1
-	// prints exclam on US); then the physical key (code:N).
-	// An active mode replaces the default table.
-	table := c.binds
-	if c.mode != "" {
-		table = c.modes[c.mode]
-	}
-	action, bound := c.lookupBind(table, key)
+	action, bound := c.lookupBind(c.activeBinds(), key)
 	// Track presses by physical key: Shift may be released before the key.
 	if !key.Pressed {
 		consumed := c.pressed[held]

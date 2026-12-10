@@ -118,6 +118,19 @@ func TestHelpSceneAndEscapeKey(t *testing.T) {
 			}
 			return on
 		}
+		// A focused window: keys the sheet does not take reach it.
+		c.clientEvent(context.Background(), ports.WindowMapped{ID: 4})
+		require.NotZero(t, c.keyboardFocus())
+		forwarded := func() []ports.KeyEvent {
+			var keys []ports.KeyEvent
+			for len(commands) > 0 {
+				if fk, ok := (<-commands).(ports.ForwardKey); ok {
+					keys = append(keys, fk.Key)
+				}
+			}
+			return keys
+		}
+		forwarded()
 		require.Empty(t, helps())
 		require.NoError(t, c.keyEvent(context.Background(), ports.KeyEvent{Keysym: "question", Mods: domain.ModSuper | domain.ModShift, Pressed: true, Keycode: 53}))
 		require.Equal(t, []string{c.cur().name()}, helps())
@@ -126,11 +139,11 @@ func TestHelpSceneAndEscapeKey(t *testing.T) {
 		require.Empty(t, helps())
 		esc.Pressed = false
 		require.NoError(t, c.keyEvent(context.Background(), esc))
-		for len(commands) > 0 {
-			if fk, ok := (<-commands).(ports.ForwardKey); ok && fk.Key.Keysym == "Escape" {
-				t.Fatalf("Escape reached a window: %+v", fk)
-			}
-		}
+		require.Empty(t, forwarded(), "Escape press and release stay with the sheet")
+		// With the sheet closed, Escape reaches the window.
+		esc.Pressed = true
+		require.NoError(t, c.keyEvent(context.Background(), esc))
+		require.Equal(t, []ports.KeyEvent{esc}, forwarded())
 	})
 }
 
@@ -153,6 +166,14 @@ func TestHelpStepsAsideForHints(t *testing.T) {
 		require.True(t, c.help.shown)
 		_, ok = c.helpOverlay(c.cur())
 		require.True(t, ok, "sheet back after the hints")
+		// So does an open switcher.
+		c.switcher.sc = c.cur()
+		c.cur().mon.sw.ws = c.cur().mon.Current()
+		_, ok = c.helpOverlay(c.cur())
+		require.False(t, ok, "sheet over the switcher")
+		c.cur().mon.sw.ws = nil
+		_, ok = c.helpOverlay(c.cur())
+		require.True(t, ok)
 	})
 }
 
@@ -217,18 +238,42 @@ func TestHelpReload(t *testing.T) {
 	require.Nil(t, c.help.content, "reload rebuilds the sheet")
 }
 
-// Two spellings of one workspace end the digit range at that number, the
-// same on every build.
+// Two spellings of one workspace end the digit range before that number,
+// whichever spelling the map yields: both keep their own rows.
 func TestHelpDigitRowSpellings(t *testing.T) {
-	for range 20 {
-		table := helpTable(t, map[string]string{
-			"Cmd+1": "focus-workspace 1", "Cmd+2": "focus-workspace 2", "Cmd+3": "focus-workspace 3",
-			"Cmd+F2": "focus-workspace 02",
-		})
-		h := helpSheet(table, "", domain.ModSuper, "super")
-		rows := helpRows(h)
-		require.NotContains(t, rows["WORKSPACES/go to"].Keys, "1…")
+	keys := map[Action][]helpKey{
+		"focus-workspace 1":  {{mods: "⌘", key: "1"}},
+		"focus-workspace 2":  {{mods: "⌘", key: "2"}},
+		"focus-workspace 3":  {{mods: "⌘", key: "3"}},
+		"focus-workspace 03": {{mods: "⌘", key: "3"}},
 	}
+	row, ok := helpDigitRow(FocusWorkspace, keys)
+	require.True(t, ok)
+	require.Equal(t, "⌘ 1…2", row)
+	require.Len(t, keys, 2)
+	require.Contains(t, keys, Action("focus-workspace 3"))
+	require.Contains(t, keys, Action("focus-workspace 03"))
+}
+
+// Every bind of a table shows exactly once: merged, grouped, split or
+// custom.
+func TestHelpSheetRows(t *testing.T) {
+	table := helpTable(t, map[string]string{
+		"Cmd+Left": "focus-column-left", "Cmd+Right": "focus-column-right", // merged
+		"Cmd+Shift+Left": "move-column-left", "Cmd+Shift+Right": "move-column-right", "Cmd+Shift+h": "move-column-left", // split
+		"Cmd+1": "focus-workspace 1", "Cmd+2": "focus-workspace 2", // grouped
+		"Cmd+F5": "focus-workspace 5", // numbered, alone
+		"Cmd+m":  "mark a; focus-column-left",
+		"Cmd+b":  "spawn firefox",
+	})
+	h := helpSheet(table, "", domain.ModSuper, "super")
+	require.Equal(t, []domain.HelpSection{
+		{Title: "FOCUS", Rows: []domain.HelpRow{{Keys: "⌘ ← →", Action: "column"}}},
+		{Title: "MOVE", Rows: []domain.HelpRow{{Keys: "⌘⇧ ← / ⌘⇧ h", Action: "move-column-left"}, {Keys: "⌘⇧ →", Action: "move-column-right"}}},
+		{Title: "WORKSPACES", Rows: []domain.HelpRow{{Keys: "⌘ 1…2", Action: "go to"}}},
+		{Title: "LAUNCH", Rows: []domain.HelpRow{{Keys: "⌘ b", Action: "firefox"}}},
+		{Title: "CUSTOM", Rows: []domain.HelpRow{{Keys: "⌘ F5", Action: "focus-workspace 5"}, {Keys: "⌘ m", Action: "mark a; focus-column-left"}}},
+	}, h.Sections)
 }
 
 func TestHelpNaturalOrder(t *testing.T) {

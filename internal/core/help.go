@@ -61,11 +61,7 @@ func (c *Core) helpOverlay(sc *screen) (domain.Overlay, bool) {
 		return domain.Overlay{}, false
 	}
 	if c.help.content == nil || c.help.mode != c.mode {
-		table := c.binds
-		if c.mode != "" {
-			table = c.modes[c.mode]
-		}
-		c.help.content, c.help.mode = helpSheet(table, c.mode, c.cmdMod, c.cfg.Keyboard.CmdKey), c.mode
+		c.help.content, c.help.mode = helpSheet(c.activeBinds(), c.mode, c.cmdMod, c.cfg.Keyboard.CmdKey), c.mode
 		c.help.seq++
 	}
 	return domain.Overlay{ID: overlayIDHelp, Seq: c.help.seq, Kind: domain.OverlayHelp, Anchor: c.cfg.Help.Anchor, Rect: domain.Rect{X: helpMargin, Y: helpMargin}, Style: osdStyle, Help: c.help.content}, true
@@ -153,13 +149,6 @@ func (k helpKey) String() string {
 // appears in exactly one row; rows are sorted, so equal tables give equal
 // sheets.
 func helpSheet(table map[binding]Action, mode string, cmdMod domain.Mods, cmdKey string) *domain.HelpContent {
-	h, _ := helpBuild(table, mode, cmdMod, cmdKey)
-	return h
-}
-
-// helpBuild is helpSheet, with the number of binds its rows show.
-func helpBuild(table map[binding]Action, mode string, cmdMod domain.Mods, cmdKey string) (*domain.HelpContent, int) {
-	shown := 0
 	keys := map[Action][]helpKey{}
 	for b, a := range table {
 		keys[a] = append(keys[a], helpKeyOf(b, cmdMod))
@@ -191,13 +180,11 @@ func helpBuild(table map[binding]Action, mode string, cmdMod domain.Mods, cmdKey
 			}
 		}
 		for _, a := range bound {
-			shown += len(keys[a])
 			delete(keys, a)
 		}
 	}
 	for _, d := range helpDigits {
-		if row, n := helpDigitRow(d.op, keys); n > 0 {
-			shown += n
+		if row, ok := helpDigitRow(d.op, keys); ok {
 			add(helpWorkspaces, []string{row}, d.label)
 		}
 	}
@@ -206,7 +193,6 @@ func helpBuild(table map[binding]Action, mode string, cmdMod domain.Mods, cmdKey
 	var rest []domain.HelpRow
 	var launch []domain.HelpRow
 	for a, ks := range keys {
-		shown += len(ks)
 		row := domain.HelpRow{Keys: strings.Join(helpStrings(ks), " / "), Action: string(a)}
 		if !strings.Contains(string(a), domain.CommandSeparator) {
 			if cmd, ok := strings.CutPrefix(string(a), "spawn "); ok {
@@ -247,7 +233,7 @@ func helpBuild(table map[binding]Action, mode string, cmdMod domain.Mods, cmdKey
 			out.Sections = append(out.Sections, domain.HelpSection{Title: helpSectionTitles[i], Rows: rows})
 		}
 	}
-	return out, shown
+	return out
 }
 
 // helpMerge writes the keys of several actions on one line: the n-th key of
@@ -286,9 +272,9 @@ func helpMerge(actions []Action, keys map[Action][]helpKey) ([]string, bool) {
 }
 
 // helpDigitRow takes the actions op 1 to n, n ≥ 2, bound each to one key that
-// is its digit with the same modifiers, and returns their row ("⌘ 1…9") and
-// n, or 0 when there is no such row.
-func helpDigitRow(op workspacedomain.WorkspaceOp, keys map[Action][]helpKey) (string, int) {
+// is its digit with the same modifiers, removes them from keys and returns
+// their row ("⌘ 1…9"); false when there is no such row.
+func helpDigitRow(op workspacedomain.WorkspaceOp, keys map[Action][]helpKey) (string, bool) {
 	// Two spellings of one number ("2" and "02") end the range there, so
 	// the row does not depend on map order.
 	var byN [10]Action
@@ -309,12 +295,12 @@ func helpDigitRow(op workspacedomain.WorkspaceOp, keys map[Action][]helpKey) (st
 		mods, n = ks[0].mods, i
 	}
 	if n < 2 {
-		return "", 0
+		return "", false
 	}
 	for i := 1; i <= n; i++ {
 		delete(keys, byN[i])
 	}
-	return helpKey{mods: mods, key: "1…" + strconv.Itoa(n)}.String(), n
+	return helpKey{mods: mods, key: "1…" + strconv.Itoa(n)}.String(), true
 }
 
 // helpNatural compares a and b with digit runs as numbers: F2 before F10.

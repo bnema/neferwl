@@ -31,9 +31,10 @@ func TestHelpDraw(t *testing.T) {
 	var h Help
 	c := helpContent(4, 4)
 	pix, w, ht := h.Draw(c, 4096, 4096, helpStyle())
-	if w <= 0 || ht <= 0 || len(pix) != w*ht*4 || pix[3] != 0 {
-		t.Fatalf("buffer %dx%d, len %d, corner alpha %d", w, ht, len(pix), pix[3])
-	}
+	require.Positive(t, w)
+	require.Positive(t, ht)
+	require.Len(t, pix, w*ht*4)
+	require.Zero(t, pix[3], "rounded corner")
 	if mid := (ht/2*w + w/2) * 4; pix[mid+3] == 0 {
 		t.Fatal("transparent middle")
 	}
@@ -42,15 +43,23 @@ func TestHelpDraw(t *testing.T) {
 	if ww != w || hh != ht || !bytes.Equal(saved, again) || &pix[0] != &again[0] {
 		t.Fatal("redraw changed pixels, size or storage")
 	}
-	// Symbols are drawn as shapes: a row of them is not blank.
+	// Each symbol is drawn as a shape in its cell: the cell is not plain
+	// background. Same text otherwise, so the geometry does not move.
 	var blank Help
-	plain := &domain.HelpContent{Sections: []domain.HelpSection{{Title: "S", Rows: []domain.HelpRow{{Keys: "    ", Action: "a"}}}}}
-	sym := &domain.HelpContent{Sections: []domain.HelpSection{{Title: "S", Rows: []domain.HelpRow{{Keys: "⌘⌃⌥⇧", Action: "a"}}}}}
-	a, _, _ := blank.Draw(plain, 4096, 4096, helpStyle())
-	a = bytes.Clone(a)
-	b, _, _ := blank.Draw(sym, 4096, 4096, helpStyle())
-	if bytes.Equal(a, b) {
-		t.Fatal("modifier symbols drew nothing")
+	for _, r := range []rune{domain.HelpCmd, domain.HelpShift, domain.HelpCtrl, domain.HelpAlt} {
+		sym := &domain.HelpContent{Sections: []domain.HelpSection{{Title: "S", Rows: []domain.HelpRow{{Keys: string(r), Action: "a"}}}}}
+		b, bw, bh := blank.Draw(sym, 4096, 4096, helpStyle())
+		require.NotNil(t, b)
+		mt := blank.metrics()
+		y0 := mt.pad + mt.headH + blank.lineH
+		bg := b[(y0*bw+mt.pad)*4 : (y0*bw+mt.pad)*4+4]
+		inked := false
+		for y := y0; y < min(y0+blank.lineH, bh); y++ {
+			for x := mt.pad; x < mt.pad+blank.sym; x++ {
+				inked = inked || !bytes.Equal(b[(y*bw+x)*4:(y*bw+x)*4+4], bg)
+			}
+		}
+		require.True(t, inked, "symbol %q drew nothing", r)
 	}
 }
 

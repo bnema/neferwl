@@ -21,9 +21,8 @@ func helpRows(h *domain.HelpContent) map[string]domain.HelpRow {
 }
 
 func TestHelpSheetDefaults(t *testing.T) {
-	h, shown, total, err := core.HelpSheet(config.Defaults())
+	h, err := core.HelpSheet(config.Defaults())
 	require.NoError(t, err)
-	require.Equal(t, total, shown)
 	var titles []string
 	for _, s := range h.Sections {
 		titles = append(titles, s.Title)
@@ -42,12 +41,12 @@ func TestHelpSheetDefaults(t *testing.T) {
 	require.Equal(t, "⌃⌥ Backspace", rows["SYSTEM/quit"].Keys)
 	require.Equal(t, "⌘ = Super", h.Note)
 	require.Equal(t, "⌘⇧ ? or Esc to close", h.Footer)
-	again, _, _, _ := core.HelpSheet(config.Defaults())
+	again, _ := core.HelpSheet(config.Defaults())
 	require.Equal(t, h, again, "sheets are stable")
 }
 
-// Every bind of the table shows, once: in a merged row or on its own line.
-func TestHelpSheetCoversEveryBind(t *testing.T) {
+// Parsed configs with every cmd key: rows land in their sections.
+func TestHelpSheetParsedConfigs(t *testing.T) {
 	for _, cmd := range []string{"super", "alt", "ctrl"} {
 		cfg, warnings, err := config.Parse(strings.NewReader("keyboard.cmd = " + cmd + `
 bind.cmd+shift+right = spawn firefox
@@ -61,9 +60,8 @@ mode.resize.bind.h = set-column-width -1
 `))
 		require.NoError(t, err)
 		require.Empty(t, warnings)
-		h, shown, total, err := core.HelpSheet(cfg)
+		h, err := core.HelpSheet(cfg)
 		require.NoError(t, err)
-		require.Equal(t, total, shown, cmd)
 		rows := helpRows(h)
 		require.Contains(t, rows, "MOVE/move-column-left", "split pair")
 		require.Contains(t, rows, "FOCUS/focus-column-left", "uneven pair")

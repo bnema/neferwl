@@ -6,6 +6,15 @@ import (
 	"github.com/bnema/neferwl/internal/ports"
 )
 
+// activeBinds is the bind table keys run in: the active mode's, which
+// replaces the default one.
+func (c *Core) activeBinds() map[binding]Action {
+	if c.mode != "" {
+		return c.modes[c.mode]
+	}
+	return c.binds
+}
+
 // lookupBind finds key's action in table: a bind on the keysym wins; then
 // the unshifted keysym (Cmd+Shift+1 prints exclam on US); then the physical
 // key (code:N). The default help bind (weakBind) is the exception: "?" is
