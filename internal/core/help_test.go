@@ -134,6 +134,28 @@ func TestHelpSceneAndEscapeKey(t *testing.T) {
 	})
 }
 
+// Hint mode takes Escape before the sheet: the sheet steps aside while the
+// labels show, so Escape dismisses what is visible, then the sheet returns.
+func TestHelpStepsAsideForHints(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := indicatorCoreWith(t, make(chan ports.ClientCommand, 64))
+		c.cfg.Help.Enable, c.cfg.Help.Anchor = true, domain.AnchorBottomRight
+		c.binds = helpTable(t, nil)
+		c.help.shown = true
+		_, ok := c.helpOverlay(c.cur())
+		require.True(t, ok)
+		c.hint = hintState{phase: hintShown, output: c.cur().name()}
+		_, ok = c.helpOverlay(c.cur())
+		require.False(t, ok, "sheet over hint labels")
+		esc := ports.KeyEvent{Keysym: "Escape", Pressed: true, Keycode: 1}
+		require.NoError(t, c.keyEvent(context.Background(), esc))
+		require.Equal(t, hintIdle, c.hint.phase)
+		require.True(t, c.help.shown)
+		_, ok = c.helpOverlay(c.cur())
+		require.True(t, ok, "sheet back after the hints")
+	})
+}
+
 func TestHelpReload(t *testing.T) {
 	c, _ := flashCore(t)
 	c.cfg.Help.Enable = true
@@ -150,6 +172,20 @@ func TestHelpReload(t *testing.T) {
 	c.help.content = &domain.HelpContent{}
 	require.NoError(t, c.apply(cfg))
 	require.Nil(t, c.help.content, "reload rebuilds the sheet")
+}
+
+// Two spellings of one workspace end the digit range at that number, the
+// same on every build.
+func TestHelpDigitRowSpellings(t *testing.T) {
+	for range 20 {
+		table := helpTable(t, map[string]string{
+			"Cmd+1": "focus-workspace 1", "Cmd+2": "focus-workspace 2", "Cmd+3": "focus-workspace 3",
+			"Cmd+F2": "focus-workspace 02",
+		})
+		h := helpSheet(table, "", domain.ModSuper, "super")
+		rows := helpRows(h)
+		require.NotContains(t, rows["WORKSPACES/go to"].Keys, "1…")
+	}
 }
 
 func TestHelpNaturalOrder(t *testing.T) {

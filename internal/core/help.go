@@ -55,6 +55,11 @@ func (c *Core) helpOverlay(sc *screen) (domain.Overlay, bool) {
 	if !c.help.shown || sc != c.cur() {
 		return domain.Overlay{}, false
 	}
+	// Hint mode and the switcher take the keys first, Escape included:
+	// the sheet steps aside while they run, then comes back.
+	if c.hint.phase != hintIdle || c.switching() {
+		return domain.Overlay{}, false
+	}
 	if c.help.content == nil || c.help.mode != c.mode {
 		table := c.binds
 		if c.mode != "" {
@@ -284,9 +289,13 @@ func helpMerge(actions []Action, keys map[Action][]helpKey) ([]string, bool) {
 // is its digit with the same modifiers, and returns their row ("⌘ 1…9") and
 // n, or 0 when there is no such row.
 func helpDigitRow(op workspacedomain.WorkspaceOp, keys map[Action][]helpKey) (string, int) {
+	// Two spellings of one number ("2" and "02") end the range there, so
+	// the row does not depend on map order.
 	var byN [10]Action
+	var dup [10]bool
 	for a := range keys {
 		if n, o, ok := WorkspaceArg(a); ok && o == op && n >= 1 && n <= 9 {
+			dup[n] = dup[n] || byN[n] != ""
 			byN[n] = a
 		}
 	}
@@ -294,7 +303,7 @@ func helpDigitRow(op workspacedomain.WorkspaceOp, keys map[Action][]helpKey) (st
 	var mods string
 	for i := 1; i <= 9; i++ {
 		ks := keys[byN[i]]
-		if byN[i] == "" || len(ks) != 1 || ks[0].key != strconv.Itoa(i) || i > 1 && ks[0].mods != mods {
+		if byN[i] == "" || dup[i] || len(ks) != 1 || ks[0].key != strconv.Itoa(i) || i > 1 && ks[0].mods != mods {
 			break
 		}
 		mods, n = ks[0].mods, i
