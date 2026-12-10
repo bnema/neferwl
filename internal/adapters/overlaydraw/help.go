@@ -22,9 +22,9 @@ const helpMaxKeys, helpMaxAction = 28, 32
 // shapes, so any font shows them. Like Panel, it reuses its buffer while
 // the size stays the same and is not safe for concurrent use.
 type Help struct {
+	rounded
 	faces  map[float64]font.Face
 	gen    uint64
-	img    image.RGBA
 	ink    image.Uniform
 	drawer font.Drawer
 	shape  vector.Rasterizer
@@ -33,10 +33,9 @@ type Help struct {
 	face                      font.Face
 	sym, adv, ascent, lineH   int
 	capH                      float64
-	fg, dim, background       color.RGBA
+	fg, dim                   color.RGBA
 	titleW, contW, keyW, actW []int
-	hidden                    int    // rows the last Draw left out
-	row                       []byte // one background row, for fill
+	hidden                    int // rows the last Draw left out
 }
 
 // helpScales are the font sizes tried, as fractions of style.FontPx, until
@@ -121,17 +120,9 @@ func (h *Help) Draw(c *domain.HelpContent, maxWidth, maxHeight int, style Style)
 		return nil, 0, 0
 	}
 	w, ht = lay.w, lay.h
-	size := w * ht * 4
-	if h.img.Rect.Dx() != w || h.img.Rect.Dy() != ht || cap(h.img.Pix) < size {
-		h.img.Pix = make([]byte, size)
-	} else {
-		h.img.Pix = h.img.Pix[:size]
-		clear(h.img.Pix)
-	}
-	h.img.Stride, h.img.Rect = w*4, image.Rect(0, 0, w, ht)
-	h.fg, h.background = style.Foreground, panelAlpha(style.Background, .9)
+	h.fg = style.Foreground
 	h.dim = helpMix(style.Foreground, style.Background, .55)
-	h.fill(w, ht, float64(h.lineH)*.5)
+	h.reset(w, ht, panelAlpha(style.Background, .9), float64(h.lineH)*.5)
 	h.drawer.Dst, h.drawer.Src, h.drawer.Face = &h.img, &h.ink, h.face
 	h.text(mt.pad, mt.pad, c.Title, h.fg)
 	h.text(w-mt.pad-h.measure(c.Note), mt.pad, c.Note, h.dim)
@@ -158,40 +149,7 @@ func (h *Help) Draw(c *domain.HelpContent, maxWidth, maxHeight int, style Style)
 	}
 	h.text(mt.pad, ht-mt.pad-h.lineH, footer, h.dim)
 	h.face, h.drawer.Face = nil, nil
-	for i := 0; i < size; i += 4 {
-		h.img.Pix[i], h.img.Pix[i+2] = h.img.Pix[i+2], h.img.Pix[i]
-	}
-	return h.img.Pix, w, ht
-}
-
-// fill paints the rounded background: rows outside the corners are copied
-// whole, so the cost does not grow with the sheet's area.
-func (h *Help) fill(w, ht int, radius float64) {
-	bg := [4]uint8{h.background.R, h.background.G, h.background.B, h.background.A}
-	if cap(h.row) < w*4 {
-		h.row = make([]byte, w*4)
-	}
-	row := h.row[:w*4]
-	for x := 0; x < w; x++ {
-		copy(row[x*4:], bg[:])
-	}
-	r := int(math.Ceil(radius))
-	for y := 0; y < ht; y++ {
-		line := h.img.Pix[y*w*4 : (y+1)*w*4]
-		if y >= r && y < ht-r {
-			copy(line, row)
-			continue
-		}
-		dy := math.Max(radius-(float64(y)+.5), math.Max(float64(y)+.5-(float64(ht)-radius), 0))
-		for x := 0; x < w; x++ {
-			dx := math.Max(radius-(float64(x)+.5), math.Max(float64(x)+.5-(float64(w)-radius), 0))
-			if dx*dx+dy*dy <= radius*radius {
-				copy(line[x*4:], bg[:])
-			} else {
-				clear(line[x*4 : x*4+4])
-			}
-		}
-	}
+	return h.bgra(), w, ht
 }
 
 // setFace selects the font at px pixels and reads its metrics.

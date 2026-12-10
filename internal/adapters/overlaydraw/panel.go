@@ -15,9 +15,9 @@ import (
 // stays the same: a panel redrawn with unclipped text allocates nothing.
 // It is not safe for concurrent use; the caller owns it.
 type Panel struct {
+	rounded
 	faces      map[float64]font.Face
 	gen        uint64
-	img        image.RGBA
 	foreground color.RGBA
 	ink        image.Uniform
 	drawer     font.Drawer
@@ -67,24 +67,7 @@ func (p *Panel) Draw(lines [4]string, graph [64]uint16, scale float64, maxWidth 
 	w = min(maxWidth, max(widest, graphWidth)+2*padding)
 	graphWidth = min(graphWidth, max(0, w-2*padding))
 	h = count*lineHeight + graphHeight + 2*padding
-	size := w * h * 4
-	if p.img.Rect.Dx() != w || p.img.Rect.Dy() != h || cap(p.img.Pix) < size {
-		p.img.Pix = make([]byte, size)
-	} else {
-		p.img.Pix = p.img.Pix[:size]
-		clear(p.img.Pix)
-	}
-	p.img.Stride, p.img.Rect = w*4, image.Rect(0, 0, w, h)
-	bg := panelAlpha(style.Background, .85)
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			dx := math.Max(radius-(float64(x)+.5), math.Max(float64(x)+.5-(float64(w)-radius), 0))
-			dy := math.Max(radius-(float64(y)+.5), math.Max(float64(y)+.5-(float64(h)-radius), 0))
-			if dx*dx+dy*dy <= radius*radius {
-				p.img.SetRGBA(x, y, bg)
-			}
-		}
-	}
+	p.reset(w, h, panelAlpha(style.Background, .85), radius)
 	p.foreground = style.Foreground
 	p.ink.C = &p.foreground
 	p.drawer.Dst, p.drawer.Src, p.drawer.Face = &p.img, &p.ink, face
@@ -112,10 +95,7 @@ func (p *Panel) Draw(lines [4]string, graph [64]uint16, scale float64, maxWidth 
 			}
 		}
 	}
-	for i := 0; i < size; i += 4 {
-		p.img.Pix[i], p.img.Pix[i+2] = p.img.Pix[i+2], p.img.Pix[i]
-	}
-	return p.img.Pix, w, h
+	return p.bgra(), w, h
 }
 
 // panelAlpha scales premultiplied channels together with alpha.
