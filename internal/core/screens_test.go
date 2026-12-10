@@ -5,12 +5,14 @@ import (
 	"image"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/bnema/neferwl/internal/core"
 	"github.com/bnema/neferwl/internal/domain"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
 )
 
@@ -24,6 +26,9 @@ type multiRig struct {
 	spawn    chan domain.SpawnRequest
 	state    chan domain.State
 	cfg      domain.Config
+	// terminal: plug acknowledges each layout, as wayland does once its
+	// outputs can be bound, which lets automatic terminals start.
+	terminal bool
 }
 
 var (
@@ -48,6 +53,12 @@ func startRig(t *testing.T, terminal bool, edit func(*domain.Config), outs ...do
 // startRigWith is startRig with explicit core options.
 func startRigWith(t *testing.T, opts core.Options, edit func(*domain.Config), outs ...domain.OutputInfo) *multiRig {
 	t.Helper()
+	return startRigWithChannels(t, opts, edit, nil, outs...)
+}
+
+// startRigWithChannels is startRigWith; wire edits the channels core gets.
+func startRigWithChannels(t *testing.T, opts core.Options, edit func(*domain.Config), wire func(*core.Channels), outs ...domain.OutputInfo) *multiRig {
+	t.Helper()
 	cfg := altCmdDefaults()
 	cfg.Border.Width = 0
 	if edit != nil {
@@ -57,8 +68,15 @@ func startRigWith(t *testing.T, opts core.Options, edit func(*domain.Config), ou
 		client: make(chan ports.ClientEvent, 16), input: make(chan ports.InputEvent, 16),
 		output: make(chan ports.OutputEvent, 4), reload: make(chan domain.ConfigChanged, 4),
 		commands: make(chan ports.ClientCommand, 1024), scenes: make(chan []domain.Scene, 1), spawn: make(chan domain.SpawnRequest, 16), state: make(chan domain.State, 1), cfg: cfg,
+		terminal: opts.Terminal,
 	}
-	c, err := core.New(cfg, core.Channels{Client: r.client, Input: r.input, Output: r.output, Config: r.reload, Commands: r.commands, Scenes: r.scenes, Spawn: r.spawn, State: r.state}, testOptions(t, opts))
+	ch := core.Channels{Client: r.client, Input: r.input, Output: r.output, Config: r.reload, Commands: r.commands, Scenes: r.scenes, Spawn: r.spawn, State: r.state}
+	if wire != nil {
+		wire(&ch)
+	}
+	// Without commands nothing applies layouts, so nothing acknowledges them.
+	r.terminal = r.terminal && ch.Commands != nil
+	c, err := core.New(cfg, ch, testOptions(t, opts))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +93,20 @@ func startRigWith(t *testing.T, opts core.Options, edit func(*domain.Config), ou
 func (r *multiRig) plug(t *testing.T, o domain.OutputInfo) []domain.Scene {
 	t.Helper()
 	r.output <- ports.OutputAdded{Info: o}
-	return receive(t, r.scenes)
+	set := receive(t, r.scenes)
+	if r.terminal {
+		r.applyLayout(t)
+	}
+	return set
+}
+
+// applyLayout acknowledges the latest SetOutputs sent, as wayland does once
+// it applied it; the commands read before it are dropped.
+func (r *multiRig) applyLayout(t *testing.T) {
+	t.Helper()
+	synctest.Wait()
+	r.client <- ports.OutputsApplied{Serial: lastOutputs(t, r.commands).Serial}
+	synctest.Wait()
 }
 
 func (r *multiRig) key(t *testing.T, sym string, mods domain.Mods) []domain.Scene {
@@ -673,116 +704,234 @@ func TestPointerFocusesOutput(t *testing.T) {
 	})
 }
 
-// The first terminal cannot launch before wayland receives its output layout.
-func TestFirstTerminalFollowsSetOutputs(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := scrollDefaults()
-		commands := make(chan ports.ClientCommand)
+// layoutRig is a core with an automatic terminal whose wayland side is the
+// test: it reads commands and acknowledges layouts on client.
+type layoutRig struct {
+	client   chan ports.ClientEvent
+	commands chan ports.ClientCommand
+	spawn    chan domain.SpawnRequest
+	output   chan ports.OutputEvent
+	scenes   chan []domain.Scene
+	cancel   context.CancelFunc
+	done     chan error
+	joined   bool
+}
+
+func startLayoutRig(t *testing.T) *layoutRig {
+	t.Helper()
+	return startLayoutRigWith(t, nil)
+}
+
+// startLayoutRigWith is startLayoutRig with a session security gate.
+func startLayoutRigWith(t *testing.T, gate ports.SessionSecurity) *layoutRig {
+	t.Helper()
+	r := &layoutRig{
+		client: make(chan ports.ClientEvent, 4), commands: make(chan ports.ClientCommand, 64),
 		// The launcher handoff is deliberately nonblocking. A ready buffered
 		// queue tests ordering without requiring core to wait for this reader.
-		spawn := make(chan domain.SpawnRequest, 1)
-		output := make(chan ports.OutputEvent, 1)
-		scenes := make(chan []domain.Scene, 1)
-		state := make(chan domain.State, 1)
-		c, err := core.New(cfg, core.Channels{Output: output, Commands: commands, Spawn: spawn, Scenes: scenes, State: state}, testOptions(t, core.Options{Terminal: true}))
-		if err != nil {
-			t.Fatal(err)
+		spawn: make(chan domain.SpawnRequest, 4), output: make(chan ports.OutputEvent, 1),
+		scenes: make(chan []domain.Scene, 1), done: make(chan error, 1),
+	}
+	state := make(chan domain.State, 1)
+	c, err := core.New(scrollDefaults(), core.Channels{Client: r.client, Output: r.output, Commands: r.commands, Spawn: r.spawn, Scenes: r.scenes, State: state}, testOptions(t, core.Options{Terminal: true, Security: gate}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctx context.Context
+	ctx, r.cancel = context.WithCancel(context.Background())
+	go func() { r.done <- c.Run(ctx) }()
+	t.Cleanup(func() {
+		if err := r.stop(t); err != nil {
+			t.Error(err)
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() { done <- c.Run(ctx) }()
-		t.Cleanup(func() { cancel(); _ = receive(t, done) })
-		receive(t, state) // startup finished; next command belongs to the output event
-		output <- ports.OutputAdded{Info: left}
-		synctest.Wait()
-		select {
-		case req := <-spawn:
-			t.Fatalf("terminal spawned before SetOutputs: %v", req)
-		default:
+	})
+	receive(t, state) // startup finished; next command belongs to the output event
+	return r
+}
+
+// stop cancels Run and returns its result; later calls return nil.
+func (r *layoutRig) stop(t *testing.T) error {
+	t.Helper()
+	r.cancel()
+	if r.joined {
+		return nil
+	}
+	r.joined = true
+	return receive(t, r.done)
+}
+
+// layout returns the last SetOutputs core sent, unwrapping security
+// envelopes, and failing without one.
+func (r *layoutRig) layout(t *testing.T) ports.SetOutputs {
+	t.Helper()
+	synctest.Wait()
+	var last ports.SetOutputs
+	found := false
+	for len(r.commands) > 0 {
+		cmd := <-r.commands
+		if env, ok := cmd.(ports.SecurityCommand); ok {
+			cmd = env.Command
 		}
-		select {
-		case v := <-commands:
-			if o, ok := v.(ports.SetOutputs); !ok || len(o.Outputs) != 1 || o.Outputs[0].Info.Name != left.Name {
-				t.Fatalf("first command: %v", v)
-			}
-		case req := <-spawn:
-			t.Fatalf("terminal spawned before SetOutputs: %v", req)
-		default:
-			t.Fatal("no output command or spawn")
+		if v, ok := cmd.(ports.SetOutputs); ok {
+			last, found = v, true
 		}
-		if req := receive(t, spawn); len(req.Argv) == 0 {
+	}
+	if !found {
+		t.Fatal("no SetOutputs")
+	}
+	return last
+}
+
+func (r *layoutRig) noSpawn(t *testing.T, why string) {
+	t.Helper()
+	synctest.Wait()
+	if len(r.spawn) != 0 {
+		t.Fatalf("terminal spawned %s: %v", why, <-r.spawn)
+	}
+}
+
+// The first terminal cannot launch before wayland applied the output
+// layout: a client started earlier finds no wl_output and exits.
+func TestFirstTerminalFollowsAppliedOutputs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := startLayoutRig(t)
+		r.output <- ports.OutputAdded{Info: left}
+		set := r.layout(t)
+		if len(set.Outputs) != 1 || set.Outputs[0].Info.Name != left.Name || set.Serial == 0 {
+			t.Fatalf("layout: %+v", set)
+		}
+		receive(t, r.scenes)
+		r.noSpawn(t, "before the layout was applied")
+		r.client <- ports.OutputsApplied{Serial: set.Serial}
+		if req := receive(t, r.spawn); req.Argv[0] != "foot" {
 			t.Fatal(req)
 		}
-		receive(t, scenes)
 	})
 }
 
-// Cancellation joins the sender even while automatic terminals wait for layout delivery.
+// Cancellation while the terminal waits for an applied layout ends Run
+// without spawning it.
 func TestFirstTerminalLayoutWaitCancels(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cfg := scrollDefaults()
-		commands := make(chan ports.ClientCommand)
-		// The launcher handoff is deliberately nonblocking. A ready buffered
-		// queue tests ordering without requiring core to wait for this reader.
-		spawn := make(chan domain.SpawnRequest, 1)
-		output := make(chan ports.OutputEvent, 1)
-		scenes := make(chan []domain.Scene, 1)
-		state := make(chan domain.State, 1)
-		c, err := core.New(cfg, core.Channels{Output: output, Commands: commands, Spawn: spawn, Scenes: scenes, State: state}, testOptions(t, core.Options{Terminal: true}))
-		if err != nil {
+		r := startLayoutRig(t)
+		r.output <- ports.OutputAdded{Info: left}
+		r.layout(t)
+		r.noSpawn(t, "before the layout was applied")
+		if err := r.stop(t); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() { done <- c.Run(ctx) }()
-		defer cancel()
-		receive(t, state) // startup finished; next command belongs to the output event
-		output <- ports.OutputAdded{Info: left}
-		synctest.Wait()
-		select {
-		case req := <-spawn:
-			t.Fatalf("terminal spawned before SetOutputs: %v", req)
-		default:
-		}
-		cancel()
-		if err := receive(t, done); err != nil {
-			t.Fatal(err)
-		}
-		if len(spawn) != 0 {
-			t.Fatal("terminal spawned after cancelled flush")
-		}
+		r.noSpawn(t, "after cancellation")
 	})
 }
 
-func TestFirstTerminalSpawnFollowsDeliveredLayout(t *testing.T) {
+// Cancellation joins the outbox sender while it is blocked on a command
+// wayland never reads, and no terminal starts.
+func TestFirstTerminalCancelJoinsBlockedSender(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		commands := make(chan ports.ClientCommand)
+		commands := make(chan ports.ClientCommand) // never read
 		spawn := make(chan domain.SpawnRequest, 1)
 		output := make(chan ports.OutputEvent, 1)
-		scenes := make(chan []domain.Scene, 1)
 		state := make(chan domain.State, 1)
-		c, err := core.New(scrollDefaults(), core.Channels{Output: output, Commands: commands, Spawn: spawn, Scenes: scenes, State: state}, testOptions(t, core.Options{Terminal: true}))
+		ch := core.Channels{Client: make(chan ports.ClientEvent), Output: output, Commands: commands, Spawn: spawn, Scenes: make(chan []domain.Scene, 1), State: state}
+		c, err := core.New(scrollDefaults(), ch, testOptions(t, core.Options{Terminal: true}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		done := make(chan error, 1)
 		go func() { done <- c.Run(ctx) }()
 		receive(t, state)
 		output <- ports.OutputAdded{Info: left}
 		synctest.Wait()
-		if len(spawn) != 0 {
-			t.Fatal("terminal spawned while SetOutputs was undelivered")
-		}
-		for delivered := false; !delivered; {
-			_, delivered = receive(t, commands).(ports.SetOutputs)
-		}
-		if req := receive(t, spawn); req.Argv[0] != "foot" {
-			t.Fatal(req)
-		}
 		cancel()
 		if err := receive(t, done); err != nil {
 			t.Fatal(err)
+		}
+		if len(spawn) != 0 {
+			t.Fatal("terminal spawned with the layout undelivered")
+		}
+	})
+}
+
+// Wayland drops a layout queued under a security epoch that ended before it
+// was applied. Core sends it again under the new epoch, and the terminal
+// waits for both the acknowledgement and the unlock.
+func TestFirstTerminalLayoutSurvivesEpochChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var epoch atomic.Value
+		epoch.Store(domain.SecurityState{})
+		gate := portsmocks.NewMockSessionSecurity(t)
+		gate.EXPECT().Snapshot().RunAndReturn(func() domain.SecurityState { return epoch.Load().(domain.SecurityState) })
+		r := startLayoutRigWith(t, gate)
+		r.output <- ports.OutputAdded{Info: left}
+		dropped := r.layout(t)
+		receive(t, r.scenes)
+		// The session locks before wayland applied the layout: wayland drops it.
+		epoch.Store(domain.SecurityState{Generation: 1, Protected: true})
+		r.client <- ports.OutputsApplied{Serial: 0} // any event lets core see the epoch
+		resent := r.layout(t)
+		if resent.Serial <= dropped.Serial || !slices.EqualFunc(resent.Outputs, dropped.Outputs, domain.OutputPlacement.Equal) {
+			t.Fatalf("resent %+v after dropped %+v", resent, dropped)
+		}
+		r.client <- ports.OutputsApplied{Serial: resent.Serial}
+		r.noSpawn(t, "while the session is locked")
+		epoch.Store(domain.SecurityState{Generation: 2})
+		r.client <- ports.OutputsApplied{Serial: 0}
+		if req := receive(t, r.spawn); req.Argv[0] != "foot" {
+			t.Fatal(req)
+		}
+		r.noSpawn(t, "twice")
+		for len(r.commands) > 0 {
+			cmd := <-r.commands
+			if env, ok := cmd.(ports.SecurityCommand); ok {
+				cmd = env.Command
+			}
+			if v, ok := cmd.(ports.SetOutputs); ok {
+				t.Fatalf("applied layout sent again on unlock: %+v", v)
+			}
+		}
+	})
+}
+
+// Without a command channel nothing applies layouts: terminals do not wait.
+func TestFirstTerminalWithoutCommandsDoesNotWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := startRigWithChannels(t, core.Options{Terminal: true}, nil, func(ch *core.Channels) { ch.Commands = nil }, left)
+		if req := receive(t, r.spawn); req.Argv[0] != "foot" {
+			t.Fatal(req)
+		}
+	})
+}
+
+// Automatic terminals wait for OutputsApplied: core refuses a command
+// channel without the client events that carry it.
+func TestTerminalWithoutClientEventsRejected(t *testing.T) {
+	ch := core.Channels{Commands: make(chan ports.ClientCommand, 1), Scenes: make(chan []domain.Scene, 1)}
+	if _, err := core.New(scrollDefaults(), ch, testOptions(t, core.Options{Terminal: true})); err == nil {
+		t.Fatal("accepted automatic terminals without client events")
+	}
+}
+
+// Only the latest layout's acknowledgement opens the gate: an older one
+// may describe outputs the client cannot bind yet.
+func TestFirstTerminalIgnoresStaleOutputsApplied(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := startLayoutRig(t)
+		r.output <- ports.OutputAdded{Info: left}
+		first := r.layout(t)
+		receive(t, r.scenes)
+		r.output <- ports.OutputAdded{Info: right}
+		second := r.layout(t)
+		receive(t, r.scenes)
+		if second.Serial <= first.Serial {
+			t.Fatalf("serials %d then %d", first.Serial, second.Serial)
+		}
+		r.client <- ports.OutputsApplied{Serial: first.Serial}
+		r.noSpawn(t, "on a stale acknowledgement")
+		r.client <- ports.OutputsApplied{Serial: second.Serial}
+		if req := receive(t, r.spawn); req.Argv[0] != "foot" {
+			t.Fatal(req)
 		}
 	})
 }
@@ -891,6 +1040,7 @@ func TestEmptyWorkspaceGetsTerminal(t *testing.T) {
 		token := func(req domain.SpawnRequest) string { return req.Env[0][len(ports.SlotEnv)+1:] }
 		// The focused screen is DP-2 now; DP-1's terminal still lands on DP-1.
 		r.key(t, "Right", domain.ModAlt|domain.ModCtrl)
+		r.applyLayout(t) // the focus is part of the layout
 		r.client <- ports.WindowMapped{ID: 1, Slot: token(reqs[0])}
 		receive(t, r.scenes)
 		r.client <- ports.WindowMapped{ID: 2, Slot: token(reqs[1])}
@@ -903,6 +1053,8 @@ func TestEmptyWorkspaceGetsTerminal(t *testing.T) {
 		r.client <- ports.WindowUnmapped{ID: 2}
 		receive(t, r.scenes)
 		r.key(t, "Left", domain.ModAlt|domain.ModCtrl)
+		// Applied, so only the retry interval holds the terminal back.
+		r.applyLayout(t)
 		if len(r.spawn) != 0 {
 			t.Fatal("respawned at once")
 		}

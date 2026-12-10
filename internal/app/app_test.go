@@ -189,57 +189,37 @@ func TestHeadlessTyping(t *testing.T) {
 	if _, err := exec.LookPath("foot"); err != nil {
 		t.Skip("foot unavailable")
 	}
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	cfg := config.Defaults()
 	cfg.Terminal.Command = []string{"foot", "-c", "/dev/null", "sh"}
-	dir := t.TempDir()
+	reapChildrenOnCleanup(t, os.Getenv("XDG_RUNTIME_DIR"))
 	scenes := make(chan []domain.Scene, 4096)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, Config: cfg, Timeout: 6 * time.Second, testScenes: scenes})
-	}()
-	awaitControlScene(t, scenes, done, 1)
+	h := startHeadless(t, Options{Backend: "headless", NoXwayland: true, Config: cfg, Timeout: 30 * time.Second, testScenes: scenes})
+	awaitControlScene(t, scenes, h.done, 1)
 	client := dialTestControl(t, os.Getenv("XDG_RUNTIME_DIR"))
-	if err := client.call(map[string]any{"op": "shot", "every_frame": true, "dir": dir}); err != nil {
+	shots := t.TempDir()
+	if err := client.call(map[string]any{"op": "shot", "every_frame": true, "dir": shots}); err != nil {
 		t.Fatal(err)
 	}
-	if err := injectAll(client, "type echo neferwl-ok", "key Return"); err != nil {
+	// The shell runs what was typed: its output proves the keys reached it.
+	// A fixed word: the temporary path may hold characters the shell or the
+	// input translator would mangle.
+	if err := injectAll(client, `type echo neferwl-ok > "$HOME/typed"`, "key Return"); err != nil {
 		t.Fatal(err)
 	}
-	err := <-done
-	if err != nil {
-		if strings.Contains(err.Error(), "Vulkan") || strings.Contains(err.Error(), "vulkan") {
-			t.Skipf("Vulkan unavailable: %v", err)
-		}
+	marker := filepath.Join(home, "typed")
+	awaitPublished(t, h, home, "typed command output", func() bool {
+		data, err := os.ReadFile(marker)
+		return err == nil && string(data) == "neferwl-ok\n"
+	})
+	// The terminal's frames reach the capture: one shows text.
+	path := filepath.Join(shots, "latest.png")
+	awaitPublished(t, h, shots, "terminal frame with text", func() bool { return typedTextShown(path) })
+	if err := h.stop(); err != nil {
 		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "latest.png")
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	img, err := png.Decode(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The lone column fills the output; the typed text sits in its top-left area.
-	first := img.At(1500, 600)
-	varied := false
-	for y := 0; y < 400 && !varied; y += 2 {
-		for x := 0; x < 900; x += 2 {
-			if img.At(x, y) != first {
-				varied = true
-				break
-			}
-		}
-	}
-	if !varied {
-		t.Fatal("window image is uniform")
 	}
 	if os.Getenv("NEFERWL_KEEP_SHOTS") == "1" {
 		data, err := os.ReadFile(path)
@@ -250,6 +230,29 @@ func TestHeadlessTyping(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// typedTextShown reports whether the frame at path shows text: the lone column
+// fills the output and the text sits in its top-left area.
+func typedTextShown(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	img, err := png.Decode(f)
+	if err != nil {
+		return false
+	}
+	first := img.At(1500, 600)
+	for y := 0; y < 400; y += 2 {
+		for x := 0; x < 900; x += 2 {
+			if img.At(x, y) != first {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestHeadlessPointerClickFocus(t *testing.T) { headlessPointerClickFocus(t, false) }
@@ -269,6 +272,7 @@ func headlessPointerClickFocus(t *testing.T, animated bool) {
 	cfg := config.Defaults()
 	cfg.Terminal.Command = []string{"foot", "-c", "/dev/null", "sh"}
 	cfg.Animations.On = animated
+	reapChildrenOnCleanup(t, os.Getenv("XDG_RUNTIME_DIR"))
 	// The tap drops a scene it has no room for: a collector keeps up with
 	// the animation frames.
 	scenes := make(chan []domain.Scene, 128)
@@ -291,14 +295,10 @@ func headlessPointerClickFocus(t *testing.T, animated bool) {
 	var halt sync.Once
 	stopCollector := func() { halt.Do(func() { close(stop); <-collected }) }
 	t.Cleanup(stopCollector)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
 	ready := make(chan []domain.Scene, 4096)
 	// Keep a dedicated readiness tap; the collector below still owns scenes.
-	go func() {
-		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, Config: cfg, Timeout: 5 * time.Second, testScenes: ready})
-	}()
+	h := startHeadless(t, Options{Backend: "headless", NoXwayland: true, Config: cfg, Timeout: 30 * time.Second, testScenes: ready})
+	done := h.done
 	awaitControlScene(t, ready, done, 1)
 	client := dialTestControl(t, os.Getenv("XDG_RUNTIME_DIR"))
 	if err := client.call(map[string]any{"op": "inject", "kind": "key", "combo": "Super+Return", "until": "window-mapped app_id=foot", "wait": "settled"}); err != nil {
@@ -329,12 +329,7 @@ func headlessPointerClickFocus(t *testing.T, animated bool) {
 			t.Fatal("click did not focus first window")
 		}
 	}
-	cancel()
-	err := <-done
-	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "vulkan") {
-			t.Skipf("Vulkan unavailable: %v", err)
-		}
+	if err := h.stop(); err != nil {
 		t.Fatal(err)
 	}
 	stopCollector()
@@ -471,34 +466,26 @@ func TestHeadlessTwoOutputs(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	scenes := make(chan []domain.Scene, 64)
 	shots := t.TempDir()
-	done := make(chan error, 1)
-	go func() {
-		done <- Run(context.Background(), Options{Backend: "headless", NoXwayland: true, Config: config.Defaults(), PlanOverrides: noTerminal(), Sizes: [][2]int{{640, 480}, {320, 240}}, Timeout: 2 * time.Second, testScenes: scenes})
-	}()
+	h := startHeadless(t, Options{Backend: "headless", NoXwayland: true, Config: config.Defaults(), PlanOverrides: noTerminal(), Sizes: [][2]int{{640, 480}, {320, 240}}, Timeout: 30 * time.Second, testScenes: scenes})
 	// Core must know both outputs before it plans the recording: with one,
 	// frames go to shots itself, not to a subdirectory per output.
-	awaitSceneOutputs(t, scenes, done, 2)
+	last := awaitSceneOutputs(t, scenes, h.done, 2)
+	if len(last) != 2 || last[0].Output != "HEADLESS-1" || last[1].OutputWidth != 320 {
+		t.Fatalf("%+v", last)
+	}
 	client := dialTestControl(t, os.Getenv("XDG_RUNTIME_DIR"))
 	if err := client.call(map[string]any{"op": "shot", "every_frame": true, "dir": shots}); err != nil {
 		t.Fatal(err)
 	}
-	err := <-done
-	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "vulkan") {
-			t.Skipf("Vulkan unavailable: %v", err)
-		}
-		t.Fatal(err)
-	}
-	var last []domain.Scene
-	for len(scenes) > 0 {
-		last = <-scenes
-	}
-	if len(last) != 2 || last[0].Output != "HEADLESS-1" || last[1].OutputWidth != 320 {
-		t.Fatalf("%+v", last)
-	}
+	// The recording starts with the current scene: each output writes a frame.
 	for _, name := range []string{"HEADLESS-1", "HEADLESS-2"} {
-		if _, err := os.Stat(filepath.Join(shots, name, "latest.png")); err != nil {
-			t.Fatal(err)
-		}
+		latest := filepath.Join(shots, name, "latest.png")
+		awaitPublished(t, h, filepath.Dir(latest), latest, func() bool {
+			_, err := os.Stat(latest)
+			return err == nil
+		})
+	}
+	if err := h.stop(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -193,7 +194,10 @@ var xTestPeers sync.Map
 //testpolicy:realtime waits for real X11 protocol replies and peer request progress
 func readUntil(t *testing.T, x *XWM, cond func() bool) {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
+	expired := make(chan struct{})
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(5*time.Second, func() { timedOut.Store(true); close(expired) })
+	defer timer.Stop()
 	peer, _ := xTestPeers.Load(x)
 	p := peer.(*xpeer)
 	for !cond() {
@@ -201,10 +205,19 @@ func readUntil(t *testing.T, x *XWM, cond func() bool) {
 		if cond() {
 			return
 		}
+		// Dispatch stops after one read budget: a reply larger than the ring
+		// leaves bytes in the socket with no further peer signal to wake us.
+		// Each dispatch makes progress; the bound still holds on endless input.
+		if socketReadable(t, x.conn.Fd()) {
+			if timedOut.Load() {
+				t.Fatal("X11 condition never held")
+			}
+			continue
+		}
 		// The peer signals after replying too: queued replies and outbound effects are both observable.
 		select {
 		case <-p.changed:
-		case <-deadline:
+		case <-expired:
 			t.Fatal("X11 condition never held")
 		}
 	}

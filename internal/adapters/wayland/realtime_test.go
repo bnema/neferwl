@@ -98,3 +98,16 @@ func dispatchWire(t *testing.T, c *wlturbo.Display, what string, ready func() bo
 		}
 	}
 }
+
+// roundtripWithin is c.Roundtrip bounded by d: the connection closes on
+// timeout, which fails the roundtrip.
+//
+//testpolicy:realtime real Wayland unix socket between server and wlturbo client
+func roundtripWithin(t *testing.T, c *wlturbo.Display, d time.Duration) {
+	t.Helper()
+	timer := time.AfterFunc(d, func() { _ = c.Close() })
+	defer timer.Stop()
+	if err := c.Roundtrip(); err != nil {
+		t.Fatalf("roundtrip: %v", err)
+	}
+}

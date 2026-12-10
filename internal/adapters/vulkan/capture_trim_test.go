@@ -23,7 +23,7 @@ func TestTrimCaptureResources(t *testing.T) {
 				t.Fatal(err)
 			}
 			trimSettled(t, r, time.Time{})
-			baseline := openFDs(t)
+			baseline := openFDSet(t)
 			pq := mode == "pq" || mode == "pq-cursor"
 			var cursor *domain.CaptureCursor
 			if mode == "cursor" || mode == "pq-cursor" {
@@ -66,9 +66,7 @@ func TestTrimCaptureResources(t *testing.T) {
 				if len(r.captures) != 0 || len(r.dmaIdle) != 0 || r.capturePass.pipeline != 0 || r.captureSDR.image != 0 || r.capturePQ.pipeline != 0 || r.capturePQ.out.image != 0 {
 					t.Fatal("capture resources survived trim")
 				}
-				if after := openFDs(t); after != baseline {
-					t.Fatalf("fds baseline=%d after trim=%d", baseline, after)
-				}
+				requireNoNewFDs(t, baseline, "trim")
 			}
 		})
 	}
@@ -81,7 +79,7 @@ func TestTrimCaptureDMACopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	trimSettled(t, r, time.Time{})
-	baseline := openFDs(t)
+	baseline := openFDSet(t)
 	buf := castLinear(t, r.gpu, domain.CastXRGB8888, 16, 8)
 	retained := r.gpu.castImages[buf.ID]
 	f := captureWait(t, r).(*captureFrame)
@@ -100,9 +98,7 @@ func TestTrimCaptureDMACopies(t *testing.T) {
 	if len(r.captures) != 0 || len(r.dmaIdle) != 0 || retained.img != nil || retained.refs != 0 {
 		t.Fatal("trim retained released cast or copy resources")
 	}
-	if after := openFDs(t); after != baseline {
-		t.Fatalf("fds baseline=%d after trim=%d", baseline, after)
-	}
+	requireNoNewFDs(t, baseline, "trim")
 }
 
 func TestTrimCapturePendingFence(t *testing.T) {

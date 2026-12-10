@@ -33,16 +33,14 @@ func TestCaptureDMABufCopyAllocations(t *testing.T) {
 	if allocs := testing.AllocsPerRun(100, cycle); allocs > 2 {
 		t.Fatalf("%.1f allocs/copy, budget 2 caller-owned file allocations", allocs)
 	}
-	before := openFDs(t)
+	before := openFDSet(t)
 	result := testing.Benchmark(func(b *testing.B) {
 		for b.Loop() {
 			cycle()
 		}
 	})
 	t.Logf("%s %s", result.String(), result.MemString())
-	if after := openFDs(t); after != before {
-		t.Fatalf("fd count %d -> %d", before, after)
-	}
+	requireNoNewFDs(t, before, "copy cycles")
 }
 
 func TestCaptureRetainedCastImage(t *testing.T) {

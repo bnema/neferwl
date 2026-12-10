@@ -879,6 +879,16 @@ func (s *Server) apply(cmd ports.ClientCommand) {
 			off[name] = true
 		}
 		s.setOutputsOff(off)
+		// Acknowledge only when every wl_output global exists, so clients
+		// started from now on can bind them. A missing one (AddGlobal failed,
+		// logged) holds automatic terminals back rather than start them with
+		// no monitor; a later layout that adds it acknowledges again.
+		for _, p := range c.Outputs {
+			if s.outputByNameExact(p.Info.Name) == nil {
+				return
+			}
+		}
+		s.emit(ports.OutputsApplied{Serial: c.Serial})
 	case ports.CaptureSessionState:
 		s.captureState(c)
 	case ports.UserActivity:

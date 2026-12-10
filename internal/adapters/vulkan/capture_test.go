@@ -338,6 +338,45 @@ func openFDs(t *testing.T) int {
 	return len(ents)
 }
 
+// fdSet maps each open descriptor to its target. A leak check compares sets,
+// not counts: a finalizer of an earlier test may close one of its files at
+// any time and hide a leak in a count, or fail an exact count. It is a
+// snapshot heuristic, not descriptor identity: a leak that reuses a closed
+// number with the same target (an anonymous sync file, say) goes unseen.
+type fdSet map[string]string
+
+func openFDSet(t *testing.T) fdSet {
+	t.Helper()
+	ents, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Skipf("no /proc/self/fd: %v", err)
+	}
+	set := make(fdSet, len(ents))
+	for _, e := range ents {
+		target, err := os.Readlink("/proc/self/fd/" + e.Name())
+		if err != nil {
+			continue // closed since ReadDir (the ReadDir fd itself among them)
+		}
+		set[e.Name()] = target
+	}
+	return set
+}
+
+// requireNoNewFDs fails when a descriptor is open now that was not in before.
+func requireNoNewFDs(t *testing.T, before fdSet, what string) {
+	t.Helper()
+	var added []string
+	for fd, target := range openFDSet(t) {
+		if before[fd] != target {
+			added = append(added, fd+" -> "+target)
+		}
+	}
+	if len(added) > 0 {
+		slices.Sort(added)
+		t.Errorf("%s: descriptors leaked: %s", what, strings.Join(added, ", "))
+	}
+}
+
 // The renderer capture cycle (lease, wait for the copy, read the rows,
 // return the lease) allocates nothing once the slots exist, on the SDR and
 // the HDR conversion path, and holds a constant number of descriptors: the
@@ -389,7 +428,7 @@ func TestCaptureCycleAllocations(t *testing.T) {
 			if cycleErr != nil {
 				t.Fatal(cycleErr)
 			}
-			fdsBefore := openFDs(t)
+			fdsBefore := openFDSet(t)
 			// The cycle crosses into Vulkan through purego, whose argument pool
 			// drops items under the race detector; the zero count is only
 			// meaningful without it.
@@ -399,9 +438,7 @@ func TestCaptureCycleAllocations(t *testing.T) {
 			if cycleErr != nil {
 				t.Fatal(cycleErr)
 			}
-			if after := openFDs(t); after != fdsBefore {
-				t.Errorf("%d descriptors open after the cycles, %d before: a sync file leaked", after, fdsBefore)
-			}
+			requireNoNewFDs(t, fdsBefore, "capture cycles")
 			if dst[0] == 0 && dst[1] == 0 && dst[2] == 0 {
 				t.Error("capture read back black")
 			}
