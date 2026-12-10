@@ -2,6 +2,7 @@ package wayland
 
 import (
 	"encoding/binary"
+	"slices"
 
 	"bnema.dev/purego-libwayland/server"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
@@ -170,20 +171,50 @@ type window struct {
 	last                  ports.ConfigureWindow
 	hasLast               bool
 	lastCommittedReported uint64
+	// sentMaximized is set while the last configure carried the maximized
+	// state; drawnW and drawnH are the committed size it was decided on.
+	sentMaximized  bool
+	drawnW, drawnH int
 }
 
 // sendXDGConfigure sends w.last as xdg_toplevel + xdg_surface configure.
 func (w *window) sendXDGConfigure() {
 	c := w.last
-	w.toplevel.SendConfigure(int32(c.Width), int32(c.Height), toplevelStates(c, w.toplevel.Version()))
+	w.drawnW, w.drawnH = w.size()
+	w.sentMaximized = strictSize(c) && w.screenSized(w.drawnW, w.drawnH)
+	w.toplevel.SendConfigure(int32(c.Width), int32(c.Height), toplevelStates(c, w.toplevel.Version(), w.sentMaximized))
 	s := w.xdg.server
 	s.serial++
 	w.xdg.resource.SendConfigure(s.serial)
 	w.xdg.serials = append(w.xdg.serials, configureSerial{wire: s.serial, core: c.Serial})
 }
 
-// toplevelStates encodes the xdg_toplevel states of configure c.
-func toplevelStates(c ports.ConfigureWindow, version int32) []byte {
+// strictSize reports whether configure c imposes its size: a tile or a
+// core-sized float, not fullscreen.
+func strictSize(c ports.ConfigureWindow) bool {
+	return !c.Fullscreen && (!c.Floating || c.Imposed)
+}
+
+// restateMaximized resends the last configure when the client's committed
+// size crossed a screen size since it was sent: the maximized state follows
+// it (toplevelStates). Once per crossing, so it cannot loop.
+func (w *window) restateMaximized() {
+	if w.toplevel == nil || !w.hasLast || !strictSize(w.last) {
+		return
+	}
+	fw, fh := w.size()
+	if fw == w.drawnW && fh == w.drawnH {
+		return
+	}
+	w.drawnW, w.drawnH = fw, fh
+	if w.screenSized(fw, fh) != w.sentMaximized {
+		w.sendXDGConfigure()
+	}
+}
+
+// toplevelStates encodes the xdg_toplevel states of configure c; maximize
+// adds the maximized state to a strict size (strictSize).
+func toplevelStates(c ports.ConfigureWindow, version int32, maximize bool) []byte {
 	var states []byte
 	add := func(st xdgshell.ToplevelState) {
 		states = binary.LittleEndian.AppendUint32(states, uint32(st))
@@ -197,14 +228,17 @@ func toplevelStates(c ports.ConfigureWindow, version int32) []byte {
 	if !c.Visible && !c.Captured && version >= 6 {
 		add(xdgshell.ToplevelStateSuspended)
 	}
-	if c.Fullscreen || c.Floating && !c.Imposed {
+	if !strictSize(c) {
 		return states
 	}
-	// Tiled and core-sized floating windows must use exactly this size.
-	// Maximized is the strict size state every client honours: Wine ignores
-	// a size without any state, and one that only carries tiled states on a
-	// window it considers monitor-sized.
-	add(xdgshell.ToplevelStateMaximized)
+	// Tiled and core-sized floating windows must use exactly this size,
+	// which the tiled states say. Wine ignores a size without any state,
+	// and one that only carries tiled states on a window drawn at a screen's
+	// size: maximized is added then. Not always: Wine apps draw their Win32
+	// resize frame while maximized, and v1 clients have no tiled states.
+	if maximize || version < 2 {
+		add(xdgshell.ToplevelStateMaximized)
+	}
 	if version >= 2 {
 		for _, st := range []xdgshell.ToplevelState{xdgshell.ToplevelStateTiledLeft, xdgshell.ToplevelStateTiledRight, xdgshell.ToplevelStateTiledTop, xdgshell.ToplevelStateTiledBottom} {
 			add(st)
@@ -479,6 +513,7 @@ func (w *window) afterCommit(ackedCore uint64) {
 		if ackedCore > w.lastCommittedReported {
 			w.reportCommitted(ackedCore)
 		}
+		w.restateMaximized()
 	} else if w.x11 != nil && w.last.Serial > w.lastCommittedReported {
 		// A zero dimension leaves the size to the client (an unsized
 		// float): any drawn size answers it.
@@ -549,6 +584,20 @@ func (w *window) size() (int, int) {
 func (w *window) surfacePoint(x, y float64) (float64, float64) {
 	g := w.geometry()
 	return x + float64(g.X), y + float64(g.Y)
+}
+
+// screenSized reports whether fw×fh covers the logical size of the output
+// the window is on, w.last.Output: Wine takes such a window for a
+// fullscreen one on that monitor. Without an output, any output counts.
+func (w *window) screenSized(fw, fh int) bool {
+	covers := func(o *output) bool {
+		return o.place.Width > 0 && fw >= o.place.Width && fh >= o.place.Height
+	}
+	s := w.srv()
+	if o := s.outputByNameExact(w.last.Output); o != nil {
+		return covers(o)
+	}
+	return slices.ContainsFunc(s.outputs, covers)
 }
 
 // outputSized reports whether an output has the logical size w×h.
