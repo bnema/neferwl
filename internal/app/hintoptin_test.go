@@ -52,13 +52,8 @@ func TestHintOffStartsNoHintGoroutine(t *testing.T) {
 			cfg.Hint.Enable, cfg.Hint.Sources = tc.enable, tc.sources
 			// An unlisted detector must not be started, nor resolve this command.
 			cfg.Hint.Detector = "/nonexistent/wp3-detector"
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan error, 1)
 			scenes := make(chan []domain.Scene, 4096)
-			go func() {
-				done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, Config: cfg, PlanOverrides: noTerminal(), testScenes: scenes})
-			}()
+			h := startHeadless(t, Options{Backend: "headless", NoXwayland: true, Config: cfg, PlanOverrides: noTerminal(), testScenes: scenes})
 			select {
 			case <-scenes:
 			case <-time.After(3 * time.Second):
@@ -74,13 +69,7 @@ func TestHintOffStartsNoHintGoroutine(t *testing.T) {
 			// before the first scan, including when the other source is listed.
 			require.NotContains(t, dump, "adapters/atspi.")
 			require.NotContains(t, dump, "(*procDetector).")
-			cancel()
-			select {
-			case err := <-done:
-				require.NoError(t, err)
-			case <-time.After(3 * time.Second):
-				t.Fatal("session did not stop")
-			}
+			require.NoError(t, h.stop())
 		})
 	}
 }
