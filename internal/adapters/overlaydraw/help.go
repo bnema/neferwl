@@ -273,7 +273,7 @@ func (h *Help) fit(c *domain.HelpContent, mt helpMetrics, maxWidth, maxHeight in
 	}
 	// The tallest columns: balancing them below can pair wide rows in one
 	// column and come out wider, so this one stays the fallback.
-	best := size(helpPack(c.Sections, limit, h.lineH, mt.secGap))
+	best := size(full)
 	found := best.w <= maxWidth
 	for n := len(full); ; n++ {
 		// The shortest columns that still pack into n.
@@ -298,22 +298,59 @@ func (h *Help) fit(c *domain.HelpContent, mt helpMetrics, maxWidth, maxHeight in
 	if found || !partial {
 		return best, found
 	}
-	// Keep the columns that fit the width, left to right; the rows past
-	// them are hidden.
-	all := size(full)
-	bodyW, kept, shown := -mt.colGap, 0, 0
-	for _, col := range all.cols {
-		cw := col.keys + mt.gap + col.acts + mt.colGap
-		if bodyW+cw+2*mt.pad > maxWidth {
-			break
+	// Keep the rows that fit the width in reading order: whole columns,
+	// then the first rows of the next one. Draw picks the footer, so it
+	// does not size the frame here.
+	frame = h.measure(c.Title) + 3*h.sym + h.measure(c.Note)
+	var kept []helpColumn
+	shown, bodyW := 0, -mt.colGap
+	fits := func(keys, acts int) bool { return 2*mt.pad+bodyW+mt.colGap+keys+mt.gap+acts <= maxWidth }
+	for _, col := range full {
+		if fits(col.keys, col.acts) {
+			kept = append(kept, col)
+			bodyW += mt.colGap + col.keys + mt.gap + col.acts
+			for _, seg := range col.segs {
+				shown += len(seg.rows)
+			}
+			continue
 		}
-		bodyW += cw
-		kept++
+		var part helpColumn
+		keys, acts := 0, 0
 		for _, seg := range col.segs {
-			shown += len(seg.rows)
+			k := h.titleW[seg.sec]
+			if seg.cont {
+				k = h.contW[seg.sec]
+			}
+			k, a, n := max(keys, k), acts, 0
+			for j := range seg.rows {
+				nk, na := max(k, h.keyW[seg.from+j]), max(a, h.actW[seg.from+j])
+				if !fits(nk, na) {
+					break
+				}
+				k, a, n = nk, na, j+1
+			}
+			if n == 0 {
+				break
+			}
+			if len(part.segs) > 0 {
+				part.h += mt.secGap
+			}
+			part.h += (n + 1) * h.lineH
+			part.segs = append(part.segs, helpSegment{sec: seg.sec, cont: seg.cont, rows: seg.rows[:n], from: seg.from})
+			keys, acts, shown = k, a, shown+n
+			if n < len(seg.rows) {
+				break
+			}
 		}
+		if len(part.segs) > 0 {
+			kept = append(kept, part)
+		}
+		break
 	}
-	best = size(full[:kept])
+	if shown == 0 {
+		return helpLayout{}, false
+	}
+	best = size(kept)
 	best.hidden = total - shown
 	return best, true
 }

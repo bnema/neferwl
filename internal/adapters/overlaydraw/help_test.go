@@ -3,6 +3,7 @@ package overlaydraw
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/bnema/neferwl/internal/domain"
@@ -185,9 +186,12 @@ func TestHelpKeepsTallestColumnsWhenNarrower(t *testing.T) {
 func TestHelpFooterKeepsCount(t *testing.T) {
 	var h Help
 	c := helpContent(1, 40)
-	c.Footer = "a footer far wider than the rows of the sheet"
+	c.Title, c.Note, c.Sections[0].Title = "S", "", "S"
 	require.True(t, h.setFace(helpStyle().FontPx*helpScales[len(helpScales)-1]))
-	maxW := h.measure(c.Footer) + 2*h.metrics().pad + 2
+	mt := h.metrics()
+	// The chord alone is wider than the sheet may be: the count replaces it.
+	maxW := max(h.measure("+40 more"), h.measure("⌘⌃⌥⇧ 39")+mt.gap+h.measure("action")) + 2*mt.pad + 2
+	c.Footer = strings.Repeat("x", 80)
 	pix, w, ht := h.Draw(c, maxW, 200, helpStyle())
 	require.NotNil(t, pix)
 	require.Positive(t, h.hidden)
@@ -196,6 +200,21 @@ func TestHelpFooterKeepsCount(t *testing.T) {
 	pix, _, _ = h.Draw(c, 4096, 40, helpStyle())
 	require.Nil(t, pix)
 	require.Zero(t, h.hidden)
+}
+
+// When rows must be left out, the narrow rows before a wide one stay.
+func TestHelpOverflowKeepsRowPrefix(t *testing.T) {
+	var h Help
+	c := &domain.HelpContent{Title: "S", Sections: []domain.HelpSection{{Title: "S", Rows: []domain.HelpRow{
+		{Keys: "a", Action: "x"}, {Keys: "b", Action: "x"}, {Keys: "⌘⌃⌥⇧ " + strings.Repeat("w", 26), Action: "x"}, {Keys: "c", Action: "x"},
+	}}}}
+	require.True(t, h.setFace(helpStyle().FontPx*helpScales[len(helpScales)-1]))
+	mt := h.metrics()
+	maxW := max(h.measure("+2 more"), h.measure("S")+mt.gap+h.measure("x")) + 2*mt.pad + 4
+	pix, w, _ := h.Draw(c, maxW, 4096, helpStyle())
+	require.NotNil(t, pix)
+	require.LessOrEqual(t, w, maxW)
+	require.Equal(t, 2, h.hidden, "a and b shown, the wide row and the rest counted")
 }
 
 func TestHelpClip(t *testing.T) {
