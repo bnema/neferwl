@@ -37,10 +37,10 @@ type ConfigureWindow struct {
 	ID                    domain.WindowID
 	Width, Height         int
 	Fullscreen, Activated bool
-	// Floating windows are not tiled: no tiled states.
+	// Floating windows are laid out over the columns, not in them.
 	Floating bool
-	// Imposed marks a floating window core sized (stash, free float): the
-	// client must use exactly Width x Height, like a tile.
+	// Imposed marks a floating window whose size core owns (stash, free
+	// float): it gets Width x Height with the states of a tile.
 	Imposed bool
 	// Output is the output the window belongs to, kept while it is not
 	// visible (scale, foreign toplevel).

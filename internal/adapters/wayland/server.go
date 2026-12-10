@@ -852,7 +852,7 @@ func (s *Server) apply(cmd ports.ClientCommand) {
 		// Visible or on Captured.
 		visibilityChanged := w.hasLast && (w.last.Visible != c.Visible || w.last.Captured != c.Captured)
 		scanoutChanged := !w.hasLast || w.last.Fullscreen != c.Fullscreen || w.last.Output != c.Output || w.last.Visible != c.Visible
-		w.last, w.hasLast = c, true
+		w.last, w.hasLast, w.lastGen = c, true, w.gen
 		if visibilityChanged {
 			s.relocateCallbacks(w.surf())
 			s.dropFeedbacks(time.Now())

@@ -173,15 +173,25 @@ type window struct {
 	lastCommittedReported uint64
 	// sentMaximized is set while the last configure carried the maximized
 	// state; drawnW and drawnH are the committed size it was decided on.
+	// heldFor is the core configure whose maximized state a resend put
+	// back: it is held until the next one, so a client that flips its
+	// size with the state cannot loop.
 	sentMaximized  bool
 	drawnW, drawnH int
+	heldFor        uint64
+	// lastGen is the mapping (gen) last was sent for: core configures a
+	// new mapping from scratch, so an older last is never replayed.
+	lastGen uint32
 }
+
+// currentLast reports whether last belongs to the current mapping.
+func (w *window) currentLast() bool { return w.hasLast && w.lastGen == w.gen }
 
 // sendXDGConfigure sends w.last as xdg_toplevel + xdg_surface configure.
 func (w *window) sendXDGConfigure() {
 	c := w.last
 	w.drawnW, w.drawnH = w.size()
-	w.sentMaximized = strictSize(c) && w.screenSized(w.drawnW, w.drawnH)
+	w.sentMaximized = w.wantsMaximized(w.drawnW, w.drawnH) || w.held() && w.sentMaximized
 	w.toplevel.SendConfigure(int32(c.Width), int32(c.Height), toplevelStates(c, w.toplevel.Version(), w.sentMaximized))
 	s := w.xdg.server
 	s.serial++
@@ -195,11 +205,24 @@ func strictSize(c ports.ConfigureWindow) bool {
 	return !c.Fullscreen && (!c.Floating || c.Imposed)
 }
 
+// wantsMaximized reports whether the last configure goes with the maximized
+// state for a client drawn fw×fh: a strict size, and a client drawn at its
+// output's size (Wine then ignores a size without it) or one too old for
+// tiled states.
+func (w *window) wantsMaximized(fw, fh int) bool {
+	return strictSize(w.last) && (w.toplevel.Version() < 2 || w.screenSized(fw, fh))
+}
+
+// held reports whether a resend put the maximized state back for the last
+// core configure (restateMaximized).
+func (w *window) held() bool { return w.heldFor != 0 && w.heldFor == w.last.Serial }
+
 // restateMaximized resends the last configure when the client's committed
-// size crossed a screen size since it was sent: the maximized state follows
-// it (toplevelStates). Once per crossing, so it cannot loop.
+// size changed what wantsMaximized answers since it was sent. A maximized
+// state a resend put back is kept for that core configure (heldFor): a
+// client that grows back once the state drops is left maximized.
 func (w *window) restateMaximized() {
-	if w.toplevel == nil || !w.hasLast || !strictSize(w.last) {
+	if !w.mapped || !w.currentLast() || !w.toplevelAlive() || !w.alive() {
 		return
 	}
 	fw, fh := w.size()
@@ -207,9 +230,14 @@ func (w *window) restateMaximized() {
 		return
 	}
 	w.drawnW, w.drawnH = fw, fh
-	if w.screenSized(fw, fh) != w.sentMaximized {
-		w.sendXDGConfigure()
+	want := w.wantsMaximized(fw, fh)
+	if want == w.sentMaximized || !want && w.held() {
+		return
 	}
+	if want {
+		w.heldFor = w.last.Serial
+	}
+	w.sendXDGConfigure()
 }
 
 // toplevelStates encodes the xdg_toplevel states of configure c; maximize
@@ -231,11 +259,11 @@ func toplevelStates(c ports.ConfigureWindow, version int32, maximize bool) []byt
 	if !strictSize(c) {
 		return states
 	}
-	// Tiled and core-sized floating windows must use exactly this size,
-	// which the tiled states say. Wine ignores a size without any state,
-	// and one that only carries tiled states on a window drawn at a screen's
-	// size: maximized is added then. Not always: Wine apps draw their Win32
-	// resize frame while maximized, and v1 clients have no tiled states.
+	// Core owns the size of tiles and core-sized floats. The tiled states
+	// tell clients to keep to it: Wine ignores a size without any state, and
+	// one with only tiled states on a window drawn at a screen's size, so
+	// maximized is added then (maximize). Not always: Wine apps draw their
+	// Win32 resize frame while maximized. v1 clients have no tiled states.
 	if maximize || version < 2 {
 		add(xdgshell.ToplevelStateMaximized)
 	}
@@ -508,7 +536,8 @@ func (w *window) afterCommit(ackedCore uint64) {
 		return
 	}
 	// Only the first applied commit for a new configure enters the reporting
-	// path. In particular, ordinary tile commits do not measure or allocate.
+	// path. Other commits only compare the committed size with the one the
+	// last configure was decided on (restateMaximized); they do not allocate.
 	if w.xdg != nil {
 		if ackedCore > w.lastCommittedReported {
 			w.reportCommitted(ackedCore)

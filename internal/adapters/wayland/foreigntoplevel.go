@@ -160,8 +160,9 @@ func (h *toplevelHandle) syncOutputs(s *Server, c server.Client, w *window) bool
 	return changed
 }
 
-// toplevelState mirrors the xdg_toplevel states of the last configure:
-// tiled windows are maximized. Fullscreen exists since version 2.
+// toplevelState is the taskbar view of the last configure: a tile shows as
+// maximized (the xdg states may say only tiled). Fullscreen exists since
+// version 2.
 func toplevelState(w *window, version int32) []byte {
 	if !w.hasLast {
 		return []byte{}

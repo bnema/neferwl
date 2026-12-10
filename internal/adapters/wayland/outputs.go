@@ -288,6 +288,13 @@ func (s *Server) setOutputs(c ports.SetOutputs) {
 				}
 			}
 			s.lockSurfaceChanged()
+			// Whether a window covers its output changed with the output.
+			for _, w := range s.windows {
+				if w.last.Output == o.name() {
+					w.drawnW, w.drawnH, w.heldFor = 0, 0, 0
+					w.restateMaximized()
+				}
+			}
 		}
 		// Buffer sizes follow the mode and the scale (region and workspace
 		// sources too): sessions send new constraints when theirs changed.
