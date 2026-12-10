@@ -89,6 +89,35 @@ func (w *Workspace) CaptureStash(id WindowID) bool {
 	return true
 }
 
+// ContainInStash keeps id, a window the shown stash took as it mapped
+// asking for fullscreen, in the stash at the stash size: its client's
+// fullscreen requests are refused until the user toggles fullscreen on
+// it. It reports whether id is such a window. Wine apps such as CEF
+// launchers map fullscreen only to say they are screen-sized.
+func (w *Workspace) ContainInStash(id WindowID) bool {
+	i := w.StashIndex(id)
+	if i < 0 || !w.StashShown() {
+		return false
+	}
+	w.st().entries[i].contained = true
+	return true
+}
+
+// stashContains reports whether id is a stash window whose client
+// fullscreen is refused (ContainInStash).
+func (w *Workspace) stashContains(id WindowID) bool {
+	i := w.StashIndex(id)
+	return i >= 0 && w.st().entries[i].contained
+}
+
+// releaseStashContain lets id's client go fullscreen again: the user
+// asked for its fullscreen.
+func (w *Workspace) releaseStashContain(id WindowID) {
+	if i := w.StashIndex(id); i >= 0 {
+		w.st().entries[i].contained = false
+	}
+}
+
 // StashCaptures reports whether a new window would be captured by the
 // stash (CaptureStash): whenever the stash is on screen (StashShown),
 // including shown over a covering fullscreen window.

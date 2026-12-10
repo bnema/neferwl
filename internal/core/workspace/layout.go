@@ -143,6 +143,11 @@ type Float struct {
 	// modal marks a dialog that blocks its parent: the user focusing the
 	// parent focuses it (modalOf).
 	modal bool
+	// contained marks a window the shown stash captured as it mapped
+	// asking for fullscreen: it stays in the stash at the stash size and
+	// its client's fullscreen requests are refused until the user toggles
+	// fullscreen (ContainInStash).
+	contained bool
 }
 
 // Empty reports that columns, native floats and its own stash are all

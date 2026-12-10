@@ -615,6 +615,8 @@ bind.cmd+shift+f = stash firefox
 
 The window must appear within 5 seconds, otherwise it opens normally. Apps that hand a launch to an already running instance (single-instance browsers, `footclient`) open their window normally.
 
+A window that opens in the shown stash asking for fullscreen (a Wine launcher, a game) stays in the stash at the stash size: the app's own fullscreen requests are refused. `toggle-fullscreen` on it, or `toggle-window-stash`, lets it go fullscreen.
+
 `stash.scope` sets who owns a stash:
 
 | Value | Stash |

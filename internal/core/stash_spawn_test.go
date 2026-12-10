@@ -234,29 +234,139 @@ func TestFourFingerSwipeEmptyStashDoesNotRefillSlots(t *testing.T) {
 	})
 }
 
-func TestCapturedMappedFullscreenCanUnstash(t *testing.T) {
+// lastScene drains the scenes and returns the last set, after the core
+// settled.
+func lastScene(t *testing.T, r *multiRig) []domain.Scene {
+	t.Helper()
+	return lastSceneAfter(t, r, nil)
+}
+
+// lastSceneAfter is lastScene when set was already received.
+func lastSceneAfter(t *testing.T, r *multiRig, set []domain.Scene) []domain.Scene {
+	t.Helper()
+	synctest.Wait()
+	for len(r.scenes) > 0 {
+		set = <-r.scenes
+	}
+	if set == nil {
+		t.Fatal("no scene")
+	}
+	return set
+}
+
+// keyScene presses a bind and returns the last scene once settled.
+func keyScene(t *testing.T, r *multiRig, sym string, mods domain.Mods) []domain.Scene {
+	t.Helper()
+	return lastSceneAfter(t, r, r.key(t, sym, mods))
+}
+
+// configuresOf drains the commands and returns the configures sent to id.
+func configuresOf(r *multiRig, id domain.WindowID) []ports.ConfigureWindow {
+	synctest.Wait()
+	var out []ports.ConfigureWindow
+	for len(r.commands) > 0 {
+		if cmd, ok := (<-r.commands).(ports.ConfigureWindow); ok && cmd.ID == id {
+			out = append(out, cmd)
+		}
+	}
+	return out
+}
+
+// A window that maps fullscreen while the stash shows stays in the stash at
+// the stash size: its client's fullscreen requests and a first size at the
+// output's are refused, each answered with the stash size. toggle-fullscreen
+// then makes it fullscreen, and its client may leave and take it again.
+func TestCapturedMappedFullscreenStaysInStash(t *testing.T) {
 	for _, floating := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
-			r := stashSpawnRig(t, func(c *domain.Config) { c.Stash.Capture = true })
+			r := stashSpawnRig(t, func(c *domain.Config) {
+				c.Stash.Capture = true
+				c.Binds["Alt+Ctrl+Shift+g"] = "toggle-fullscreen"
+			})
 			r.mapWindow(t, 1)
 			r.key(t, "s", domain.ModAlt|domain.ModShift)
+			configuresOf(r, 2)
 			r.client <- ports.WindowMapped{ID: 2, Floating: floating, Fullscreen: true}
-			set := receive(t, r.scenes)
-			if w, ok := sceneWindow(set, 2); !ok || !w.Fullscreen || !w.Floating || w.Hidden {
-				t.Fatalf("captured: %+v", w)
+			lastScene(t, r)
+			configuresOf(r, 2)
+			// A refused request after the map is answered with the stash size.
+			r.client <- ports.WindowFullscreenRequest{ID: 2, Fullscreen: true}
+			answer := configuresOf(r, 2)
+			if len(answer) != 1 || answer[0].Fullscreen || !answer[0].Imposed {
+				t.Fatalf("answer %+v", answer)
 			}
-			for len(r.commands) > 0 {
-				<-r.commands
+			r.client <- ports.WindowResized{ID: 2, Width: left.Width, Height: left.Height}
+			r.client <- ports.WindowFullscreenRequest{ID: 2, Fullscreen: true}
+			set := lastScene(t, r)
+			if w, ok := sceneWindow(set, 2); !ok || w.Fullscreen || !w.Floating || w.Hidden || !w.Focused || w.Rect.W >= left.Width {
+				t.Fatalf("contained: %+v", w)
 			}
-			set = r.key(t, "s", domain.ModAlt|domain.ModShift)
-			if w, ok := sceneWindow(set, 2); !ok || !w.Fullscreen || w.Floating || w.Hidden || !w.Focused {
+			cfgs := configuresOf(r, 2)
+			if len(cfgs) == 0 {
+				t.Fatal("no configure")
+			}
+			for _, cmd := range cfgs {
+				if cmd.Fullscreen || !cmd.Imposed || cmd.Width <= 0 || cmd.Width >= left.Width {
+					t.Fatalf("configure %+v, want the stash size", cmd)
+				}
+			}
+			if w, _ := sceneWindow(keyScene(t, r, "g", domain.ModAlt|domain.ModCtrl|domain.ModShift), 2); !w.Fullscreen {
+				t.Fatalf("toggled: %+v", w)
+			}
+			r.client <- ports.WindowFullscreenRequest{ID: 2}
+			r.client <- ports.WindowFullscreenRequest{ID: 2, Fullscreen: true}
+			if w, _ := sceneWindow(lastScene(t, r), 2); !w.Fullscreen {
+				t.Fatalf("released: %+v", w)
+			}
+			// A fullscreen stash member leaves the stash still fullscreen.
+			configuresOf(r, 2)
+			if w, _ := sceneWindow(keyScene(t, r, "s", domain.ModAlt|domain.ModShift), 2); !w.Fullscreen || w.Floating || w.Hidden || !w.Focused {
 				t.Fatalf("unstashed: %+v", w)
 			}
-			for len(r.commands) > 0 {
-				if cmd, ok := (<-r.commands).(ports.ConfigureWindow); ok && cmd.ID == 2 && !cmd.Fullscreen {
+			for _, cmd := range configuresOf(r, 2) {
+				if !cmd.Fullscreen {
 					t.Fatalf("lost fullscreen configure: %+v", cmd)
 				}
 			}
 		})
 	}
+}
+
+// A window kept in the stash leaves it with toggle-window-stash and may
+// then go fullscreen.
+func TestCapturedMappedFullscreenCanUnstash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := stashSpawnRig(t, func(c *domain.Config) { c.Stash.Capture = true })
+		r.mapWindow(t, 1)
+		r.key(t, "s", domain.ModAlt|domain.ModShift)
+		r.client <- ports.WindowMapped{ID: 2, Fullscreen: true}
+		lastScene(t, r)
+		if w, _ := sceneWindow(keyScene(t, r, "s", domain.ModAlt|domain.ModShift), 2); w.Floating || w.Hidden || !w.Focused {
+			t.Fatalf("unstashed: %+v", w)
+		}
+		r.client <- ports.WindowFullscreenRequest{ID: 2, Fullscreen: true}
+		if w, _ := sceneWindow(lastScene(t, r), 2); !w.Fullscreen {
+			t.Fatalf("unstashed request: %+v", w)
+		}
+	})
+}
+
+// With the stash hidden, a window mapping fullscreen is fullscreen, and a
+// stash member that did not map fullscreen may go fullscreen.
+func TestMappedFullscreenOutsideShownStash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := stashSpawnRig(t, func(c *domain.Config) { c.Stash.Capture = true })
+		r.mapWindow(t, 1)
+		r.key(t, "s", domain.ModAlt|domain.ModShift) // 1 stashed, shown
+		r.client <- ports.WindowFullscreenRequest{ID: 1, Fullscreen: true}
+		if w, _ := sceneWindow(lastScene(t, r), 1); !w.Fullscreen {
+			t.Fatalf("stash member request: %+v", w)
+		}
+		r.client <- ports.WindowFullscreenRequest{ID: 1}
+		r.key(t, "s", domain.ModAlt) // hide the stash
+		r.client <- ports.WindowMapped{ID: 2, Fullscreen: true}
+		if w, _ := sceneWindow(lastScene(t, r), 2); !w.Fullscreen || w.Floating {
+			t.Fatalf("hidden stash: %+v", w)
+		}
+	})
 }

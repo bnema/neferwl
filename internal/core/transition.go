@@ -453,6 +453,10 @@ func (c *Core) placeMapped(v ports.WindowMapped) (follow bool) {
 	// launcher) is fullscreen already; activating it would take the cover
 	// and the keyboard from the member playing.
 	if _, w := c.screenOf(v.ID); w != nil && !w.IsHeld(v.ID) {
+		// The shown stash took it: it stays there, at the stash size.
+		if w.ContainInStash(v.ID) {
+			return follow
+		}
 		w.Activate(v.ID)
 		w.SetFullscreen(v.ID, true)
 	}

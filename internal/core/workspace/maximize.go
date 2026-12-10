@@ -15,6 +15,7 @@ func (w *Workspace) ToggleFullscreen() {
 	if !ok {
 		return
 	}
+	w.releaseStashContain(id)
 	if w.stashOverCover() {
 		// A stashed window the user picked over the cover replaces it.
 		w.leaveFullscreen()
@@ -117,6 +118,10 @@ func (w *Workspace) coverStays(id WindowID) bool {
 // SetFullscreen applies a client request. It never moves focus: client
 // requests are automatic events (ADR 011 golden rule).
 func (w *Workspace) SetFullscreen(id WindowID, on bool) {
+	if on && w.stashContains(id) {
+		// Kept in the stash until the user asks for its fullscreen.
+		return
+	}
 	if on && w.IsHeld(id) {
 		// A held member is fullscreen already: its request must not take
 		// the cover back. Checked before mayCover, which settles left.
