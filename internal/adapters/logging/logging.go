@@ -17,7 +17,6 @@ import (
 
 	"bnema.dev/zerowrap"
 	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/diode"
 	"golang.org/x/term"
 )
 
@@ -182,8 +181,7 @@ func openDir(ctx context.Context, dir, level, debug string, lock *os.File) (_ co
 		crashPath = ""
 	}
 	pruneRuns(dir)
-	// Hide Close from the diode: asyncWriter closes the file once.
-	var sink io.Writer = struct{ io.Writer }{file}
+	var sink io.Writer = file
 	if term.IsTerminal(int(os.Stderr.Fd())) {
 		sink = &consoleAndFile{file: file}
 	}
@@ -280,27 +278,119 @@ func removeSession(dir string) (err error) {
 // goroutine: input, outputs and the display must never wait on a slow disk.
 const logQueue = 8192
 
-// newAsyncWriter writes entries to w from its own goroutine. Close drains
-// what is queued, then closes c.
+// writeBatch is how many entries the writer goroutine takes per lock.
+const writeBatch = 64
+
+// entryPool recycles entry buffers: zerolog reuses the slice it passes to
+// Write, so each queued entry is a copy.
+var entryPool = sync.Pool{New: func() any { b := make([]byte, 0, 512); return &b }}
+
+// newAsyncWriter writes entries to w from its own goroutine. Close writes
+// what is still queued, then closes c.
 func newAsyncWriter(w io.Writer, c io.Closer, crashPath string) *asyncWriter {
-	d := diode.NewWriter(w, logQueue, 0, func(missed int) {
-		fmt.Fprintf(os.Stderr, "neferwl: %d log entries dropped: disk too slow\n", missed)
-	})
-	return &asyncWriter{Writer: d, closer: c, crashPath: crashPath}
+	a := &asyncWriter{out: w, closer: c, crashPath: crashPath, done: make(chan struct{})}
+	a.wake = sync.NewCond(&a.mu)
+	go a.run()
+	return a
 }
 
+// asyncWriter is a bounded queue in front of the log file. Writers never
+// wait on the disk: they only take a short lock, and past logQueue entries
+// the oldest is dropped and counted. Disk write errors are ignored: logging
+// is best effort.
 type asyncWriter struct {
-	diode.Writer
+	out       io.Writer
 	closer    io.Closer
 	crashPath string
-	once      sync.Once
-	err       error
+
+	mu      sync.Mutex
+	wake    *sync.Cond // signalled under mu: the writer cannot miss an entry
+	ring    [logQueue]*[]byte
+	head, n int
+	missed  int
+	closing bool
+	done    chan struct{} // closed when run has written everything
+
+	once sync.Once
+	err  error
 }
 
-// Close drains the queue and closes the file once.
+// Write queues a copy of p. After Close it drops p.
+func (a *asyncWriter) Write(p []byte) (int, error) {
+	entry := entryPool.Get().(*[]byte)
+	*entry = append((*entry)[:0], p...)
+	a.mu.Lock()
+	if a.closing {
+		a.mu.Unlock()
+		release(entry)
+		return len(p), nil
+	}
+	if a.n == logQueue {
+		release(a.ring[a.head])
+		a.ring[a.head] = nil
+		a.head = (a.head + 1) % logQueue
+		a.n--
+		a.missed++
+	}
+	a.ring[(a.head+a.n)%logQueue] = entry
+	a.n++
+	a.wake.Signal()
+	a.mu.Unlock()
+	return len(p), nil
+}
+
+// run writes queued entries in order, outside the lock, until Close and an
+// empty queue. It takes at most writeBatch entries per lock so writers wait
+// little, and entries it has not taken can still give way to newer ones.
+func (a *asyncWriter) run() {
+	defer close(a.done)
+	batch := make([]*[]byte, 0, writeBatch)
+	for {
+		a.mu.Lock()
+		for a.n == 0 && !a.closing {
+			a.wake.Wait()
+		}
+		if a.n == 0 {
+			a.mu.Unlock()
+			return
+		}
+		for ; a.n > 0 && len(batch) < writeBatch; a.n-- {
+			batch = append(batch, a.ring[a.head])
+			a.ring[a.head] = nil
+			a.head = (a.head + 1) % logQueue
+		}
+		missed := a.missed
+		a.missed = 0
+		a.mu.Unlock()
+		if missed > 0 {
+			fmt.Fprintf(os.Stderr, "neferwl: %d log entries dropped: disk too slow\n", missed)
+		}
+		for i, entry := range batch {
+			_, _ = a.out.Write(*entry)
+			release(entry)
+			batch[i] = nil
+		}
+		batch = batch[:0]
+	}
+}
+
+// release returns entry to the pool unless it grew past 64 KiB.
+func release(entry *[]byte) {
+	if cap(*entry) <= 64<<10 {
+		entryPool.Put(entry)
+	}
+}
+
+// Close stops accepting entries, writes those still queued, then closes the
+// file once. Every Close returns the same result. A Write that races with
+// Close may be dropped.
 func (a *asyncWriter) Close() error {
 	a.once.Do(func() {
-		_ = a.Writer.Close() // drains the queue
+		a.mu.Lock()
+		a.closing = true
+		a.wake.Signal()
+		a.mu.Unlock()
+		<-a.done
 		a.err = a.closer.Close()
 	})
 	return a.err
