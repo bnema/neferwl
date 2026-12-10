@@ -135,6 +135,11 @@ focus.flash-width = 2
 focus.flash-opacity = 0.6
 focus.flash-duration = 200ms
 focus.flash-color =
+# Shortcut sheet: toggle-help (cmd+shift+question by default) lists the
+# active binds. Anchor: top-left, top-center, top-right, bottom-left,
+# bottom-center, bottom-right or center.
+help.enable = on
+help.anchor = bottom-right
 # Hint mode is off by default: turn it on here (restart required).
 # hint.enable = off
 # Ordered sources (restart required).

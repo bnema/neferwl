@@ -91,7 +91,7 @@ The reply comes when both the wait level and the predicate hold, or at the timeo
 | `state output-of <pid>` | the output showing that process's window; reads the state file (`$NEFERWL_STATE`), not the socket |
 | `query state` | the whole reply, state under `.state` |
 
-State fields: `output` (focused output), `outputs[]` (`name`, `active`, `count`, `workspace`, `workspace_id`, `hdr`), `window` (focused, or null), `windows[]` (`id`, `app_id`, `pid`, `output`, `workspace`, `workspace_id`, `visible`, `floating`, `fullscreen`, `hidden`, `stash_index`, `stash_count`, `column`, `row`, `xwayland`, `sandbox`, `content_type`, `idle_inhibit`, `shortcuts_inhibited`, `pointer_constraint`, `sdr_expansion`), `workspaces[]` (`id`, `number`, `name`, `output`, `visible`, `focused`, `overflow`, `cover`, `columns[]` with `x`, `y`, `width`, `height`, `windows[]` tiles). No titles.
+State fields: `output` (focused output), `mode` (active bind mode), `help` (shortcut sheet open), `outputs[]` (`name`, `active`, `count`, `workspace`, `workspace_id`, `hdr`), `window` (focused, or null), `windows[]` (`id`, `app_id`, `pid`, `output`, `workspace`, `workspace_id`, `visible`, `floating`, `fullscreen`, `hidden`, `stash_index`, `stash_count`, `column`, `row`, `xwayland`, `sandbox`, `content_type`, `idle_inhibit`, `shortcuts_inhibited`, `pointer_constraint`, `sdr_expansion`), `workspaces[]` (`id`, `number`, `name`, `output`, `visible`, `focused`, `overflow`, `cover`, `columns[]` with `x`, `y`, `width`, `height`, `windows[]` tiles). No titles.
 
 ## Capture
 

@@ -11,7 +11,8 @@ type State struct {
 	Output string `json:"output"`
 	// Mode is the active bind mode, empty in default.
 	Mode string `json:"mode"`
-	// Help is true while the shortcut sheet is shown.
+	// Help is true while the shortcut sheet is open, also while hint mode
+	// or the switcher hides it.
 	Help    bool     `json:"help"`
 	Outputs []Output `json:"outputs"`
 	Window  *Window  `json:"window"`

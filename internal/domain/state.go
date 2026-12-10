@@ -13,7 +13,8 @@ type State struct {
 	Workspaces []WorkspaceState
 	// Mode is the active bind mode, empty for default.
 	Mode string
-	// Help is set while the shortcut sheet is shown.
+	// Help is set while the shortcut sheet is open, also while hint mode or
+	// the switcher hides it.
 	Help bool
 	// StashScope is stash.scope: workspace, output or global.
 	StashScope StashScope
