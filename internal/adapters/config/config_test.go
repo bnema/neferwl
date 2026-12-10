@@ -1335,22 +1335,24 @@ func TestHelpConfig(t *testing.T) {
 	if c.Binds["Cmd+h"] != "toggle-help" {
 		t.Fatalf("user help bind dropped: %v", c.Binds["Cmd+h"])
 	}
-	// "?" is matched before its unshifted key: a user bind on that key
-	// replaces the default instead of being shadowed by it.
-	for _, line := range []string{
-		"bind.cmd+shift+slash = spawn foot\n",
-		"bind.cmd+shift+/ = none\n",
-		"bind.super+shift+slash = toggle-overview\n",
-		"keyboard.cmd = alt\nbind.alt+shift+slash = toggle-overview\n",
-	} {
-		c, warnings := parseString(t, line)
-		if _, ok := c.Binds["Cmd+Shift+question"]; ok || len(warnings) != 0 {
-			t.Fatalf("%q: default help bind kept: %v", line, warnings)
+	// The default help bind is marked, so core lets binds on the key's
+	// unshifted or physical key win; a user line on it is an ordinary bind.
+	if d := Defaults(); d.Help.DefaultBind != "Cmd+Shift+question" || d.Binds[d.Help.DefaultBind] != "toggle-help" {
+		t.Fatalf("defaults: %+v", d.Help)
+	}
+	c, _ = parseString(t, "bind.cmd+shift+slash = spawn foot\n")
+	if c.Help.DefaultBind != "Cmd+Shift+question" || c.Binds["Cmd+Shift+slash"] != "spawn foot" {
+		t.Fatalf("slash bind: %+v %v", c.Help, c.Binds["Cmd+Shift+slash"])
+	}
+	for _, line := range []string{"bind.cmd+shift+question = toggle-help\n", "bind.cmd+shift+question = spawn foot\n", "bind.cmd+shift+question = none\n", "help.enable = off\n"} {
+		if c, _ := parseString(t, line); c.Help.DefaultBind != "" {
+			t.Fatalf("%q: still the default help bind", line)
 		}
 	}
-	c, _ = parseString(t, "bind.cmd+shift+slash = spawn foot\nbind.cmd+shift+question = toggle-help\n")
-	if c.Binds["Cmd+Shift+question"] != "toggle-help" || c.Binds["Cmd+Shift+slash"] != "spawn foot" {
-		t.Fatalf("explicit binds: %v %v", c.Binds["Cmd+Shift+question"], c.Binds["Cmd+Shift+slash"])
+	// User "none" lines reach core, sorted; mode ones do not.
+	c, _ = parseString(t, "bind.cmd+shift+/ = none\nbind.cmd+shift+code:51 = none\nmode.m.bind.a = none\nbind.cmd+x = mode m\n")
+	if !reflect.DeepEqual(c.Unbound, []string{"Cmd+Shift+code:51", "Cmd+Shift+slash"}) {
+		t.Fatalf("unbound: %v", c.Unbound)
 	}
 }
 

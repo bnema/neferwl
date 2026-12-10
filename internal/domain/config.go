@@ -217,6 +217,11 @@ type Config struct {
 		Enable bool
 		// Anchor (help.anchor) is where the sheet sits on the output.
 		Anchor OverlayAnchor
+		// DefaultBind is the combo of the default toggle-help bind, in
+		// Binds, when the user did not set it; empty otherwise. It yields
+		// to a user bind on the same key event's unshifted key or physical
+		// key, whatever the layout puts "?" on.
+		DefaultBind string
 	}
 	// Hint configures keyboard hint mode (action hint).
 	Hint struct {
@@ -247,6 +252,9 @@ type Config struct {
 	// Outputs selects and configures physical displays (drm backend).
 	Outputs []OutputConfig
 	Binds   map[string]string
+	// Unbound are the combos set to "none" in the default table, sorted:
+	// a key event matching one also skips Help.DefaultBind.
+	Unbound []string
 	// Modes are the bind modes (mode.<name>.bind.* keys): mode name, then
 	// combo to action chain, like Binds.
 	Modes map[string]map[string]string
@@ -422,6 +430,7 @@ func (c Config) Equal(o Config) bool {
 		!equalSliceFunc(c.Outputs, o.Outputs, outputConfigEqual) ||
 		((c.Binds == nil) != (o.Binds == nil) || !maps.Equal(c.Binds, o.Binds)) ||
 		((c.Modes == nil) != (o.Modes == nil) || !maps.EqualFunc(c.Modes, o.Modes, maps.Equal[map[string]string])) ||
+		!equalSlice(c.Unbound, o.Unbound) ||
 		!equalSlice(c.DRM.Devices, o.DRM.Devices) ||
 		!equalSlice(c.DRM.Ignore, o.DRM.Ignore) ||
 		!equalSlice(c.Log.Debug, o.Log.Debug) {

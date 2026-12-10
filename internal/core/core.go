@@ -146,6 +146,14 @@ type Core struct {
 	// settleMoves is settleGuests' scratch.
 	settleMoves []guestMove
 	binds          map[binding]Action
+	// weakBind is the default help bind (Config.Help.DefaultBind): it
+	// yields to a bind or a "none" (unbound) on the key event's unshifted
+	// or physical key. ok is false without one.
+	weakBind struct {
+		b  binding
+		ok bool
+	}
+	unbound map[binding]bool
 	modes          map[string]map[binding]Action // bind tables of declared modes
 	mode           string                        // active bind mode, "" for default
 	pressed        map[string]bool
@@ -405,6 +413,20 @@ func (c *Core) apply(cfg domain.Config) error {
 	if err != nil {
 		return err
 	}
+	unbound := make(map[binding]bool, len(cfg.Unbound))
+	for _, combo := range cfg.Unbound {
+		b, err := parseBind(combo, cfg.Keyboard.CmdKey)
+		if err != nil {
+			return err
+		}
+		unbound[b] = true
+	}
+	var weak binding
+	if cfg.Help.DefaultBind != "" {
+		if weak, err = parseBind(cfg.Help.DefaultBind, cfg.Keyboard.CmdKey); err != nil {
+			return err
+		}
+	}
 	modes := make(map[string]map[binding]Action, len(cfg.Modes))
 	for name, table := range cfg.Modes {
 		if modes[name], err = bindTable(table, cfg); err != nil {
@@ -483,7 +505,8 @@ func (c *Core) apply(cfg domain.Config) error {
 	if !cfg.Focus.FollowMouse {
 		c.hoverLocked, c.hoverLock = false, 0
 	}
-	c.binds, c.modes = binds, modes
+	c.binds, c.modes, c.unbound = binds, modes, unbound
+	c.weakBind.b, c.weakBind.ok = weak, cfg.Help.DefaultBind != ""
 	// The sheet follows the new tables and settings on its next frame.
 	c.help.content = nil
 	if !cfg.Help.Enable {

@@ -156,6 +156,49 @@ func TestHelpStepsAsideForHints(t *testing.T) {
 	})
 }
 
+// The default help bind yields to a user bind or "none" on the key event's
+// unshifted or physical key, on any layout; it still opens the sheet
+// otherwise, and an explicit help bind is ordinary.
+func TestHelpDefaultBindYields(t *testing.T) {
+	c, _ := flashCore(t)
+	cfg := c.cfg
+	cfg.Keyboard.CmdKey = "super"
+	cfg.Help.Enable, cfg.Help.DefaultBind = true, "Cmd+Shift+question"
+	cfg.Binds = map[string]string{
+		"Cmd+Shift+question": "toggle-help",
+		"Cmd+Shift+slash":    "toggle-overview", // US
+		"Cmd+Shift+comma":    "maximize-column", // AZERTY
+		"Cmd+Shift+code:58":  "close-window",
+	}
+	cfg.Unbound = []string{"Cmd+Shift+code:59"}
+	require.NoError(t, c.apply(cfg))
+	shift := domain.ModSuper | domain.ModShift
+	key := func(base string, code uint32) ports.KeyEvent {
+		return ports.KeyEvent{Keysym: "question", Base: base, Keycode: code, Mods: shift, Pressed: true}
+	}
+	for _, tc := range []struct {
+		name  string
+		key   ports.KeyEvent
+		want  Action
+		bound bool
+	}{
+		{"US slash bind", key("slash", 53), "toggle-overview", true},
+		{"AZERTY comma bind", key("comma", 50), "maximize-column", true},
+		{"physical bind", key("", 58), "close-window", true},
+		{"none forwards", key("", 59), "", false},
+		{"free key", key("apostrophe", 40), ActionToggleHelp, true},
+	} {
+		a, ok := c.lookupBind(c.binds, tc.key)
+		require.Equal(t, tc.bound, ok, tc.name)
+		require.Equal(t, tc.want, a, tc.name)
+	}
+	// An explicit help bind keeps the keysym first.
+	cfg.Help.DefaultBind = ""
+	require.NoError(t, c.apply(cfg))
+	a, _ := c.lookupBind(c.binds, key("slash", 53))
+	require.Equal(t, ActionToggleHelp, a)
+}
+
 func TestHelpReload(t *testing.T) {
 	c, _ := flashCore(t)
 	c.cfg.Help.Enable = true

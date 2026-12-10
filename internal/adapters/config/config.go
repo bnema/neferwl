@@ -35,6 +35,9 @@ const maxVRRFlipGap = 10 * time.Millisecond
 // maxCursorHideAfter bounds cursor.hide-after.
 const maxCursorHideAfter = time.Hour
 
+// defaultHelpBind is the parsed combo of the default toggle-help bind.
+const defaultHelpBind = "Cmd+Shift+question"
+
 // defaultBinds use the config syntax and go through the same parser as user binds.
 var defaultBinds = []struct{ combo, action string }{
 	{"cmd+return", "spawn-terminal"},
@@ -167,6 +170,7 @@ func Defaults() domain.Config {
 	c.OSD.Enable = true
 	c.Help.Enable = true
 	c.Help.Anchor = domain.AnchorBottomRight
+	c.Help.DefaultBind = defaultHelpBind
 	c.Focus.Flash = true
 	c.Focus.FlashWidth = 2
 	c.Focus.FlashOpacity = 0.6
@@ -717,22 +721,6 @@ func parseBytes(data []byte) (domain.Config, map[string]string, []Warning, error
 			delete(c.Binds, physical)
 		}
 	}
-	// The default help bind matches "?" before its unshifted key: a user
-	// bind on the same keys as cmd+shift+slash (US "?" key), however
-	// spelled (super+shift+slash with keyboard.cmd = super), even "none",
-	// replaces it.
-	if seen["bind.Cmd+Shift+question"] == 0 {
-		slash, _ := expandCmd("Cmd+Shift+slash", c.Keyboard.CmdKey)
-		for combo := range c.Binds {
-			if seen["bind."+combo] == 0 {
-				continue
-			}
-			if r, err := expandCmd(combo, c.Keyboard.CmdKey); err == nil && r == slash {
-				delete(c.Binds, "Cmd+Shift+question")
-				break
-			}
-		}
-	}
 	// help.enable = off drops the default help bind, so its keys reach apps.
 	if !c.Help.Enable {
 		for combo, a := range c.Binds {
@@ -741,12 +729,17 @@ func parseBytes(data []byte) (domain.Config, map[string]string, []Warning, error
 			}
 		}
 	}
-	// "none" only removes a default bind.
+	// "none" only removes a default bind; core still needs the user's to
+	// let a key event skip the default help bind.
 	for combo, a := range c.Binds {
 		if a == "none" {
 			delete(c.Binds, combo)
+			if seen["bind."+combo] != 0 {
+				c.Unbound = append(c.Unbound, combo)
+			}
 		}
 	}
+	slices.Sort(c.Unbound)
 	// A mode has no defaults: "none" there binds nothing.
 	for _, binds := range c.Modes {
 		for combo, a := range binds {
@@ -758,6 +751,12 @@ func parseBytes(data []byte) (domain.Config, map[string]string, []Warning, error
 	warnings = append(warnings, resolveCmdCollisions(c.Binds, "bind.", c.Keyboard.CmdKey, seen, raw)...)
 	for _, name := range slices.Sorted(maps.Keys(c.Modes)) {
 		warnings = append(warnings, resolveCmdCollisions(c.Modes[name], "mode."+name+".bind.", c.Keyboard.CmdKey, seen, raw)...)
+	}
+	// The default help bind matches "?" before the unshifted or physical
+	// key (slash on US, comma on AZERTY): core lets a user bind on those
+	// win. A user line on the default combo makes it an ordinary bind.
+	if c.Binds[defaultHelpBind] != "toggle-help" || seen["bind."+defaultHelpBind] != 0 {
+		c.Help.DefaultBind = ""
 	}
 	warnings = append(warnings, checkModesEntered(c, seen)...)
 	warnings = append(warnings, checkWorkspaceBinds(c, seen)...)

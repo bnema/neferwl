@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"strconv"
 	"strings"
 
 	"github.com/bnema/neferwl/internal/core/geom"
@@ -495,13 +494,7 @@ func (c *Core) keyEvent(ctx context.Context, key ports.KeyEvent) error {
 	if c.mode != "" {
 		table = c.modes[c.mode]
 	}
-	action, bound := table[binding{key: name, mods: key.Mods}]
-	if !bound && key.Base != "" {
-		action, bound = table[binding{key: keyName(key.Base), mods: key.Mods}]
-	}
-	if !bound && key.Keycode != 0 {
-		action, bound = table[binding{key: "code:" + strconv.FormatUint(uint64(key.Keycode), 10), mods: key.Mods}]
-	}
+	action, bound := c.lookupBind(table, key)
 	// Track presses by physical key: Shift may be released before the key.
 	if !key.Pressed {
 		consumed := c.pressed[held]
