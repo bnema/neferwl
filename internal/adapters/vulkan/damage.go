@@ -309,6 +309,8 @@ func (tg *target) hold(s domain.Scene, d *damageRegion) {
 	tg.heldSeparators = append(tg.heldSeparators[:0], s.Separators...)
 	tg.heldLayers = append(tg.heldLayers[:0], s.Layers...)
 	tg.heldIndicators = append(tg.heldIndicators[:0], s.CaptureIndicators...)
+	// Zero the old tail: it would keep a closed help sheet's content.
+	clear(tg.heldOverlays[min(len(s.Overlays), len(tg.heldOverlays)):])
 	tg.heldOverlays = append(tg.heldOverlays[:0], s.Overlays...)
 	tg.valid, tg.sceneSeq, tg.scene, tg.windows, tg.fontGen = true, s.Seq, s, d.drawn, d.fontGen
 	tg.scene.Windows, tg.scene.Separators, tg.scene.Layers = tg.heldWindows, tg.heldSeparators, tg.heldLayers

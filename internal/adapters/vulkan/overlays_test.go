@@ -401,4 +401,15 @@ func TestHelpOverlayAnchorsAndRetirement(t *testing.T) {
 	trimSettled(t, r, now.Add(idleTTL))
 	require.Empty(t, r.shm)
 	require.Empty(t, r.helps)
+	// A sheet with no room is laid out once, keeps no raster, and is
+	// tried again when its limits change.
+	s.Overlays = []domain.Overlay{{ID: 9, Seq: 1, Kind: domain.OverlayHelp, Anchor: domain.AnchorBottomRight, Rect: domain.Rect{X: 490, Y: 370}, Help: tall}}
+	require.Empty(t, r.draws(s, nil, newDamage(&target{}, s, bounds)))
+	require.Equal(t, uint64(9), r.helpMiss.key.overlay)
+	require.Empty(t, r.helps)
+	miss := r.helpMiss
+	require.Empty(t, r.draws(s, nil, newDamage(&target{}, s, bounds)))
+	require.Equal(t, miss, r.helpMiss)
+	s.Overlays[0].Rect = domain.Rect{X: 24, Y: 24}
+	require.Len(t, r.draws(s, nil, newDamage(&target{}, s, bounds)), 1)
 }

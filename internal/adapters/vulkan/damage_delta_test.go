@@ -264,6 +264,12 @@ func TestTargetHoldCopiesSlices(t *testing.T) {
 	// Zero allocations once the buffers are warm.
 	allocs := testing.AllocsPerRun(50, func() { tg.hold(s, d) })
 	assert.Zero(t, allocs, "hold must not allocate once warm")
+	// A closed help sheet does not stay reachable from the held tail.
+	s.Overlays = []domain.Overlay{{ID: 1, Help: &domain.HelpContent{}}}
+	tg.hold(s, d)
+	s.Overlays = nil
+	tg.hold(s, d)
+	assert.Nil(t, tg.heldOverlays[:1][0].Help)
 }
 
 // deltaCase is a frame sequence of two windows whose second one resizes.

@@ -91,6 +91,8 @@ type Renderer struct {
 	panels map[uint64]*overlaydraw.Panel
 	// helps owns one reusable help sheet raster per overlay ID, retired with SHM.
 	helps map[uint64]*overlaydraw.Help
+	// helpMiss skips laying out again a sheet that did not fit.
+	helpMiss helpMiss
 	// shmRects is scratch for shmCopyFor.
 	shmRects []image.Rectangle
 	// marks date the frames for Trim's wall-clock eviction (trim.go).

@@ -66,6 +66,12 @@ func (w *sceneWalk) overlay(o domain.Overlay, anchor, clip image.Rectangle, outp
 		}
 		if c == nil {
 			if o.Kind == domain.OverlayHelp {
+				// A sheet that did not fit these limits will not on the
+				// next frame either: no layout until something changes.
+				miss := helpMiss{key: key, seq: o.Seq, gen: w.gen}
+				if r.helpMiss == miss {
+					return
+				}
 				if r.helps == nil {
 					r.helps = make(map[uint64]*overlaydraw.Help)
 				}
@@ -75,6 +81,11 @@ func (w *sceneWalk) overlay(o domain.Overlay, anchor, clip image.Rectangle, outp
 					r.helps[o.ID] = hp
 				}
 				pix, lw, lh = hp.Draw(o.Help, key.maxWidth, key.maxHeight, style)
+				if lw <= 0 || lh <= 0 {
+					r.helpMiss = miss
+					r.dropUnheldHelp(o.ID)
+					return
+				}
 			} else {
 				if r.panels == nil {
 					r.panels = make(map[uint64]*overlaydraw.Panel)
@@ -164,4 +175,22 @@ func place(side, lo, hi, size, margin int) int {
 		p = hi - margin - size
 	}
 	return min(max(p, lo), max(hi-size, lo))
+}
+
+// helpMiss is the last help sheet too large for its limits: its key, Seq
+// and font generation.
+type helpMiss struct {
+	key      shmKey
+	seq, gen uint64
+}
+
+// dropUnheldHelp releases the help raster of overlay id when no SHM key
+// holds it, as removeShm would have.
+func (r *Renderer) dropUnheldHelp(id uint64) {
+	for key := range r.shm {
+		if key.overlay == id {
+			return
+		}
+	}
+	delete(r.helps, id)
 }
