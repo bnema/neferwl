@@ -211,17 +211,20 @@ func TestHelpFooterKeepsCount(t *testing.T) {
 	require.Zero(t, h.hidden)
 }
 
-// A sheet whose rows all fit but not its long footer keeps every row and
-// falls back to the Escape hint.
+// A sheet whose rows all fit but not its long footer keeps every row at
+// full size, under the Escape hint.
 func TestHelpFooterFallsBackToEscape(t *testing.T) {
 	var h Help
 	c := &domain.HelpContent{Title: "S", Footer: strings.Repeat("x", 80), Sections: []domain.HelpSection{{Title: "S", Rows: []domain.HelpRow{{Keys: "a", Action: "x"}}}}}
-	require.True(t, h.setFace(helpStyle().FontPx*helpScales[len(helpScales)-1]))
-	maxW := h.measure(helpEscHint) + 2*h.metrics().pad + 2
-	pix, w, _ := h.Draw(c, maxW, 4096, helpStyle())
+	require.True(t, h.setFace(helpStyle().FontPx))
+	mt := h.metrics()
+	maxW := h.measure(helpEscHint) + 2*mt.pad
+	full := 2*mt.pad + mt.headH + mt.footH + 2*h.lineH
+	pix, w, ht := h.Draw(c, maxW, 4096, helpStyle())
 	require.NotNil(t, pix)
 	require.Zero(t, h.hidden)
-	require.LessOrEqual(t, w, maxW)
+	require.Equal(t, maxW, w, "as wide as the Escape hint")
+	require.Equal(t, full, ht, "full-size font")
 }
 
 // When rows must be left out, the narrow rows before a wide one stay.

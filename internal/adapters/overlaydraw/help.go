@@ -209,7 +209,9 @@ func (h *Help) fit(c *domain.HelpContent, mt helpMetrics, maxWidth, maxHeight in
 		}
 		total += len(s.Rows)
 	}
-	frame := max(h.measure(c.Title)+3*h.sym+h.measure(c.Note), h.measure(c.Footer))
+	// The footer only needs room for its shortest form; Draw widens the
+	// sheet to the full one when the output allows.
+	frame := max(h.measure(c.Title)+3*h.sym+h.measure(c.Note), h.measure(helpEscHint))
 	limit := maxHeight - 2*mt.pad - mt.headH - mt.footH
 	size := func(cols []helpColumn) helpLayout {
 		bodyW, bodyH := -mt.colGap, 0
@@ -263,8 +265,8 @@ func (h *Help) fit(c *domain.HelpContent, mt helpMetrics, maxWidth, maxHeight in
 		return best, found
 	}
 	// Keep the rows that fit the width in reading order: whole columns,
-	// then the first rows of the next one. Draw picks the footer, so it
-	// does not size the frame here.
+	// then the first rows of the next one. Their count replaces the
+	// footer, and Draw checks it fits.
 	frame = h.measure(c.Title) + 3*h.sym + h.measure(c.Note)
 	var kept []helpColumn
 	shown, bodyW := 0, -mt.colGap
