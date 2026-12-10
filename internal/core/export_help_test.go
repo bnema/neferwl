@@ -9,5 +9,5 @@ func HelpSheet(cfg domain.Config) (*domain.HelpContent, error) {
 		return nil, err
 	}
 	cmd := map[string]domain.Mods{"super": domain.ModSuper, "alt": domain.ModAlt, "ctrl": domain.ModCtrl}[cfg.Keyboard.CmdKey]
-	return helpSheet(table, "", cmd, cfg.Keyboard.CmdKey), nil
+	return helpSheet(table, "", cmd, cfg.Keyboard.CmdKey, binding{}), nil
 }

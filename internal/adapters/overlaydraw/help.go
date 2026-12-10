@@ -42,6 +42,9 @@ type Help struct {
 // every row fits; below the last one the text would be hard to read.
 var helpScales = [...]float64{1, .9, .8, .75}
 
+// helpEscHint is the footer when the toggle chord does not fit.
+const helpEscHint = "Esc to close"
+
 // helpCont marks a section continued from the previous column.
 const helpCont = " (cont.)"
 
@@ -103,17 +106,20 @@ func (h *Help) Draw(c *domain.HelpContent, maxWidth, maxHeight int, style Style)
 		}
 	}
 	h.hidden = lay.hidden
+	// The footer that fits: the count matters more than the toggle chord,
+	// which gives way to the plain Escape hint.
+	short := helpEscHint
+	if lay.hidden > 0 {
+		short = "+" + strconv.Itoa(lay.hidden) + " more"
+	}
 	footer := c.Footer
 	if lay.hidden > 0 {
-		// The count matters more than the toggle chord: drop the chord
-		// when both do not fit.
-		more := "+" + strconv.Itoa(lay.hidden) + " more"
-		footer = c.Footer + "  ·  " + more
-		if h.measure(footer)+2*mt.pad > maxWidth {
-			footer = more
-		}
-		lay.w = max(lay.w, h.measure(footer)+2*mt.pad)
+		footer += "  ·  " + short
 	}
+	if h.measure(footer)+2*mt.pad > maxWidth {
+		footer = short
+	}
+	lay.w = max(lay.w, h.measure(footer)+2*mt.pad)
 	// Too small for the header, a row and the footer: nothing to show.
 	if !ok || lay.w > maxWidth || lay.h > maxHeight {
 		h.face, h.hidden = nil, 0

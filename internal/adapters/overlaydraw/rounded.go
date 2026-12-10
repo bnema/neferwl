@@ -15,7 +15,7 @@ type rounded struct {
 
 // reset sizes the raster to w×h, reusing its storage, and paints bg with
 // corners of the given radius; every pixel is written. Rows between the
-// corners are copied whole, so the cost does not grow with the area.
+// corners are copied whole, without per-pixel corner math.
 func (r *rounded) reset(w, h int, bg color.RGBA, radius float64) {
 	size := w * h * 4
 	if cap(r.img.Pix) < size {

@@ -32,8 +32,10 @@ func (c *Core) lookupBind(table map[binding]Action, key ports.KeyEvent) (Action,
 		n++
 	}
 	weak := c.mode == "" && c.weakBind.ok && tiers[0] == c.weakBind.b
-	for i, b := range tiers[:n] {
-		if weak && i == 0 {
+	for _, b := range tiers[:n] {
+		// The weak bind itself, here or as the unshifted keysym of a
+		// layout with "?" unshifted, comes last.
+		if weak && b == c.weakBind.b {
 			continue
 		}
 		if a, ok := table[b]; ok {

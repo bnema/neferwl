@@ -465,5 +465,5 @@ func (r *Renderer) removeShm(key shmKey) {
 		}
 	}
 	delete(r.panels, key.overlay)
-	r.dropUnheldHelp(key.overlay)
+	delete(r.helps, key.overlay)
 }

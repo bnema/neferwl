@@ -32,7 +32,7 @@ func helpRows(h *domain.HelpContent) map[string]domain.HelpRow {
 
 func TestHelpSheetMode(t *testing.T) {
 	table := helpTable(t, map[string]string{"h": "set-column-width -1", "l": "set-column-width +1", "Return": "mode default"})
-	h := helpSheet(table, "resize", domain.ModSuper, "super")
+	h := helpSheet(table, "resize", domain.ModSuper, "super", binding{})
 	require.Equal(t, "Mode resize", h.Title)
 	rows := helpRows(h)
 	require.Equal(t, "h l", rows["SIZE/width -/+"].Keys)
@@ -207,12 +207,22 @@ func TestHelpDefaultBindYields(t *testing.T) {
 		{"AZERTY comma bind", key("comma", 50), "maximize-column", true},
 		{"physical bind", key("", 58), "close-window", true},
 		{"none forwards", key("", 59), "", false},
+		{"? unshifted, physical bind", key("question", 58), "close-window", true},
+		{"? unshifted, physical none", key("question", 59), "", false},
 		{"free key", key("apostrophe", 40), ActionToggleHelp, true},
 	} {
 		a, ok := c.lookupBind(c.binds, tc.key)
 		require.Equal(t, tc.bound, ok, tc.name)
 		require.Equal(t, tc.want, a, tc.name)
 	}
+	// The footer names a bind of the user's before the default, which a
+	// bind on its key may shadow; alone, the default is named.
+	weak, _ := parseBind("Cmd+Shift+question", "super")
+	footer := func(binds map[string]string) string {
+		return helpSheet(helpTable(t, binds), "", domain.ModSuper, "super", weak).Footer
+	}
+	require.Equal(t, "⌘ F1 or Esc to close", footer(map[string]string{"Cmd+Shift+question": "toggle-help", "Cmd+F1": "toggle-help"}))
+	require.Equal(t, "⌘⇧ ? or Esc to close", footer(map[string]string{"Cmd+Shift+question": "toggle-help"}))
 	// An explicit help bind keeps the keysym first.
 	cfg.Help.DefaultBind = ""
 	require.NoError(t, c.apply(cfg))
@@ -266,7 +276,7 @@ func TestHelpSheetRows(t *testing.T) {
 		"Cmd+m":  "mark a; focus-column-left",
 		"Cmd+b":  "spawn firefox",
 	})
-	h := helpSheet(table, "", domain.ModSuper, "super")
+	h := helpSheet(table, "", domain.ModSuper, "super", binding{})
 	require.Equal(t, []domain.HelpSection{
 		{Title: "FOCUS", Rows: []domain.HelpRow{{Keys: "⌘ ← →", Action: "column"}}},
 		{Title: "MOVE", Rows: []domain.HelpRow{{Keys: "⌘⇧ ← / ⌘⇧ h", Action: "move-column-left"}, {Keys: "⌘⇧ →", Action: "move-column-right"}}},

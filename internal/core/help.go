@@ -61,7 +61,11 @@ func (c *Core) helpOverlay(sc *screen) (domain.Overlay, bool) {
 		return domain.Overlay{}, false
 	}
 	if c.help.content == nil || c.help.mode != c.mode {
-		c.help.content, c.help.mode = helpSheet(c.activeBinds(), c.mode, c.cmdMod, c.cfg.Keyboard.CmdKey), c.mode
+		var weak binding
+		if c.mode == "" && c.weakBind.ok {
+			weak = c.weakBind.b
+		}
+		c.help.content, c.help.mode = helpSheet(c.activeBinds(), c.mode, c.cmdMod, c.cfg.Keyboard.CmdKey, weak), c.mode
 		c.help.seq++
 	}
 	return domain.Overlay{ID: overlayIDHelp, Seq: c.help.seq, Kind: domain.OverlayHelp, Anchor: c.cfg.Help.Anchor, Rect: domain.Rect{X: helpMargin, Y: helpMargin}, Style: osdStyle, Help: c.help.content}, true
@@ -147,8 +151,9 @@ func (k helpKey) String() string {
 
 // helpSheet builds the sheet of one bind table. Every entry of the table
 // appears in exactly one row; rows are sorted, so equal tables give equal
-// sheets.
-func helpSheet(table map[binding]Action, mode string, cmdMod domain.Mods, cmdKey string) *domain.HelpContent {
+// sheets. weak is the default help bind (zero without one): the footer names
+// it only when no other bind toggles the sheet.
+func helpSheet(table map[binding]Action, mode string, cmdMod domain.Mods, cmdKey string, weak binding) *domain.HelpContent {
 	keys := map[Action][]helpKey{}
 	for b, a := range table {
 		keys[a] = append(keys[a], helpKeyOf(b, cmdMod))
@@ -218,12 +223,17 @@ func helpSheet(table map[binding]Action, mode string, cmdMod domain.Mods, cmdKey
 	if mode != "" {
 		out.Title = "Mode " + mode
 	}
-	// The first toggle bind in key order, so equal tables give equal sheets.
+	// The first toggle bind in key order, so equal tables give equal sheets;
+	// a bind of the user's before the default, which another bind on its
+	// key can shadow.
 	var toggles []string
 	for b, a := range table {
-		if a == ActionToggleHelp {
+		if a == ActionToggleHelp && b != weak {
 			toggles = append(toggles, helpKeyOf(b, cmdMod).String())
 		}
+	}
+	if len(toggles) == 0 && table[weak] == ActionToggleHelp {
+		toggles = append(toggles, helpKeyOf(weak, cmdMod).String())
 	}
 	if len(toggles) > 0 {
 		out.Footer = slices.Min(toggles) + " or " + out.Footer
