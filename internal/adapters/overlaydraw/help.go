@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strconv"
 
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/image/font"
@@ -27,27 +28,62 @@ type Help struct {
 	ink    image.Uniform
 	drawer font.Drawer
 	shape  vector.Rasterizer
-	// Per Draw: the face's metrics in pixels.
-	face                font.Face
-	sym, ascent, lineH  int
-	capH                float64
-	fg, dim, background color.RGBA
+	// Per Draw: the face's metrics in pixels, and the widths of the
+	// section titles and the rows' keys and actions in it.
+	face                      font.Face
+	sym, adv, ascent, lineH   int
+	capH                      float64
+	fg, dim, background       color.RGBA
+	titleW, contW, keyW, actW []int
+	hidden                    int    // rows the last Draw left out
+	row                       []byte // one background row, for fill
 }
 
-// helpColumn is the sections drawn in one column, its height, and the
-// widths of its keys and its actions.
+// helpScales are the font sizes tried, as fractions of style.FontPx, until
+// every row fits; below the last one the text would be hard to read.
+var helpScales = [...]float64{1, .9, .8, .75}
+
+// helpCont marks a section continued from the previous column.
+const helpCont = " (cont.)"
+
+// helpSegment is a run of one section's rows in a column; cont is set when
+// the section started in the previous column.
+type helpSegment struct {
+	sec  int // index of the section
+	cont bool
+	rows []domain.HelpRow
+	from int // index of rows[0] among all rows, for their widths
+}
+
+// helpColumn is the segments drawn in one column, its height, and the widths
+// of its keys and its actions.
 type helpColumn struct {
-	sections   []domain.HelpSection
+	segs       []helpSegment
 	h          int
 	keys, acts int
 }
 
+// helpLayout is a sheet laid out for one font size.
+type helpLayout struct {
+	cols   []helpColumn
+	w, h   int
+	hidden int // rows left out, shown as "+N more"
+}
+
+// helpMetrics are the sizes of one font, in pixels.
+type helpMetrics struct {
+	pad, gap, colGap, secGap, headH, footH int
+}
+
 // Draw returns premultiplied BGRA pixels owned by h and valid until the next
-// Draw call. The sheet is at most maxWidth × maxHeight physical pixels:
-// rows that do not fit are left out. Sizes follow style.FontPx, already in
-// physical pixels. A nil content, non-positive limits or a font that cannot
-// load draw nothing.
+// Draw call. The sheet is at most maxWidth × maxHeight physical pixels. Long
+// sections continue in the next column; when the rows do not fit, the font
+// shrinks down to helpScales' last size, then the rows that still do not fit
+// are left out and the footer counts them. Sizes follow style.FontPx, already
+// in physical pixels. A nil content, non-positive limits or a font that
+// cannot load draw nothing.
 func (h *Help) Draw(c *domain.HelpContent, maxWidth, maxHeight int, style Style) (pix []byte, w, ht int) {
+	h.hidden = 0
 	if c == nil || maxWidth <= 0 || maxHeight <= 0 {
 		return nil, 0, 0
 	}
@@ -55,9 +91,103 @@ func (h *Help) Draw(c *domain.HelpContent, maxWidth, maxHeight int, style Style)
 		closeFaces(&h.faces)
 		h.gen = st.gen
 	}
-	face := cachedFace(&h.faces, style.FontPx)
+	var lay helpLayout
+	var mt helpMetrics
+	for i, scale := range helpScales {
+		if !h.setFace(style.FontPx * scale) {
+			return nil, 0, 0
+		}
+		mt = h.metrics()
+		var ok bool
+		if lay, ok = h.fit(c, mt, maxWidth, maxHeight, i == len(helpScales)-1); ok {
+			break
+		}
+	}
+	footer := c.Footer
+	if lay.hidden > 0 {
+		footer += "  ·  +" + strconv.Itoa(lay.hidden) + " more"
+		lay.w = max(lay.w, h.measure(footer)+2*mt.pad)
+	}
+	h.hidden = lay.hidden
+	w, ht = min(lay.w, maxWidth), min(lay.h, maxHeight)
+	size := w * ht * 4
+	if h.img.Rect.Dx() != w || h.img.Rect.Dy() != ht || cap(h.img.Pix) < size {
+		h.img.Pix = make([]byte, size)
+	} else {
+		h.img.Pix = h.img.Pix[:size]
+		clear(h.img.Pix)
+	}
+	h.img.Stride, h.img.Rect = w*4, image.Rect(0, 0, w, ht)
+	h.fg, h.background = style.Foreground, panelAlpha(style.Background, .9)
+	h.dim = helpMix(style.Foreground, style.Background, .55)
+	h.fill(w, ht, float64(h.lineH)*.5)
+	h.drawer.Dst, h.drawer.Src, h.drawer.Face = &h.img, &h.ink, h.face
+	h.text(mt.pad, mt.pad, c.Title, h.fg)
+	h.text(w-mt.pad-h.measure(c.Note), mt.pad, c.Note, h.dim)
+	x := mt.pad
+	for _, col := range lay.cols {
+		y := mt.pad + mt.headH
+		for j, seg := range col.segs {
+			if j > 0 {
+				y += mt.secGap
+			}
+			title := c.Sections[seg.sec].Title
+			if seg.cont {
+				title += helpCont
+			}
+			h.text(x, y, title, h.dim)
+			y += h.lineH
+			for _, r := range seg.rows {
+				h.text(x, y, h.clip(r.Keys, helpMaxKeys), h.fg)
+				h.text(x+col.keys+mt.gap, y, h.clip(r.Action, helpMaxAction), h.dim)
+				y += h.lineH
+			}
+		}
+		x += col.keys + mt.gap + col.acts + mt.colGap
+	}
+	h.text(mt.pad, ht-mt.pad-h.lineH, footer, h.dim)
+	h.face, h.drawer.Face = nil, nil
+	for i := 0; i < size; i += 4 {
+		h.img.Pix[i], h.img.Pix[i+2] = h.img.Pix[i+2], h.img.Pix[i]
+	}
+	return h.img.Pix, w, ht
+}
+
+// fill paints the rounded background: rows outside the corners are copied
+// whole, so the cost does not grow with the sheet's area.
+func (h *Help) fill(w, ht int, radius float64) {
+	bg := [4]uint8{h.background.R, h.background.G, h.background.B, h.background.A}
+	if cap(h.row) < w*4 {
+		h.row = make([]byte, w*4)
+	}
+	row := h.row[:w*4]
+	for x := 0; x < w; x++ {
+		copy(row[x*4:], bg[:])
+	}
+	r := int(math.Ceil(radius))
+	for y := 0; y < ht; y++ {
+		line := h.img.Pix[y*w*4 : (y+1)*w*4]
+		if y >= r && y < ht-r {
+			copy(line, row)
+			continue
+		}
+		dy := math.Max(radius-(float64(y)+.5), math.Max(float64(y)+.5-(float64(ht)-radius), 0))
+		for x := 0; x < w; x++ {
+			dx := math.Max(radius-(float64(x)+.5), math.Max(float64(x)+.5-(float64(w)-radius), 0))
+			if dx*dx+dy*dy <= radius*radius {
+				copy(line[x*4:], bg[:])
+			} else {
+				clear(line[x*4 : x*4+4])
+			}
+		}
+	}
+}
+
+// setFace selects the font at px pixels and reads its metrics.
+func (h *Help) setFace(px float64) bool {
+	face := cachedFace(&h.faces, px)
 	if face == nil {
-		return nil, 0, 0
+		return false
 	}
 	h.face = face
 	m := face.Metrics()
@@ -70,134 +200,148 @@ func (h *Help) Draw(c *domain.HelpContent, maxWidth, maxHeight int, style Style)
 	if !ok {
 		adv = m.Height / 2
 	}
+	h.adv = adv.Ceil()
 	// A symbol takes a cell and a quarter, so that it has room around it.
 	h.sym = (adv * 5 / 4).Ceil()
-	pad := int(math.Round(.9 * float64(h.lineH)))
-	gap := 2 * adv.Ceil()        // between the keys and the action
-	colGap := 4 * adv.Ceil()     // between columns
-	secGap := h.lineH / 2        // between sections
-	headH := h.lineH + h.lineH/2 // header line and the space under it
-	footH := h.lineH/2 + h.lineH // space and footer line
-	headW := h.measure(c.Title) + 3*h.sym + h.measure(c.Note)
-	// The fewest columns that fit the height and are not taller than wide.
-	var cols []helpColumn
-	for n := 1; n <= max(1, len(c.Sections)); n++ {
-		next := helpColumns(c.Sections, n, h.lineH, secGap)
-		bodyW, bodyH := -colGap, 0
-		for i := range next {
-			col := &next[i]
-			for _, s := range col.sections {
-				col.keys = max(col.keys, h.measure(s.Title))
-				for _, r := range s.Rows {
-					col.keys = max(col.keys, h.measure(h.clip(r.Keys, helpMaxKeys)))
-					col.acts = max(col.acts, h.measure(h.clip(r.Action, helpMaxAction)))
+	return true
+}
+
+func (h *Help) metrics() helpMetrics {
+	return helpMetrics{
+		pad:    int(math.Round(.9 * float64(h.lineH))),
+		gap:    2 * h.adv, // between the keys and the action
+		colGap: 4 * h.adv, // between columns
+		secGap: h.lineH / 2,
+		headH:  h.lineH + h.lineH/2, // header line and the space under it
+		footH:  h.lineH/2 + h.lineH, // space and footer line
+	}
+}
+
+// fit lays c out with the current font: the fewest columns that fit the
+// height, more while the sheet is taller than wide and the width allows.
+// It fails when no layout fits, unless partial allows leaving out the rows
+// past the columns that fit the width.
+func (h *Help) fit(c *domain.HelpContent, mt helpMetrics, maxWidth, maxHeight int, partial bool) (helpLayout, bool) {
+	h.keyW, h.actW = h.keyW[:0], h.actW[:0]
+	h.titleW, h.contW = h.titleW[:0], h.contW[:0]
+	total := 0
+	for _, s := range c.Sections {
+		h.titleW = append(h.titleW, h.measure(s.Title))
+		h.contW = append(h.contW, h.measure(s.Title+helpCont))
+		for _, r := range s.Rows {
+			h.keyW = append(h.keyW, h.measure(h.clip(r.Keys, helpMaxKeys)))
+			h.actW = append(h.actW, h.measure(h.clip(r.Action, helpMaxAction)))
+		}
+		total += len(s.Rows)
+	}
+	frame := max(h.measure(c.Title)+3*h.sym+h.measure(c.Note), h.measure(c.Footer))
+	limit := maxHeight - 2*mt.pad - mt.headH - mt.footH
+	size := func(cols []helpColumn) helpLayout {
+		bodyW, bodyH := -mt.colGap, 0
+		for i := range cols {
+			col := &cols[i]
+			for _, seg := range col.segs {
+				tw := h.titleW[seg.sec]
+				if seg.cont {
+					tw = h.contW[seg.sec]
+				}
+				col.keys = max(col.keys, tw)
+				for j := range seg.rows {
+					col.keys = max(col.keys, h.keyW[seg.from+j])
+					col.acts = max(col.acts, h.actW[seg.from+j])
 				}
 			}
-			bodyW += col.keys + gap + col.acts + colGap
+			bodyW += col.keys + mt.gap + col.acts + mt.colGap
 			bodyH = max(bodyH, col.h)
 		}
-		nw, nh := max(bodyW, headW, h.measure(c.Footer))+2*pad, bodyH+headH+footH+2*pad
-		if cols != nil && nw > maxWidth {
-			break // keep the last layout that fit the width
+		return helpLayout{cols: cols, w: max(bodyW, frame) + 2*mt.pad, h: bodyH + mt.headH + mt.footH + 2*mt.pad}
+	}
+	full := helpPack(c.Sections, limit, h.lineH, mt.secGap)
+	var best helpLayout
+	found := false
+	for n := max(1, len(full)); full != nil; n++ {
+		// The shortest columns that still pack into n.
+		lo, hi := 2*h.lineH, limit
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if len(helpPack(c.Sections, mid, h.lineH, mt.secGap)) <= n {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
 		}
-		cols, w, ht = next, nw, nh
-		if ht <= maxHeight && ht <= w || len(cols) < n {
+		lay := size(helpPack(c.Sections, lo, h.lineH, mt.secGap))
+		if lay.w > maxWidth {
+			break
+		}
+		best, found = lay, true
+		if lay.h <= lay.w || len(lay.cols) < n {
 			break
 		}
 	}
-	w, ht = min(w, maxWidth), min(ht, maxHeight)
-	size := w * ht * 4
-	if h.img.Rect.Dx() != w || h.img.Rect.Dy() != ht || cap(h.img.Pix) < size {
-		h.img.Pix = make([]byte, size)
-	} else {
-		h.img.Pix = h.img.Pix[:size]
-		clear(h.img.Pix)
+	if found || !partial {
+		return best, found
 	}
-	h.img.Stride, h.img.Rect = w*4, image.Rect(0, 0, w, ht)
-	h.fg, h.background = style.Foreground, panelAlpha(style.Background, .9)
-	h.dim = helpMix(style.Foreground, style.Background, .55)
-	radius := float64(h.lineH) * .5
-	for y := 0; y < ht; y++ {
-		for x := 0; x < w; x++ {
-			dx := math.Max(radius-(float64(x)+.5), math.Max(float64(x)+.5-(float64(w)-radius), 0))
-			dy := math.Max(radius-(float64(y)+.5), math.Max(float64(y)+.5-(float64(ht)-radius), 0))
-			if dx*dx+dy*dy <= radius*radius {
-				h.img.SetRGBA(x, y, h.background)
-			}
+	// Keep the columns that fit the width; the rows past them are hidden.
+	kept := 0
+	for k := len(full); k > 0; k-- {
+		if lay := size(full[:k]); lay.w <= maxWidth {
+			best, kept = lay, k
+			break
 		}
 	}
-	h.drawer.Dst, h.drawer.Src, h.drawer.Face = &h.img, &h.ink, face
-	right := w - pad
-	h.text(pad, pad, c.Title, h.fg)
-	h.text(right-h.measure(c.Note), pad, c.Note, h.dim)
-	bottom := ht - pad - footH // body rows must end above the footer
-	x := pad
-	for _, col := range cols {
-		y := pad + headH
-		for j, s := range col.sections {
-			if j > 0 {
-				y += secGap
-			}
-			if y+h.lineH > bottom {
-				break
-			}
-			h.text(x, y, s.Title, h.dim)
-			y += h.lineH
-			for _, r := range s.Rows {
-				if y+h.lineH > bottom {
-					break
-				}
-				h.text(x, y, h.clip(r.Keys, helpMaxKeys), h.fg)
-				h.text(x+col.keys+gap, y, h.clip(r.Action, helpMaxAction), h.dim)
-				y += h.lineH
-			}
+	if kept == 0 {
+		best = size(nil)
+	}
+	shown := 0
+	for _, col := range best.cols {
+		for _, seg := range col.segs {
+			shown += len(seg.rows)
 		}
-		x += col.keys + gap + col.acts + colGap
 	}
-	h.text(pad, ht-pad-h.lineH, c.Footer, h.dim)
-	h.face, h.drawer.Face = nil, nil
-	for i := 0; i < size; i += 4 {
-		h.img.Pix[i], h.img.Pix[i+2] = h.img.Pix[i+2], h.img.Pix[i]
-	}
-	return h.img.Pix, w, ht
+	best.hidden = total - shown
+	return best, true
 }
 
-// helpColumns splits sections, in order, into at most n columns, the
-// tallest as short as possible.
-func helpColumns(sections []domain.HelpSection, n, lineH, secGap int) []helpColumn {
-	height := func(s domain.HelpSection) int { return (1 + len(s.Rows)) * lineH }
-	pack := func(limit int) []helpColumn {
-		cols := []helpColumn{{}}
-		for _, s := range sections {
-			col := &cols[len(cols)-1]
-			sh := height(s)
-			if len(col.sections) > 0 {
-				sh += secGap
-			}
-			if len(col.sections) > 0 && col.h+sh > limit {
-				cols = append(cols, helpColumn{})
-				col, sh = &cols[len(cols)-1], height(s)
-			}
-			col.sections = append(col.sections, s)
-			col.h += sh
+// helpPack flows the sections, in order, into columns at most limit high. A
+// section that does not fit continues in the next column under its repeated
+// title; a title never ends a column without a row under it. Nil when limit
+// cannot hold a title and a row.
+func helpPack(sections []domain.HelpSection, limit, lineH, secGap int) []helpColumn {
+	if limit < 2*lineH {
+		return nil
+	}
+	cols := []helpColumn{{}}
+	from := 0
+	for i, s := range sections {
+		col := &cols[len(cols)-1]
+		gap := 0
+		if len(col.segs) > 0 {
+			gap = secGap
 		}
-		return cols
-	}
-	// The smallest height limit that packs into n columns.
-	lo, hi := 0, 0
-	for _, s := range sections {
-		lo = max(lo, height(s))
-		hi += height(s) + secGap
-	}
-	for lo < hi {
-		mid := (lo + hi) / 2
-		if len(pack(mid)) <= n {
-			hi = mid
-		} else {
-			lo = mid + 1
+		need := gap + lineH
+		if len(s.Rows) > 0 {
+			need += lineH
 		}
+		if len(col.segs) > 0 && col.h+need > limit {
+			cols = append(cols, helpColumn{})
+			col, gap = &cols[len(cols)-1], 0
+		}
+		col.h += gap + lineH
+		col.segs = append(col.segs, helpSegment{sec: i, from: from})
+		start := 0
+		for j := range s.Rows {
+			if col.h+lineH > limit {
+				cols = append(cols, helpColumn{h: lineH})
+				col, start = &cols[len(cols)-1], j
+				col.segs = append(col.segs, helpSegment{sec: i, cont: true, from: from + j})
+			}
+			col.segs[len(col.segs)-1].rows = s.Rows[start : j+1]
+			col.h += lineH
+		}
+		from += len(s.Rows)
 	}
-	return pack(lo)
+	return cols
 }
 
 // helpSymbol reports a modifier symbol drawn as a shape.

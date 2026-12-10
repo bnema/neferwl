@@ -151,3 +151,9 @@ func TestHelpReload(t *testing.T) {
 	require.NoError(t, c.apply(cfg))
 	require.Nil(t, c.help.content, "reload rebuilds the sheet")
 }
+
+func TestHelpNaturalOrder(t *testing.T) {
+	keys := []string{"⌘ F10", "⌘ F2", "⌘ F1", "⌘ a", "⌘ F12", "⌘⇧ F1"}
+	slices.SortFunc(keys, helpNatural)
+	require.Equal(t, []string{"⌘ F1", "⌘ F2", "⌘ F10", "⌘ F12", "⌘ a", "⌘⇧ F1"}, keys)
+}

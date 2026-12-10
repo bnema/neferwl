@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/bnema/neferwl/internal/domain"
+	"github.com/stretchr/testify/require"
 )
 
 func helpContent(sections, rows int) *domain.HelpContent {
@@ -79,21 +80,81 @@ func TestHelpDrawColumnsAndLimits(t *testing.T) {
 	}
 }
 
-func TestHelpColumnsBalanced(t *testing.T) {
-	var sections []domain.HelpSection
-	for _, rows := range []int{3, 4, 4, 6, 6, 2, 2, 2} {
-		sections = append(sections, domain.HelpSection{Rows: make([]domain.HelpRow, rows)})
+func helpRowsOf(sections ...int) []domain.HelpSection {
+	var out []domain.HelpSection
+	for i, n := range sections {
+		out = append(out, domain.HelpSection{Title: fmt.Sprint("S", i), Rows: make([]domain.HelpRow, n)})
 	}
-	cols := helpColumns(sections, 2, 10, 5)
-	if len(cols) != 2 {
-		t.Fatalf("%d columns", len(cols))
+	return out
+}
+
+func TestHelpPackSplitsLongSections(t *testing.T) {
+	// Lines of 10, a gap of 5, columns 100 high: 10 lines a column.
+	cols := helpPack(helpRowsOf(3, 25), 100, 10, 5)
+	require.Len(t, cols, 4)
+	var rows []int
+	for _, col := range cols {
+		require.LessOrEqual(t, col.h, 100)
+		for _, seg := range col.segs {
+			rows = append(rows, len(seg.rows))
+		}
 	}
-	// In order, the best split is 3+4+4+6 rows | 6+2+2+2 rows.
-	if len(cols[0].sections) != 4 || max(cols[0].h, cols[1].h) != 4*10+5*10+5*10+7*10+3*5 {
-		t.Fatalf("not the shortest split: %d sections, %d and %d", len(cols[0].sections), cols[0].h, cols[1].h)
-	}
-	if one := helpColumns(sections, 1, 10, 5); len(one) != 1 || len(one[0].sections) != len(sections) {
-		t.Fatal("one column split")
+	// S0 (title + 3 = 40) and S1 (gap, title + 4 = 55); then S1 goes on
+	// under its repeated title, 9 rows a column: 9, 9 and the last 3.
+	require.Equal(t, []int{3, 4, 9, 9, 3}, rows)
+	require.False(t, cols[0].segs[1].cont)
+	require.True(t, cols[1].segs[0].cont)
+	require.Equal(t, 3+4, cols[1].segs[0].from)
+	// A title never ends a column alone.
+	cols = helpPack(helpRowsOf(8, 3), 100, 10, 5)
+	require.Len(t, cols[0].segs, 1)
+	require.Nil(t, helpPack(helpRowsOf(1), 15, 10, 5), "no room for a title and a row")
+}
+
+// Every row is drawn or counted in "+N more", and the sheet fits the output,
+// from a small laptop to 4K, with more and more custom binds.
+func TestHelpFitsEveryOutput(t *testing.T) {
+	defaults := []int{3, 4, 4, 6, 6, 2, 2, 3} // the default sections
+	for _, out := range []struct {
+		name          string
+		w, h, mmw, mh int
+		scale         float64
+		fitsAll       int // custom rows that must all show
+	}{
+		{"720p 13in", 1280, 720, 290, 165, 1, 100},
+		{"1080p 24in", 1920, 1080, 530, 300, 1, 200},
+		{"1440p 27in", 2560, 1440, 600, 340, 1, 200},
+		{"4K 27in x2", 3840, 2160, 600, 340, 2, 200},
+		{"4K 27in x1", 3840, 2160, 600, 340, 1, 200},
+	} {
+		for _, custom := range []int{0, 14, 50, 100, 200, 1000} {
+			c := &domain.HelpContent{Title: "Shortcuts", Note: "⌘ = Super", Footer: "⌘⇧ ? or Esc to close"}
+			total := 0
+			for i, n := range append(append([]int{}, defaults...), custom) {
+				s := domain.HelpSection{Title: fmt.Sprint("SECTION ", i)}
+				for r := range n {
+					s.Rows = append(s.Rows, domain.HelpRow{Keys: fmt.Sprintf("⌘⌃ %d", r), Action: "gtkls-bitwarden-client"})
+				}
+				total += n
+				c.Sections = append(c.Sections, s)
+			}
+			m := int(24 * out.scale)
+			maxW, maxH := out.w-2*m, out.h-2*m
+			bg, fg := Colors("", "#1c1c1c", "")
+			var h Help
+			pix, w, ht := h.Draw(c, maxW, maxH, Style{FontPx: FontPixels(out.w, out.h, out.mmw, out.mh, out.scale, 0), Background: bg, Foreground: fg})
+			name := fmt.Sprintf("%s, %d custom", out.name, custom)
+			require.NotNil(t, pix, name)
+			require.LessOrEqual(t, w, maxW, name)
+			require.LessOrEqual(t, ht, maxH, name)
+			require.GreaterOrEqual(t, h.hidden, 0, name)
+			require.LessOrEqual(t, h.hidden, total, name)
+			if custom <= out.fitsAll {
+				require.Zero(t, h.hidden, name)
+			} else {
+				require.Positive(t, h.hidden, name)
+			}
+		}
 	}
 }
 

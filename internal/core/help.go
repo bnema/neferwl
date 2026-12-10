@@ -217,7 +217,7 @@ func helpBuild(table map[binding]Action, mode string, cmdMod domain.Mods, cmdKey
 		rest = append(rest, row)
 	}
 	byKeys := func(x, y domain.HelpRow) int {
-		return cmp.Or(cmp.Compare(x.Keys, y.Keys), cmp.Compare(x.Action, y.Action))
+		return cmp.Or(helpNatural(x.Keys, y.Keys), cmp.Compare(x.Action, y.Action))
 	}
 	slices.SortFunc(launch, byKeys)
 	slices.SortFunc(rest, byKeys)
@@ -306,6 +306,36 @@ func helpDigitRow(op workspacedomain.WorkspaceOp, keys map[Action][]helpKey) (st
 		delete(keys, byN[i])
 	}
 	return helpKey{mods: mods, key: "1…" + strconv.Itoa(n)}.String(), n
+}
+
+// helpNatural compares a and b with digit runs as numbers: F2 before F10.
+func helpNatural(a, b string) int {
+	for a != "" && b != "" {
+		da, db := helpDigitRun(a), helpDigitRun(b)
+		if da > 0 && db > 0 {
+			na, _ := strconv.Atoi(a[:da])
+			nb, _ := strconv.Atoi(b[:db])
+			if c := cmp.Compare(na, nb); c != 0 {
+				return c
+			}
+			a, b = a[da:], b[db:]
+			continue
+		}
+		if a[0] != b[0] {
+			return cmp.Compare(a[0], b[0])
+		}
+		a, b = a[1:], b[1:]
+	}
+	return cmp.Compare(len(a), len(b))
+}
+
+// helpDigitRun is the length of s's leading digit run, up to 9 digits.
+func helpDigitRun(s string) int {
+	n := 0
+	for n < len(s) && n < 9 && s[n] >= '0' && s[n] <= '9' {
+		n++
+	}
+	return n
 }
 
 func helpStrings(ks []helpKey) []string {

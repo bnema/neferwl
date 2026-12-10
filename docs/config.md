@@ -700,7 +700,7 @@ The overlay shows `scanout on` for zero-copy presentation, `scanout on (OSD hidd
 
 `cmd+shift+question` (`toggle-help`) shows the binds active right now, defaults and your own, grouped by what they do. Binds the sheet does not know, such as chains, marks and modes, are listed under CUSTOM; `spawn` binds are under LAUNCH. In a [mode](#modes), it shows that mode's binds. `⌘` is `keyboard.cmd`, `⇧` Shift, `⌃` Ctrl and `⌥` Alt.
 
-The sheet sits 24 px from the edges of the focused output, at `help.anchor`. Press the bind again or Escape to close it; Escape does not reach the focused window. It is drawn once when shown and uses nothing while hidden. Screenshots and screencasts taken by apps never show it. While it is shown, the output cannot use direct scanout. `help.enable = off` removes the default bind, so `cmd+shift+question` reaches apps again.
+The sheet sits 24 px from the edges of the focused output, at `help.anchor`, and adapts to its size: it adds columns, continues long sections in the next column, then uses a smaller font. Rows that still do not fit are counted as `+N more` in the footer. Press the bind again or Escape to close it; Escape does not reach the focused window. It is drawn once when shown and uses nothing while hidden. Screenshots and screencasts taken by apps never show it. While it is shown, the output cannot use direct scanout. `help.enable = off` removes the default bind, so `cmd+shift+question` reaches apps again.
 
 ## Hint mode
 
