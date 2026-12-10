@@ -57,7 +57,7 @@ func TestHintOffStartsNoHintGoroutine(t *testing.T) {
 			done := make(chan error, 1)
 			scenes := make(chan []domain.Scene, 4096)
 			go func() {
-				done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, Config: cfg, PlanOverrides: noTerminal(), testScenes: scenes, Timeout: 800 * time.Millisecond})
+				done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, Config: cfg, PlanOverrides: noTerminal(), testScenes: scenes})
 			}()
 			select {
 			case <-scenes:
@@ -74,6 +74,7 @@ func TestHintOffStartsNoHintGoroutine(t *testing.T) {
 			// before the first scan, including when the other source is listed.
 			require.NotContains(t, dump, "adapters/atspi.")
 			require.NotContains(t, dump, "(*procDetector).")
+			cancel()
 			select {
 			case err := <-done:
 				require.NoError(t, err)

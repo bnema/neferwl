@@ -58,6 +58,18 @@ func fileChangesWithin(t *testing.T, dir string, budget time.Duration) func() bo
 	}
 }
 
+// awaitPublished waits until ready holds for the files in dir, checking again
+// after each change in dir. It fails the test after 10 s without a change.
+func awaitPublished(t *testing.T, dir, what string, ready func() bool) {
+	t.Helper()
+	wait := fileChangesWithin(t, dir, 0)
+	for !ready() {
+		if !wait() {
+			t.Fatalf("%s: no change in %s", what, dir)
+		}
+	}
+}
+
 // waitProcessOutputUntil waits for new process output; false once timeout fires.
 func waitProcessOutputUntil(b *lockedBuffer, timeout <-chan time.Time) bool {
 	select {

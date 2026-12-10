@@ -117,18 +117,18 @@ func awaitControlScene(t *testing.T, scenes <-chan []domain.Scene, done <-chan e
 	}
 }
 
-// awaitSceneOutputs waits for a scene set covering n outputs: core then
-// knows all of them.
+// awaitSceneOutputs waits for a scene set covering n outputs, core then
+// knows all of them, and returns it.
 //
 //testpolicy:realtime real compositor output readiness
-func awaitSceneOutputs(t *testing.T, scenes <-chan []domain.Scene, done <-chan error, n int) {
+func awaitSceneOutputs(t *testing.T, scenes <-chan []domain.Scene, done <-chan error, n int) []domain.Scene {
 	t.Helper()
 	deadline := time.After(10 * time.Second)
 	for {
 		select {
 		case set := <-scenes:
 			if len(set) >= n {
-				return
+				return set
 			}
 		case err := <-done:
 			if err != nil && strings.Contains(strings.ToLower(err.Error()), "vulkan") {
