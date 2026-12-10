@@ -86,6 +86,30 @@ func (p *workspaceChildEvents) Dispatch(e *wlturbo.Event) {
 	p.events <- v
 }
 
+// awaitWorkspaceBatch dispatches c until the manager's next done event and
+// returns every event received up to it, done included. Each snapshot the
+// forwarder applies ends in one done, so this joins its application. A
+// roundtrip then checks that nothing trails it, a second done included, so
+// each batch belongs to the snapshot that produced it.
+func awaitWorkspaceBatch(t *testing.T, c *wlturbo.Display, p *workspaceEvents) [][2]uint32 {
+	t.Helper()
+	var batch [][2]uint32
+	done := false
+	dispatchWire(t, c, "workspace done", func() bool {
+		for !done && len(p.events) > 0 {
+			v := <-p.events
+			batch = append(batch, v)
+			done = v[0] == ext.ExtWorkspaceManagerV1EventDone
+		}
+		return done
+	})
+	roundtripWithin(t, c, 2*time.Second)
+	if len(p.events) > 0 {
+		t.Fatalf("events after the snapshot's done: %v", <-p.events)
+	}
+	return batch
+}
+
 //testpolicy:realtime real Wayland unix socket between the display loop and a wlturbo client; kernel readiness is not a durably blocked bubble operation
 func TestWorkspaceProtocol(t *testing.T) {
 	dir := t.TempDir()
@@ -106,8 +130,10 @@ func TestWorkspaceProtocol(t *testing.T) {
 		}
 	})
 	c := protocolClient(t, s, dir)
-	snapshots <- domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{{ID: 42, Name: "1", Active: true}, {ID: 43, Name: "2", Index: 1}}}}}
-	if !s.display.Do(func() {}) {
+	// Seed the state on the display goroutine: an empty Do after a channel
+	// send does not join the forwarder goroutine that receives it.
+	initial := domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{{ID: 42, Name: "1", Active: true}, {ID: 43, Name: "2", Index: 1}}}}}
+	if !s.display.Do(func() { s.updateWorkspaces(initial) }) {
 		t.Fatal("display stopped")
 	}
 	managerID := bindProtocol(t, c, "ext_workspace_manager_v1")
@@ -115,22 +141,16 @@ func TestWorkspaceProtocol(t *testing.T) {
 	p.SetID(managerID)
 	registerWireProxy(c, p)
 	var handle, secondHandle uint32
-	for i := 0; i < 8 && secondHandle == 0; i++ {
-		if err := c.Roundtrip(); err != nil {
-			t.Fatal(err)
-		}
-		for len(p.events) > 0 {
-			v := <-p.events
-			if v[0] == ext.ExtWorkspaceManagerV1EventWorkspace {
-				if handle == 0 {
-					handle = v[1]
-				} else {
-					secondHandle = v[1]
-				}
+	for _, v := range awaitWorkspaceBatch(t, c, p) {
+		if v[0] == ext.ExtWorkspaceManagerV1EventWorkspace {
+			if handle == 0 {
+				handle = v[1]
+			} else {
+				secondHandle = v[1]
 			}
 		}
 	}
-	if handle == 0 {
+	if handle == 0 || secondHandle == 0 {
 		t.Fatal("workspace not announced")
 	}
 	// A dynamic workspace sends "<launch prefix>-<core ID>".
@@ -255,27 +275,8 @@ func TestWorkspaceConfiguredIDAndBatchDone(t *testing.T) {
 		{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{{ID: 42, Name: "1", Active: true}, {ID: 43, Name: "dev", Configured: "dev", Index: 1, Hidden: true}}},
 		{Name: "HEADLESS-2", Workspaces: []domain.WorkspaceInfo{{ID: 44, Name: "1", Active: true}}},
 	}}
-	// Synchronize with the display owner's processing of the channel snapshot.
-	for i := 0; i < 8; i++ {
-		if !s.display.Do(func() {}) {
-			t.Fatal("display stopped")
-		}
-		if err := c.Roundtrip(); err != nil {
-			t.Fatal(err)
-		}
-		if len(p.events) > 0 {
-			break
-		}
-	}
-	doneCount := 0
-	for len(p.events) > 0 {
-		if (<-p.events)[0] == ext.ExtWorkspaceManagerV1EventDone {
-			doneCount++
-		}
-	}
-	if doneCount != 1 {
-		t.Fatalf("snapshot done=%d, want 1", doneCount)
-	}
+	// Join the forwarder's application of the snapshot (one done, nothing after).
+	awaitWorkspaceBatch(t, c, p)
 	order := p.order.take()
 	// The second group begins after the first group's workspaces are fully
 	// initialized; workspace_enter follows all initial workspace details.
@@ -362,16 +363,7 @@ func TestWorkspaceConfiguredIDAndBatchDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshots <- domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{{ID: 42, Name: "one", Active: true}, {ID: 43, Name: "dev", Configured: "dev", Index: 1, Hidden: true}}}, {Name: "HEADLESS-2", Workspaces: []domain.WorkspaceInfo{{ID: 44, Name: "1", Active: true}}}}}
-	for i := 0; i < 8; i++ {
-		if !s.display.Do(func() {}) {
-			t.Fatal("display stopped")
-		}
-		if err := c.Roundtrip(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for len(p.events) > 0 {
-		v := <-p.events
+	for _, v := range awaitWorkspaceBatch(t, c, p) {
 		if v[0] == ext.ExtWorkspaceManagerV1EventWorkspace || v[0] == ext.ExtWorkspaceManagerV1EventWorkspaceGroup {
 			t.Fatalf("recreated client-destroyed handle: %v", v)
 		}
@@ -381,21 +373,12 @@ func TestWorkspaceConfiguredIDAndBatchDone(t *testing.T) {
 	// group remains a tombstone until it disappears.
 	snapshots <- domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{{ID: 42, Name: "one", Active: true}, {ID: 43, Name: "dev", Configured: "dev", Index: 1, Hidden: true}}}, {Name: "HEADLESS-2", Workspaces: []domain.WorkspaceInfo{{ID: 44, Name: "code", Configured: "code", Active: true}}}}}
 	replaced, removed := 0, 0
-	for i := 0; i < 8 && replaced == 0; i++ {
-		if !s.display.Do(func() {}) {
-			t.Fatal("display stopped")
+	for _, v := range awaitWorkspaceBatch(t, c, p) {
+		if v[0] == ext.ExtWorkspaceManagerV1EventWorkspace {
+			replaced++
 		}
-		if err := c.Roundtrip(); err != nil {
-			t.Fatal(err)
-		}
-		for len(p.events) > 0 {
-			v := <-p.events
-			if v[0] == ext.ExtWorkspaceManagerV1EventWorkspace {
-				replaced++
-			}
-			if v[0] == 2<<8|ext.ExtWorkspaceHandleV1EventRemoved {
-				removed++
-			}
+		if v[0] == 2<<8|ext.ExtWorkspaceHandleV1EventRemoved {
+			removed++
 		}
 	}
 	if replaced != 1 || removed != 1 {
@@ -414,31 +397,12 @@ func TestWorkspaceConfiguredIDAndBatchDone(t *testing.T) {
 	}
 	// Removing the group clears its tombstone, allowing a new handle on return.
 	snapshots <- domain.Workspaces{Outputs: []domain.WorkspaceOutput{}}
-	for i := 0; i < 8; i++ {
-		if !s.display.Do(func() {}) {
-			t.Fatal("display stopped")
-		}
-		if err := c.Roundtrip(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for len(p.events) > 0 {
-		<-p.events
-	}
+	awaitWorkspaceBatch(t, c, p)
 	snapshots <- domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{{ID: 42, Name: "1", Active: true}}}}}
 	recreated := 0
-	for i := 0; i < 8 && recreated < 2; i++ {
-		if !s.display.Do(func() {}) {
-			t.Fatal("display stopped")
-		}
-		if err := c.Roundtrip(); err != nil {
-			t.Fatal(err)
-		}
-		for len(p.events) > 0 {
-			v := <-p.events
-			if v[0] == ext.ExtWorkspaceManagerV1EventWorkspace || v[0] == ext.ExtWorkspaceManagerV1EventWorkspaceGroup {
-				recreated++
-			}
+	for _, v := range awaitWorkspaceBatch(t, c, p) {
+		if v[0] == ext.ExtWorkspaceManagerV1EventWorkspace || v[0] == ext.ExtWorkspaceManagerV1EventWorkspaceGroup {
+			recreated++
 		}
 	}
 	if recreated != 2 {
