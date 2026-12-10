@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"math"
 	"slices"
 	"testing"
@@ -458,5 +459,43 @@ func TestDimOffsetClamped(t *testing.T) {
 			t.Fatalf("dim %v, want 1", p.Dim)
 		}
 
+	})
+}
+
+// A stash member of the workspace a slide moves off keeps its core-owned
+// size: the configures sent mid-slide stay Imposed with its stash size.
+func TestSlideKeepsNeighborStashImposed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, ic, cmds := fadeCore(t)
+		c.cfg.Animations.On = true
+		ctx := context.Background()
+		c.clientEvent(ctx, ports.WindowMapped{ID: 1})
+		c.clientEvent(ctx, ports.WindowMapped{ID: 2})
+		c.applyAction(ActionToggleWindowStash) // 2 stashed and shown
+		ic.now = ic.now.Add(10 * time.Second)
+		c.animate(ic.now, nil)
+		indicatorScene(t, c)
+		var stashed ports.ConfigureWindow
+		for len(cmds) > 0 {
+			if v, ok := (<-cmds).(ports.ConfigureWindow); ok && v.ID == 2 {
+				stashed = v
+			}
+		}
+		if !stashed.Imposed || stashed.Width <= 0 {
+			t.Fatalf("stashed configure %+v", stashed)
+		}
+		shots := c.snapshot(ic.now)
+		c.applyAction(ActionFocusWorkspaceNext)
+		c.transition(shots, ic.now)
+		for range 4 {
+			ic.now = ic.now.Add(30 * time.Millisecond)
+			c.animate(ic.now, nil)
+			indicatorScene(t, c)
+		}
+		for len(cmds) > 0 {
+			if v, ok := (<-cmds).(ports.ConfigureWindow); ok && v.ID == 2 && v.Visible && (!v.Imposed || v.Width != stashed.Width || v.Height != stashed.Height) {
+				t.Fatalf("mid-slide configure %+v, want the stash size %dx%d", v, stashed.Width, stashed.Height)
+			}
+		}
 	})
 }
