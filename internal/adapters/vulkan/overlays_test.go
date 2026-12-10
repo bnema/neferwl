@@ -358,6 +358,7 @@ func TestHelpOverlayAnchorsAndRetirement(t *testing.T) {
 		for anchor, want := range map[domain.OverlayAnchor]func(w, h int32) (int32, int32){
 			domain.AnchorTopLeft:      func(w, h int32) (int32, int32) { return m, m },
 			domain.AnchorTopRight:     func(w, h int32) (int32, int32) { return 1024 - m - w, m },
+			domain.AnchorTopCenter:    func(w, h int32) (int32, int32) { return (1024 - w) / 2, m },
 			domain.AnchorBottomLeft:   func(w, h int32) (int32, int32) { return m, 768 - m - h },
 			domain.AnchorBottomRight:  func(w, h int32) (int32, int32) { return 1024 - m - w, 768 - m - h },
 			domain.AnchorBottomCenter: func(w, h int32) (int32, int32) { return (1024 - w) / 2, 768 - m - h },

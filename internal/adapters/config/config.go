@@ -717,6 +717,11 @@ func parseBytes(data []byte) (domain.Config, map[string]string, []Warning, error
 			delete(c.Binds, physical)
 		}
 	}
+	// The default help bind matches "?" before its unshifted key: a user
+	// bind on cmd+shift+slash (US "?" key), even "none", replaces it.
+	if seen["bind.Cmd+Shift+slash"] != 0 && seen["bind.Cmd+Shift+question"] == 0 {
+		delete(c.Binds, "Cmd+Shift+question")
+	}
 	// help.enable = off drops the default help bind, so its keys reach apps.
 	if !c.Help.Enable {
 		for combo, a := range c.Binds {

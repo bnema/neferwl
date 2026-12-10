@@ -1335,6 +1335,18 @@ func TestHelpConfig(t *testing.T) {
 	if c.Binds["Cmd+h"] != "toggle-help" {
 		t.Fatalf("user help bind dropped: %v", c.Binds["Cmd+h"])
 	}
+	// "?" is matched before its unshifted key: a user bind on that key
+	// replaces the default instead of being shadowed by it.
+	for _, line := range []string{"bind.cmd+shift+slash = spawn foot\n", "bind.cmd+shift+/ = none\n"} {
+		c, warnings := parseString(t, line)
+		if _, ok := c.Binds["Cmd+Shift+question"]; ok || len(warnings) != 0 {
+			t.Fatalf("%q: default help bind kept: %v", line, warnings)
+		}
+	}
+	c, _ = parseString(t, "bind.cmd+shift+slash = spawn foot\nbind.cmd+shift+question = toggle-help\n")
+	if c.Binds["Cmd+Shift+question"] != "toggle-help" || c.Binds["Cmd+Shift+slash"] != "spawn foot" {
+		t.Fatalf("explicit binds: %v %v", c.Binds["Cmd+Shift+question"], c.Binds["Cmd+Shift+slash"])
+	}
 }
 
 func TestBorderRadius(t *testing.T) {
