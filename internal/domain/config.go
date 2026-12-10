@@ -211,6 +211,13 @@ type Config struct {
 		// Enable (osd.enable) turns the hold, the double tap and osd-pin on.
 		Enable bool
 	}
+	// Help is the keyboard shortcut sheet shown by toggle-help.
+	Help struct {
+		// Enable (help.enable) turns toggle-help and its default bind on.
+		Enable bool
+		// Anchor (help.anchor) is where the sheet sits on the output.
+		Anchor OverlayAnchor
+	}
 	// Hint configures keyboard hint mode (action hint).
 	Hint struct {
 		// Enable turns hint mode on (hint.enable). It is
@@ -425,7 +432,7 @@ func (c Config) Equal(o Config) bool {
 		c.Xwayland == o.Xwayland && c.Background == o.Background && c.Font == o.Font && c.FontGen == o.FontGen && c.Floating == o.Floating &&
 		c.Stash == o.Stash && c.Border == o.Border && c.Layout.Gaps == o.Layout.Gaps &&
 		c.Layout.LayoutRules == o.Layout.LayoutRules && c.InputDevicesConfig == o.InputDevicesConfig &&
-		c.Cursor == o.Cursor && c.Animations == o.Animations && c.Navigation == o.Navigation && c.Focus == o.Focus && c.OSD == o.OSD &&
+		c.Cursor == o.Cursor && c.Animations == o.Animations && c.Navigation == o.Navigation && c.Focus == o.Focus && c.OSD == o.OSD && c.Help == o.Help &&
 		hintConfigScalars(c) == hintConfigScalars(o) && c.Render == o.Render &&
 		c.Performance == o.Performance && c.Drop.DropPolicy == o.Drop.DropPolicy && c.Log.Level == o.Log.Level
 }

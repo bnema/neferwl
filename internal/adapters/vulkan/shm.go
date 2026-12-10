@@ -218,10 +218,11 @@ type shmKey struct {
 	surface uint64
 	// overlay identifies a compositor-drawn overlay (overlays.go). Its ID is
 	// never zero, and win and surface are zero, so client keys cannot collide.
-	overlay  uint64
-	scale    float64
-	style    overlaydraw.Style
-	maxWidth int // physical panel width limit; zero for labels
+	overlay   uint64
+	scale     float64
+	style     overlaydraw.Style
+	maxWidth  int // physical panel width limit; zero for labels
+	maxHeight int // physical help sheet height limit; zero otherwise
 }
 
 // shmState is what a GPU buffer holds: a w×h client buffer at a content
@@ -464,4 +465,5 @@ func (r *Renderer) removeShm(key shmKey) {
 		}
 	}
 	delete(r.panels, key.overlay)
+	delete(r.helps, key.overlay)
 }

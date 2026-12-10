@@ -347,3 +347,57 @@ func TestAttachedPanelPlacementAndCache(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpOverlayAnchorsAndRetirement(t *testing.T) {
+	r := newTestRenderer(t, 1024, 768)
+	defer r.Close()
+	content := &domain.HelpContent{Title: "Shortcuts", Note: "⌘ = Super", Footer: "Esc to close", Sections: []domain.HelpSection{{Title: "FOCUS", Rows: []domain.HelpRow{{Keys: "⌘ ← →", Action: "column"}}}}}
+	bounds := image.Rect(0, 0, 1024, 768)
+	for _, scale := range []float64{1, 2} {
+		m := int32(24 * scale)
+		for anchor, want := range map[domain.OverlayAnchor]func(w, h int32) (int32, int32){
+			domain.AnchorTopLeft:      func(w, h int32) (int32, int32) { return m, m },
+			domain.AnchorTopRight:     func(w, h int32) (int32, int32) { return 1024 - m - w, m },
+			domain.AnchorBottomLeft:   func(w, h int32) (int32, int32) { return m, 768 - m - h },
+			domain.AnchorBottomRight:  func(w, h int32) (int32, int32) { return 1024 - m - w, 768 - m - h },
+			domain.AnchorBottomCenter: func(w, h int32) (int32, int32) { return (1024 - w) / 2, 768 - m - h },
+			domain.AnchorCenter:       func(w, h int32) (int32, int32) { return (1024 - w) / 2, (768 - h) / 2 },
+		} {
+			s := domain.Scene{Scale: scale, Overlays: []domain.Overlay{{ID: 7, Seq: 1, Kind: domain.OverlayHelp, Anchor: anchor, Rect: domain.Rect{X: 24, Y: 24}, Help: content}}}
+			ds := r.draws(s, nil, newDamage(&target{}, s, bounds))
+			require.Len(t, ds, 1)
+			d := ds[0]
+			w, h := d.pc.rect[2]-d.pc.rect[0], d.pc.rect[3]-d.pc.rect[1]
+			x, y := want(w, h)
+			require.Equal(t, [2]int32{x, y}, [2]int32{d.pc.rect[0], d.pc.rect[1]}, "anchor %d scale %v", anchor, scale)
+		}
+	}
+	// A sheet taller than the output is cut to it, margins included.
+	var many []domain.HelpRow
+	for i := range 200 {
+		many = append(many, domain.HelpRow{Keys: fmt.Sprint(i), Action: "row"})
+	}
+	tall := &domain.HelpContent{Title: "T", Sections: []domain.HelpSection{{Title: "S", Rows: many}}}
+	s := domain.Scene{Scale: 1, Seq: 1, Overlays: []domain.Overlay{{ID: 8, Seq: 1, Kind: domain.OverlayHelp, Anchor: domain.AnchorBottomRight, Rect: domain.Rect{X: 24, Y: 24}, Help: tall}}}
+	ds := r.draws(s, nil, newDamage(&target{}, s, bounds))
+	require.Len(t, ds, 1)
+	require.LessOrEqual(t, ds[0].pc.rect[3]-ds[0].pc.rect[1], int32(768-48))
+	require.GreaterOrEqual(t, ds[0].pc.rect[1], int32(24))
+	// Attached or empty help draws nothing.
+	s.Overlays[0].Window = 1
+	require.Empty(t, r.draws(s, nil, newDamage(&target{}, s, bounds)))
+	s.Overlays[0].Window, s.Overlays[0].Help = 0, nil
+	require.Empty(t, r.draws(s, nil, newDamage(&target{}, s, bounds)))
+	// Its raster is released with its last SHM key.
+	s.Overlays[0].Help = tall
+	require.NoError(t, render(r, s, nil))
+	require.NotEmpty(t, r.helps)
+	s.Seq++
+	s.Overlays = nil
+	require.NoError(t, render(r, s, nil))
+	now := time.Unix(1000, 0)
+	require.NoError(t, r.Trim(now))
+	trimSettled(t, r, now.Add(idleTTL))
+	require.Empty(t, r.shm)
+	require.Empty(t, r.helps)
+}

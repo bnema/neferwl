@@ -79,6 +79,14 @@ var defaultBinds = []struct{ combo, action string }{
 	{"cmd+ctrl+shift+up", "move-workspace-prev"},
 	{"cmd+ctrl+shift+down", "move-workspace-next"},
 	{"cmd+shift+space", "toggle-floating"},
+	{"cmd+shift+question", "toggle-help"},
+}
+
+// helpAnchors are the help.anchor values.
+var helpAnchors = map[string]domain.OverlayAnchor{
+	"top-left": domain.AnchorTopLeft, "top-center": domain.AnchorTopCenter, "top-right": domain.AnchorTopRight,
+	"bottom-left": domain.AnchorBottomLeft, "bottom-center": domain.AnchorBottomCenter, "bottom-right": domain.AnchorBottomRight,
+	"center": domain.AnchorCenter,
 }
 var color = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
@@ -157,6 +165,8 @@ func Defaults() domain.Config {
 	c.Focus.FollowMouseDelay = 150 * time.Millisecond
 	c.Focus.PositionHint = true
 	c.OSD.Enable = true
+	c.Help.Enable = true
+	c.Help.Anchor = domain.AnchorBottomRight
 	c.Focus.Flash = true
 	c.Focus.FlashWidth = 2
 	c.Focus.FlashOpacity = 0.6
@@ -707,6 +717,14 @@ func parseBytes(data []byte) (domain.Config, map[string]string, []Warning, error
 			delete(c.Binds, physical)
 		}
 	}
+	// help.enable = off drops the default help bind, so its keys reach apps.
+	if !c.Help.Enable {
+		for combo, a := range c.Binds {
+			if a == "toggle-help" && seen["bind."+combo] == 0 {
+				delete(c.Binds, combo)
+			}
+		}
+	}
 	// "none" only removes a default bind.
 	for combo, a := range c.Binds {
 		if a == "none" {
@@ -1014,6 +1032,18 @@ func set(c *domain.Config, key, v string) error {
 			return err
 		}
 		c.OSD.Enable = b
+	case "help.enable":
+		b, err := onOff(v)
+		if err != nil {
+			return err
+		}
+		c.Help.Enable = b
+	case "help.anchor":
+		a, ok := helpAnchors[v]
+		if !ok {
+			return fmt.Errorf("must be top-left, top-center, top-right, bottom-left, bottom-center, bottom-right or center")
+		}
+		c.Help.Anchor = a
 	case "navigation.edge":
 		switch v {
 		case "screen":

@@ -32,6 +32,8 @@ type Overlay struct {
 	// Panel is OverlayPanel content, immutable once published. The pointer keeps
 	// Overlay comparable: new content has a new pointer and a new Seq.
 	Panel *PanelContent
+	// Help is OverlayHelp content, immutable once published, like Panel.
+	Help *HelpContent
 }
 
 // OutputPhysical is an output's untransformed mode size in pixels and
@@ -43,3 +45,28 @@ type PanelContent struct {
 	Lines [4]string
 	Graph [StatsGraph]uint16
 }
+
+// Modifier symbols in HelpRow.Keys. Renderers draw them themselves, so they
+// show with any font.
+const (
+	HelpCmd   = '⌘'
+	HelpShift = '⇧'
+	HelpCtrl  = '⌃'
+	HelpAlt   = '⌥'
+)
+
+// HelpContent is a keyboard shortcut sheet: a header, sections of rows in
+// reading order, and a footer. The renderer lays the sections out in columns.
+type HelpContent struct {
+	Title, Note, Footer string
+	Sections            []HelpSection
+}
+
+// HelpSection is a titled group of shortcut rows.
+type HelpSection struct {
+	Title string
+	Rows  []HelpRow
+}
+
+// HelpRow is one line of the sheet: the keys, then what they do.
+type HelpRow struct{ Keys, Action string }

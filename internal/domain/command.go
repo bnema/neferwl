@@ -110,6 +110,7 @@ var commandCatalog = []CommandSpec{
 	{Name: "switch-column-prev", Summary: "Switch column prev.", Kind: CommandAction, Caps: CapAct},
 	{Name: "hint", Summary: "Hint.", Kind: CommandAction, Caps: CapAct},
 	{Name: "osd-pin", Summary: "Osd pin.", Kind: CommandAction, Caps: CapAct},
+	{Name: "toggle-help", Summary: "Toggle the shortcut sheet.", Kind: CommandAction, Caps: CapAct},
 	{Name: "none", Summary: "None.", Kind: CommandAction, Caps: CapAct},
 	{Name: "focus-workspace", Arg: "N", Summary: "Focus numbered workspace.", Kind: CommandActionArg, Caps: CapAct},
 	{Name: "move-column-to-workspace", Arg: "N", Summary: "Move column to numbered workspace.", Kind: CommandActionArg, Caps: CapAct},

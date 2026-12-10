@@ -36,6 +36,10 @@ func (c *Core) applyAction(a Action) Effect {
 		c.osdApply(osdTogglePin)
 		return Effect{}
 	}
+	if a == ActionToggleHelp {
+		c.helpToggle()
+		return Effect{}
+	}
 	if !c.flashOn() {
 		return c.dispatchAction(a)
 	}

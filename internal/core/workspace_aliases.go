@@ -206,6 +206,9 @@ const ActionHint = workspacedomain.ActionHint
 // ActionOSDPin is workspace.ActionOSDPin.
 const ActionOSDPin = workspacedomain.ActionOSDPin
 
+// ActionToggleHelp is workspace.ActionToggleHelp.
+const ActionToggleHelp = workspacedomain.ActionToggleHelp
+
 // FocusWorkspace is workspace.FocusWorkspace.
 const FocusWorkspace = workspacedomain.FocusWorkspace
 

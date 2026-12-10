@@ -89,6 +89,8 @@ type Renderer struct {
 	tabTitles overlaydraw.Titles
 	// panels owns one reusable panel raster per overlay ID, retired with SHM.
 	panels map[uint64]*overlaydraw.Panel
+	// helps owns one reusable help sheet raster per overlay ID, retired with SHM.
+	helps map[uint64]*overlaydraw.Help
 	// shmRects is scratch for shmCopyFor.
 	shmRects []image.Rectangle
 	// marks date the frames for Trim's wall-clock eviction (trim.go).

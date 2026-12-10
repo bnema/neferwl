@@ -56,7 +56,7 @@ func TestNavigationEdge(t *testing.T) {
 func TestDefaultsAndLoad(t *testing.T) {
 	t.Setenv("TERMINAL", "")
 	d := Defaults()
-	if d.Keyboard.RepeatRate != 25 || d.Keyboard.CmdKey != "super" || !d.Render.DirectScanout || len(d.Binds) != 82 || d.Layout.MaxColumns != 2 || d.Floating.Dim != 0.3 {
+	if d.Keyboard.RepeatRate != 25 || d.Keyboard.CmdKey != "super" || !d.Render.DirectScanout || len(d.Binds) != 83 || d.Layout.MaxColumns != 2 || d.Floating.Dim != 0.3 {
 		t.Fatalf("defaults: %+v", d)
 	}
 	if d.Binds["Cmd+s"] != "toggle-stash-visible" || d.Binds["Cmd+Shift+s"] != "toggle-window-stash" || d.Binds["Cmd+o"] != "toggle-overview" || d.Binds["Cmd+f"] != "maximize-column" || d.Binds["Cmd+t"] != "toggle-column-tabbed" || d.Binds["Cmd+Shift+f"] != "toggle-fullscreen" || d.Binds["Cmd+Shift+h"] != "move-column-left" || d.Binds["Cmd+j"] != "focus-window-down" || d.Binds["Cmd+Shift+code:2"] != "move-column-to-workspace 1" || d.Focus.FollowMove || d.Focus.FollowMouse {
@@ -1307,6 +1307,33 @@ func TestOSDEnable(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("osd-pin not bound: %v", c.Binds)
+	}
+}
+
+func TestHelpConfig(t *testing.T) {
+	d := Defaults()
+	if !d.Help.Enable || d.Help.Anchor != domain.AnchorBottomRight || d.Binds["Cmd+Shift+question"] != "toggle-help" {
+		t.Fatalf("defaults: %+v %q", d.Help, d.Binds["Cmd+Shift+question"])
+	}
+	for value, want := range map[string]domain.OverlayAnchor{"top-left": domain.AnchorTopLeft, "top-center": domain.AnchorTopCenter, "top-right": domain.AnchorTopRight, "bottom-left": domain.AnchorBottomLeft, "bottom-center": domain.AnchorBottomCenter, "bottom-right": domain.AnchorBottomRight, "center": domain.AnchorCenter} {
+		c, warnings := parseString(t, "help.anchor = "+value+"\n")
+		if len(warnings) != 0 || c.Help.Anchor != want {
+			t.Fatalf("%s: %v %v", value, c.Help.Anchor, warnings)
+		}
+	}
+	if c, warnings := parseString(t, "help.anchor = middle\n"); len(warnings) == 0 || c.Help.Anchor != domain.AnchorBottomRight {
+		t.Fatalf("invalid anchor accepted: %v %v", c.Help.Anchor, warnings)
+	}
+	// Off drops the default bind, so its keys reach apps, but keeps the user's.
+	c, warnings := parseString(t, "help.enable = off\nbind.cmd+h = toggle-help\n")
+	if len(warnings) != 0 || c.Help.Enable {
+		t.Fatalf("off: %+v %v", c.Help, warnings)
+	}
+	if _, ok := c.Binds["Cmd+Shift+question"]; ok {
+		t.Fatal("default help bind kept when off")
+	}
+	if c.Binds["Cmd+h"] != "toggle-help" {
+		t.Fatalf("user help bind dropped: %v", c.Binds["Cmd+h"])
 	}
 }
 

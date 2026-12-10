@@ -114,6 +114,8 @@ const (
 	ActionHint Action = "hint"
 	// ActionOSDPin toggles the pinned window info overlay.
 	ActionOSDPin Action = "osd-pin"
+	// ActionToggleHelp shows or hides the keyboard shortcut sheet.
+	ActionToggleHelp Action = "toggle-help"
 )
 
 // Resize axes of ResizeArg.
@@ -383,7 +385,7 @@ func Actions() []Action {
 		ActionMoveWorkspaceToMonitorDown, ActionScaleUp, ActionScaleDown, ActionConsumeOrExpelLeft,
 		ActionConsumeOrExpelRight, ActionMoveWindowUp, ActionMoveWindowDown, ActionMoveWorkspacePrev,
 		ActionMoveWorkspaceNext, ActionToggleFloating, ActionSwitchColumnNext, ActionSwitchColumnPrev,
-		ActionHint, ActionOSDPin, ActionToggleColumnTabbed, ActionTabWindowLeft, ActionTabWindowRight,
+		ActionHint, ActionOSDPin, ActionToggleHelp, ActionToggleColumnTabbed, ActionTabWindowLeft, ActionTabWindowRight,
 		ActionFocusTabNext, ActionFocusTabPrev, ActionMoveTabNext, ActionMoveTabPrev,
 	}
 }

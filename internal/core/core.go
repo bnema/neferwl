@@ -106,6 +106,7 @@ type Core struct {
 	placementPath    string
 	hdrCaps          map[string]domain.OutputHDRCaps
 	osd              osd
+	help             help
 	// overviewReal is publish's scratch map of the real layouts under an open overview.
 	overviewReal map[WindowID]Placement
 	// realBuf backs the layout read through at once by publish (each
@@ -383,7 +384,7 @@ func validAction(a Action, modes map[string]map[string]string) error {
 	}
 	switch a {
 	case "none", ActionSpawnTerminal, ActionFocusColumnLeft, ActionFocusColumnRight, ActionFocusWindowUp, ActionFocusWindowDown, ActionMoveColumnLeft, ActionMoveColumnRight, ActionCycleColumnWidth, ActionMaximizeColumn, ActionToggleFullscreen, ActionToggleWindowStash, ActionToggleStashVisible, ActionToggleOverview, ActionCloseWindow, ActionQuit, ActionFocusWorkspacePrev, ActionFocusWorkspaceNext, ActionMoveColumnToWorkspacePrev, ActionMoveColumnToWorkspaceNext, ActionMoveWindowToWorkspacePrev, ActionMoveWindowToWorkspaceNext, ActionFocusMonitorLeft, ActionFocusMonitorRight, ActionFocusMonitorUp, ActionFocusMonitorDown, ActionMoveWorkspaceLeft, ActionMoveWorkspaceRight, ActionMoveWorkspaceToMonitorUp, ActionMoveWorkspaceToMonitorDown, ActionConsumeOrExpelLeft, ActionConsumeOrExpelRight,
-		ActionMoveWindowUp, ActionMoveWindowDown, ActionMoveWorkspacePrev, ActionMoveWorkspaceNext, ActionToggleFloating, ActionSwitchColumnNext, ActionSwitchColumnPrev, ActionHint, ActionOSDPin, ActionToggleColumnTabbed, ActionTabWindowLeft, ActionTabWindowRight, ActionFocusTabNext, ActionFocusTabPrev, ActionMoveTabNext, ActionMoveTabPrev:
+		ActionMoveWindowUp, ActionMoveWindowDown, ActionMoveWorkspacePrev, ActionMoveWorkspaceNext, ActionToggleFloating, ActionSwitchColumnNext, ActionSwitchColumnPrev, ActionHint, ActionOSDPin, ActionToggleHelp, ActionToggleColumnTabbed, ActionTabWindowLeft, ActionTabWindowRight, ActionFocusTabNext, ActionFocusTabPrev, ActionMoveTabNext, ActionMoveTabPrev:
 	default:
 		return fmt.Errorf("invalid action %q", a)
 	}
@@ -483,6 +484,11 @@ func (c *Core) apply(cfg domain.Config) error {
 		c.hoverLocked, c.hoverLock = false, 0
 	}
 	c.binds, c.modes = binds, modes
+	// The sheet follows the new tables and settings on its next frame.
+	c.help.content = nil
+	if !cfg.Help.Enable {
+		c.helpHide()
+	}
 	if !c.hasMode(c.mode) {
 		c.setMode("")
 	}

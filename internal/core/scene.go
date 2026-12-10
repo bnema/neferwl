@@ -150,6 +150,9 @@ func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, ca
 	scene.Flash = c.flashFor(sc)
 	scene.CaptureIndicators = c.captureIndicators(sc)
 	scene.Overlays = c.hintOverlays(sc)
+	if o, ok := c.helpOverlay(sc); ok {
+		scene.Overlays = append(scene.Overlays, o)
+	}
 	if c.osd.shown {
 		// Only where the target is drawn: an overlay nothing draws would
 		// still refuse direct scanout on this output.

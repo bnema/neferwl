@@ -32,6 +32,7 @@ func (c *Core) syncSecurity() bool {
 	c.security = state
 	clear(c.virtualButtons)
 	c.osd.shown, c.osd.pinned = false, false
+	c.helpHide()
 	c.osdReset()
 	c.lock = lockState{}
 	c.pressed, c.buttons, c.inputKeys = map[string]bool{}, map[uint32]bool{}, map[string]bool{}

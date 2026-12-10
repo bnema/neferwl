@@ -72,6 +72,8 @@ See [examples/config](../examples/config) for every key with its default.
 | `focus.flash-duration` | `200ms` | Fade duration, `50ms` to `1s`; not scaled by `animations.speed` |
 | `focus.flash-color` | `border.active` | Flash color `#rrggbb`; empty uses `border.active` |
 | `osd.enable` | `on` | Show the [window info overlay](#window-info-overlay): hold `cmd` to show it, double-tap `cmd` to keep it shown or hide it |
+| `help.enable` | `on` | Turn on the [shortcut sheet](#shortcut-sheet) and its default bind `cmd+shift+question` |
+| `help.anchor` | `bottom-right` | Where the [shortcut sheet](#shortcut-sheet) sits: `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right` or `center` |
 | `hint.enable` | `off` | Turn on [hint mode](#hint-mode) (restart required) |
 | `hint.sources` | `atspi, ocr` | Ordered distinct sources: `atspi`, `ocr`, `detector` (restart required); empty resets the default |
 | `hint.targets` | `clickable` | `links` filters AT-SPI targets to links; reload applies to the next scan |
@@ -428,6 +430,7 @@ bind.XF86MonBrightnessDown = spawn brightnessctl set 5%-
 | `toggle-stash-visible` | Show or hide the stash |
 | `toggle-overview` | Open or close the [overview](#overview) |
 | `osd-pin` | Toggle the pinned [window info overlay](#window-info-overlay) |
+| `toggle-help` | Show or hide the [shortcut sheet](#shortcut-sheet) |
 | `hint` | Label the clickable elements on the focused screen, then click the one you type; OCR URLs open with `xdg-open` ([hint mode](#hint-mode)) |
 | `switch-column-next` / `-prev` | Switch to the previously used column. Hold `cmd` and press again to go further back |
 | `maximize-column` | Toggle full width for the focused column |
@@ -494,6 +497,7 @@ Note on `toggle-fullscreen`: a parentless window whose first committed size is e
 | `cmd+ctrl+shift+left/right`, `cmd+ctrl+shift+h/l` | `move-workspace-to-monitor-left/right` |
 | `cmd+ctrl+shift+up/down`, `cmd+ctrl+shift+k/j` | `move-workspace-prev/next` |
 | `cmd+code:12` / `cmd+code:13` (`-` / `=` on US) | `scale-down` / `scale-up` |
+| `cmd+shift+question` (`cmd+shift+/` on US) | `toggle-help` |
 | `ctrl+alt+backspace` | `quit` |
 
 With `keyboard.cmd = alt` or `ctrl`, the defaults that would combine `cmd` with that same modifier are dropped. Bind those actions to other keys.
@@ -691,6 +695,12 @@ Holding `cmd` (`keyboard.cmd`) for about 0.4 s with a focused window shows an ov
 The panel sits at the top centre of the window it was called on and follows its moves and resizes, clipped and faded with that window. Other windows cover it just like the app. A pinned panel stays on that app when focus changes, until it is unpinned or the window closes. Showing or pinning without a focused window does nothing.
 
 The overlay shows `scanout on` for zero-copy presentation, `scanout on (OSD hidden)` when compositor overlays are the only failed direct-scanout scene check, and `scanout off <reason>` otherwise. The OSD-hidden state describes scene eligibility, not a guarantee that the hardware accepts the buffer. Tearing reads `on` when the last flip showing the window was torn, `asked` when the app asks for tearing (`wp_tearing_control_v1`, usually vsync off in the game) but the flip was synced, and `off` when the app does not ask. The last line also shows window colour: `colour-managed` for a client with a colour description (transfer function and primaries are not available here), or `SDR / SDR>HDR on (x2.97)` with the peak multiplier relative to SDR white, or `SDR / SDR>HDR off (<reason>)`. `out HDR10` / `out SDR` describes the watched window's output mode. The overlay is never captured. Nothing happens while the focused window inhibits shortcuts. `osd.enable = off` turns all of this off.
+
+## Shortcut sheet
+
+`cmd+shift+question` (`toggle-help`) shows the binds active right now, defaults and your own, grouped by what they do. Binds the sheet does not know, such as chains, marks and modes, are listed under CUSTOM; `spawn` binds are under LAUNCH. In a [mode](#modes), it shows that mode's binds. `⌘` is `keyboard.cmd`, `⇧` Shift, `⌃` Ctrl and `⌥` Alt.
+
+The sheet sits 24 px from the edges of the focused output, at `help.anchor`. Press the bind again or Escape to close it; Escape does not reach the focused window. It is drawn once when shown and uses nothing while hidden. Screenshots and screencasts taken by apps never show it. While it is shown, the output cannot use direct scanout. `help.enable = off` removes the default bind, so `cmd+shift+question` reaches apps again.
 
 ## Hint mode
 

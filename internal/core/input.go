@@ -437,6 +437,11 @@ func (c *Core) keyEvent(ctx context.Context, key ports.KeyEvent) error {
 	if handled, err := c.hintKey(ctx, key); handled || err != nil {
 		return err
 	}
+	// Escape closes the shortcut sheet first, even over a window that
+	// inhibits shortcuts: no bind could close it there.
+	if handled, err := c.helpEscape(ctx, key); handled || err != nil {
+		return err
+	}
 	// The overview takes its keys before any window; others still
 	// run binds, and are not forwarded.
 	// A launcher or a menu holding the keyboard gets them first.
