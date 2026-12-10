@@ -158,6 +158,46 @@ func TestHelpFitsEveryOutput(t *testing.T) {
 	}
 }
 
+// Balanced columns can pair two wide rows in one column: the tallest
+// columns, narrower, keep the full font.
+func TestHelpKeepsTallestColumnsWhenNarrower(t *testing.T) {
+	const narrow, wide = "a", "⌘⌃⌥⇧ wwwwwwwwwwwwwwww"
+	c := &domain.HelpContent{Sections: []domain.HelpSection{{Title: "S", Rows: []domain.HelpRow{
+		{Keys: narrow, Action: "x"}, {Keys: narrow, Action: "x"}, {Keys: wide, Action: "x"},
+		{Keys: wide, Action: "x"}, {Keys: narrow, Action: "x"},
+	}}}}
+	var h Help
+	require.True(t, h.setFace(helpStyle().FontPx))
+	mt := h.metrics()
+	// Room for a title and 4 rows: 4 + 1 rows ("S (cont.)" over the last).
+	maxH := 2*mt.pad + mt.headH + mt.footH + 5*h.lineH
+	act := h.measure("x")
+	maxW := 2*mt.pad + h.measure(wide) + mt.gap + act + mt.colGap + max(h.measure("S"+helpCont), h.measure(narrow)) + mt.gap + act
+	pix, w, ht := h.Draw(c, maxW, maxH, helpStyle())
+	require.NotNil(t, pix)
+	require.Zero(t, h.hidden)
+	require.Equal(t, maxW, w, "tallest columns at full size")
+	require.Equal(t, maxH, ht)
+}
+
+// The footer keeps "+N more" when the toggle chord does not fit beside it,
+// and a sheet with no room for a row draws nothing.
+func TestHelpFooterKeepsCount(t *testing.T) {
+	var h Help
+	c := helpContent(1, 40)
+	c.Footer = "a footer far wider than the rows of the sheet"
+	require.True(t, h.setFace(helpStyle().FontPx*helpScales[len(helpScales)-1]))
+	maxW := h.measure(c.Footer) + 2*h.metrics().pad + 2
+	pix, w, ht := h.Draw(c, maxW, 200, helpStyle())
+	require.NotNil(t, pix)
+	require.Positive(t, h.hidden)
+	require.LessOrEqual(t, w, maxW)
+	require.LessOrEqual(t, ht, 200)
+	pix, _, _ = h.Draw(c, 4096, 40, helpStyle())
+	require.Nil(t, pix)
+	require.Zero(t, h.hidden)
+}
+
 func TestHelpClip(t *testing.T) {
 	var h Help
 	if got := h.clip("abcdef", 4); got != "abc…" {

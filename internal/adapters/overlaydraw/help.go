@@ -80,8 +80,8 @@ type helpMetrics struct {
 // sections continue in the next column; when the rows do not fit, the font
 // shrinks down to helpScales' last size, then the rows that still do not fit
 // are left out and the footer counts them. Sizes follow style.FontPx, already
-// in physical pixels. A nil content, non-positive limits or a font that
-// cannot load draw nothing.
+// in physical pixels. A nil content, limits too small for the header, a row
+// and the footer, or a font that cannot load draw nothing.
 func (h *Help) Draw(c *domain.HelpContent, maxWidth, maxHeight int, style Style) (pix []byte, w, ht int) {
 	h.hidden = 0
 	if c == nil || maxWidth <= 0 || maxHeight <= 0 {
@@ -93,23 +93,34 @@ func (h *Help) Draw(c *domain.HelpContent, maxWidth, maxHeight int, style Style)
 	}
 	var lay helpLayout
 	var mt helpMetrics
+	ok := false
 	for i, scale := range helpScales {
 		if !h.setFace(style.FontPx * scale) {
 			return nil, 0, 0
 		}
 		mt = h.metrics()
-		var ok bool
 		if lay, ok = h.fit(c, mt, maxWidth, maxHeight, i == len(helpScales)-1); ok {
 			break
 		}
 	}
+	h.hidden = lay.hidden
 	footer := c.Footer
 	if lay.hidden > 0 {
-		footer += "  ·  +" + strconv.Itoa(lay.hidden) + " more"
+		// The count matters more than the toggle chord: drop the chord
+		// when both do not fit.
+		more := "+" + strconv.Itoa(lay.hidden) + " more"
+		footer = c.Footer + "  ·  " + more
+		if h.measure(footer)+2*mt.pad > maxWidth {
+			footer = more
+		}
 		lay.w = max(lay.w, h.measure(footer)+2*mt.pad)
 	}
-	h.hidden = lay.hidden
-	w, ht = min(lay.w, maxWidth), min(lay.h, maxHeight)
+	// Too small for the header, a row and the footer: nothing to show.
+	if !ok || lay.w > maxWidth || lay.h > maxHeight {
+		h.face, h.hidden = nil, 0
+		return nil, 0, 0
+	}
+	w, ht = lay.w, lay.h
 	size := w * ht * 4
 	if h.img.Rect.Dx() != w || h.img.Rect.Dy() != ht || cap(h.img.Pix) < size {
 		h.img.Pix = make([]byte, size)
@@ -257,9 +268,14 @@ func (h *Help) fit(c *domain.HelpContent, mt helpMetrics, maxWidth, maxHeight in
 		return helpLayout{cols: cols, w: max(bodyW, frame) + 2*mt.pad, h: bodyH + mt.headH + mt.footH + 2*mt.pad}
 	}
 	full := helpPack(c.Sections, limit, h.lineH, mt.secGap)
-	var best helpLayout
-	found := false
-	for n := max(1, len(full)); full != nil; n++ {
+	if full == nil {
+		return helpLayout{}, false
+	}
+	// The tallest columns: balancing them below can pair wide rows in one
+	// column and come out wider, so this one stays the fallback.
+	best := size(helpPack(c.Sections, limit, h.lineH, mt.secGap))
+	found := best.w <= maxWidth
+	for n := len(full); ; n++ {
 		// The shortest columns that still pack into n.
 		lo, hi := 2*h.lineH, limit
 		for lo < hi {
@@ -282,23 +298,22 @@ func (h *Help) fit(c *domain.HelpContent, mt helpMetrics, maxWidth, maxHeight in
 	if found || !partial {
 		return best, found
 	}
-	// Keep the columns that fit the width; the rows past them are hidden.
-	kept := 0
-	for k := len(full); k > 0; k-- {
-		if lay := size(full[:k]); lay.w <= maxWidth {
-			best, kept = lay, k
+	// Keep the columns that fit the width, left to right; the rows past
+	// them are hidden.
+	all := size(full)
+	bodyW, kept, shown := -mt.colGap, 0, 0
+	for _, col := range all.cols {
+		cw := col.keys + mt.gap + col.acts + mt.colGap
+		if bodyW+cw+2*mt.pad > maxWidth {
 			break
 		}
-	}
-	if kept == 0 {
-		best = size(nil)
-	}
-	shown := 0
-	for _, col := range best.cols {
+		bodyW += cw
+		kept++
 		for _, seg := range col.segs {
 			shown += len(seg.rows)
 		}
 	}
+	best = size(full[:kept])
 	best.hidden = total - shown
 	return best, true
 }
