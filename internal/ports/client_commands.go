@@ -71,6 +71,9 @@ type SetOutputs struct {
 	// Off lists the outputs a client turned off (output power management),
 	// in Outputs order.
 	Off []string
+	// Serial identifies this layout; wayland echoes it in OutputsApplied
+	// once clients can bind its outputs.
+	Serial uint64
 }
 
 func (SetOutputs) clientCommand() {}

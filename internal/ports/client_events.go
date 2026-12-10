@@ -230,3 +230,9 @@ type WindowCommitted struct {
 }
 
 func (WindowCommitted) clientEvent() {}
+
+// OutputsApplied reports that wayland applied the SetOutputs with Serial:
+// its wl_output globals exist, so a client started now can bind them.
+type OutputsApplied struct{ Serial uint64 }
+
+func (OutputsApplied) clientEvent() {}

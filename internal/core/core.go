@@ -29,7 +29,7 @@ type Channels struct {
 	// nil refuses ControlCapture.
 	Continuous chan<- ports.ContinuousCaptureRequest
 	Control    <-chan ports.ControlRequest
-	Client     <-chan ports.ClientEvent
+	Client     <-chan ports.ClientEvent // with Commands and Options.Terminal, must carry OutputsApplied: automatic terminals wait for it
 	Input      <-chan ports.InputEvent
 	Output     <-chan ports.OutputEvent
 	Config     <-chan domain.ConfigChanged
@@ -285,10 +285,15 @@ type publishScratch struct {
 // sentCache is what core last sent to wayland and on its latest-only
 // channels; an unchanged value is not sent again.
 type sentCache struct {
-	outputs    ports.SetOutputs
-	outputsSeq uint64 // last successfully queued output layout
-	state      domain.State
-	workspaces domain.Workspaces
+	outputs ports.SetOutputs
+	// outputsSerial numbers the layouts sent; outputsApplied is the last one
+	// wayland acknowledged. outputsEpoch is the security epoch the latest
+	// layout was queued under: wayland drops it once that epoch is gone.
+	outputsSerial  uint64
+	outputsApplied uint64
+	outputsEpoch   domain.SecurityState
+	state          domain.State
+	workspaces     domain.Workspaces
 }
 
 func keyName(s string) string {
@@ -588,6 +593,9 @@ func New(cfg domain.Config, ch Channels, opts Options) (*Core, error) {
 	}
 	if cap(ch.Scenes) != 1 || (ch.Layouts != nil && cap(ch.Layouts) != 1) || (ch.Constraints != nil && cap(ch.Constraints) != 1) || (ch.State != nil && cap(ch.State) != 1) || (ch.Workspaces != nil && cap(ch.Workspaces) != 1) {
 		return nil, fmt.Errorf("scenes, layouts, constraints, state and workspaces must have capacity 1")
+	}
+	if opts.Terminal && ch.Commands != nil && ch.Client == nil {
+		return nil, fmt.Errorf("automatic terminals need client events: they wait for OutputsApplied")
 	}
 	// A placeholder screen holds windows until the first output arrives.
 	c := &Core{inputKeys: map[string]bool{}, slots: map[slotKey]*slotState{}, placement: newSpawnPlacement(opts.Tokens), windows: newWindowRegistry(), popups: map[WindowID]*popupState{}, unmanaged: map[WindowID]*unmanagedState{}, unmanagedOrder: make([]WindowID, 0, 32), ch: ch, opts: opts, pressed: map[string]bool{}, buttons: map[uint32]bool{}, swallow: map[uint32]bool{}, configures: newConfigures(), placed: map[WindowID]Rect{}, ping: make(chan chan struct{}), out: newOutbox(opts.Clock)}
@@ -1100,26 +1108,31 @@ func (c *Core) warpPointer(ctx context.Context, v ports.PointerWarp) error {
 	return c.rehit(ctx)
 }
 
-// syncOutputs sends the output layout when it changed; input learns the
-// geometry only when the outputs themselves moved.
+// syncOutputs sends the output layout when it changed, or again under a new
+// security epoch while wayland has not acknowledged it (wayland drops
+// commands of a past epoch). Input learns the geometry only when the
+// outputs themselves moved.
 func (c *Core) syncOutputs(ctx context.Context) error {
 	// Built in the scratch every publish, copied only when sent.
 	c.scratch.layout = c.layoutInto(c.scratch.layout)
 	v := ports.SetOutputs{Outputs: c.scratch.layout, Focused: c.cur().name(), Off: c.offOutputs()}
-	if sameOutputs(v, c.sent.outputs) {
+	if sameOutputs(v, c.sent.outputs) && (c.layoutApplied() || c.sent.outputsEpoch == c.security) {
 		return nil
 	}
 	v.Outputs = append(make(domain.Layout, 0, len(v.Outputs)), v.Outputs...)
+	v.Serial = c.sent.outputsSerial + 1
 	seq, err := c.queue(ctx, v)
-	if err != nil {
-		return err
+	if seq == 0 && err != nil {
+		return err // not queued: the next publish sends it
 	}
-	c.sent.outputsSeq = seq
+	if seq != 0 { // queued (none without a command channel)
+		c.sent.outputsSerial, c.sent.outputsEpoch = v.Serial, c.security
+	}
 	if c.ch.Layouts != nil && !slices.EqualFunc(v.Outputs, c.sent.outputs.Outputs, domain.OutputPlacement.Equal) {
 		latest(c.ch.Layouts, v.Outputs)
 	}
 	c.sent.outputs = v
-	return nil
+	return err
 }
 
 // syncFocus tells wayland the keyboard focus when it changed.
@@ -1580,25 +1593,31 @@ func (c *Core) workspaceVisible(ctx context.Context, shown bool) error {
 	return c.spawnSlots(ctx, shown)
 }
 
-// spawnEmpty requests terminals for visible empty workspaces. publish calls
-// it after the output layout and before scenes, so a terminal never maps
-// before wayland knows its output.
+// layoutApplied reports whether wayland applied the last layout sent, so a
+// client started now can bind every output in it.
+func (c *Core) layoutApplied() bool {
+	return c.ch.Commands == nil || c.sent.outputsApplied == c.sent.outputsSerial
+}
+
+// outputsApplied records wayland's acknowledgement of a layout and reports
+// whether it is the one terminals waited for.
+func (c *Core) outputsApplied(v ports.OutputsApplied) bool {
+	if v.Serial != c.sent.outputsSerial || c.sent.outputsApplied == v.Serial {
+		return false
+	}
+	c.sent.outputsApplied = v.Serial
+	return true
+}
+
+// spawnEmpty requests terminals for visible empty workspaces once wayland
+// applied the output layout: a terminal started before its wl_output
+// exists finds no monitor and exits. OutputsApplied publishes again.
 func (c *Core) spawnEmpty(ctx context.Context) error {
-	if c.protectionRequested() {
+	if c.protectionRequested() || !c.layoutApplied() {
 		return nil
 	}
 	first := c.firstTerminalResolved
 	terms := c.fillEmpty()
-	if len(terms) > 0 && c.sent.outputsSeq != 0 {
-		// flush returns immediately when this layout was already delivered.
-		if err := c.out.flush(ctx, c.ch.Commands, c.sent.outputsSeq); err != nil {
-			for _, req := range terms {
-				c.cancelClaim(req)
-			}
-			c.firstTerminalResolved = first
-			return err
-		}
-	}
 	issued, err := c.dispatch(ctx, terms)
 	if len(terms) > 0 && issued == 0 {
 		c.firstTerminalResolved = first

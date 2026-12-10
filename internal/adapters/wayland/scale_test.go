@@ -81,6 +81,22 @@ func contentServerWith(t *testing.T, opts Options, log zerowrap.Logger) (*Server
 	return s, events, commands, contents, dir
 }
 
+// OutputsApplied promises that a client connecting from then on can bind
+// every output of the layout: core starts terminals on it.
+func TestOutputsAppliedAdvertisesNewOutputs(t *testing.T) {
+	s, events, commands, _, dir := contentServerWith(t, Options{Outputs: domain.Layout{}}, logging.For(context.Background(), "wayland"))
+	if _, ok := protocolClient(t, s, dir).Registry().FindGlobal("wl_output"); ok {
+		t.Fatal("wl_output before any layout")
+	}
+	commands <- ports.SetOutputs{Outputs: testOutputs, Focused: testOutputs[0].Info.Name, Serial: 1}
+	if applied := clientEvent[ports.OutputsApplied](t, events); applied.Serial != 1 {
+		t.Fatalf("applied serial %d, want 1", applied.Serial)
+	}
+	if _, ok := protocolClient(t, s, dir).Registry().FindGlobal("wl_output"); !ok {
+		t.Fatal("no wl_output after OutputsApplied")
+	}
+}
+
 // A v6 surface learns the transform of its output when it differs from
 // normal (the protocol default), and again only when it changes. A cursor
 // surface never does: cursor buffers must stay untransformed.
@@ -199,9 +215,12 @@ func TestFractionalScaleAndViewport(t *testing.T) {
 		t.Fatalf("initial scale %d", v)
 	}
 	// Core switches to 1.5: the surface gets 180/120.
-	commands <- ports.SetOutputs{Outputs: domain.Layout{{Info: testOutputs[0].Info, Width: 1280, Height: 720, Scale: 1.5}}}
+	commands <- ports.SetOutputs{Outputs: domain.Layout{{Info: testOutputs[0].Info, Width: 1280, Height: 720, Scale: 1.5}}, Serial: 7}
 	// Events are read by Roundtrip; the command is applied asynchronously.
 	got := recvWire(t, c, "scale value", values)
+	if applied := clientEvent[ports.OutputsApplied](t, events); applied.Serial != 7 {
+		t.Fatalf("applied serial %d, want 7", applied.Serial)
+	}
 	if got != 180 {
 		t.Fatalf("scale %d", got)
 	}

@@ -18,6 +18,9 @@ func (c *Core) clientEvent(ctx context.Context, ev ports.ClientEvent) (publish, 
 		}
 		return false, false
 	}
+	if v, ok := ev.(ports.OutputsApplied); ok {
+		return c.outputsApplied(v), false
+	}
 	defer c.observeLineageFocus()
 	switch v := ev.(type) {
 	case ports.WindowStats:
