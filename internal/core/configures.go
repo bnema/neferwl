@@ -134,6 +134,7 @@ func build(p Placement, t configureTarget, old ports.ConfigureWindow, ok bool) p
 		if v.Floating && !t.imposed {
 			v.Width, v.Height = 0, 0
 		}
+		v.Imposed = v.Floating && t.imposed && v.Width > 0 && v.Height > 0
 	}
 	return v
 }

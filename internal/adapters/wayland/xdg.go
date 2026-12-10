@@ -197,12 +197,13 @@ func toplevelStates(c ports.ConfigureWindow, version int32) []byte {
 	if !c.Visible && !c.Captured && version >= 6 {
 		add(xdgshell.ToplevelStateSuspended)
 	}
-	if c.Fullscreen || c.Floating {
+	if c.Fullscreen || c.Floating && !c.Imposed {
 		return states
 	}
-	// Tiled windows must use exactly this size. Maximized is the strict
-	// size state every client honours: Wine ignores a size change that only
-	// carries tiled states on a window it considers monitor-sized.
+	// Tiled and core-sized floating windows must use exactly this size.
+	// Maximized is the strict size state every client honours: Wine ignores
+	// a size without any state, and one that only carries tiled states on a
+	// window it considers monitor-sized.
 	add(xdgshell.ToplevelStateMaximized)
 	if version >= 2 {
 		for _, st := range []xdgshell.ToplevelState{xdgshell.ToplevelStateTiledLeft, xdgshell.ToplevelStateTiledRight, xdgshell.ToplevelStateTiledTop, xdgshell.ToplevelStateTiledBottom} {

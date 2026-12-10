@@ -23,7 +23,7 @@ func TestConfiguresNext(t *testing.T) {
 		{name: "unchanged", first: &tiled, p: tiled, t: target, want: ports.ConfigureWindow{ID: 1, Width: 496, Height: 796, Activated: true, Output: "A", Visible: true}},
 		{name: "scrolled off", p: Placement{ID: 1, Rect: Rect{X: 1000, W: 500, H: 800}}, t: target, want: ports.ConfigureWindow{ID: 1, Width: 496, Height: 796, Activated: true, Output: "A"}, send: true},
 		{name: "native float", p: Placement{ID: 1, Rect: Rect{W: 300, H: 200}, Floating: true}, t: target, want: ports.ConfigureWindow{ID: 1, Activated: true, Floating: true, Output: "A", Visible: true}, send: true},
-		{name: "imposed float", p: Placement{ID: 1, Rect: Rect{W: 300, H: 200}, Floating: true}, t: configureTarget{output: "A", view: whole(area), client: Rect{W: 300, H: 200}, imposed: true}, want: ports.ConfigureWindow{ID: 1, Width: 300, Height: 200, Floating: true, Output: "A", Visible: true}, send: true},
+		{name: "imposed float", p: Placement{ID: 1, Rect: Rect{W: 300, H: 200}, Floating: true}, t: configureTarget{output: "A", view: whole(area), client: Rect{W: 300, H: 200}, imposed: true}, want: ports.ConfigureWindow{ID: 1, Width: 300, Height: 200, Floating: true, Imposed: true, Output: "A", Visible: true}, send: true},
 		{name: "fullscreen float", p: Placement{ID: 1, Rect: area, Floating: true, Fullscreen: true}, t: configureTarget{output: "A", view: whole(area), client: area}, want: ports.ConfigureWindow{ID: 1, Width: 1000, Height: 800, Fullscreen: true, Output: "A", Visible: true}, send: true},
 		{name: "hidden new", p: Placement{ID: 1, Hidden: true, Floating: true}, t: target, want: ports.ConfigureWindow{ID: 1, Floating: true, Output: "A"}, send: true},
 		{name: "hidden keeps size", first: &tiled, p: Placement{ID: 1, Hidden: true}, t: configureTarget{output: "B"}, want: ports.ConfigureWindow{ID: 1, Width: 496, Height: 796, Output: "B"}, send: true},
@@ -53,6 +53,23 @@ func TestConfiguresNext(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A hidden stash window keeps its strict size: hiding never turns it into
+// a native float that picks its own size.
+func TestConfiguresHiddenImposedFloatKeepsStrictSize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newConfigures()
+		area := Rect{W: 1000, H: 800}
+		p := Placement{ID: 1, Rect: Rect{W: 300, H: 200}, Floating: true}
+		v, _ := s.next(p, configureTarget{output: "A", view: whole(area), client: Rect{W: 300, H: 200}, imposed: true})
+		s.mark(v)
+		got, _ := s.next(Placement{ID: 1, Hidden: true, Floating: true}, configureTarget{output: "A"})
+		want := ports.ConfigureWindow{ID: 1, Width: 300, Height: 200, Floating: true, Imposed: true, Output: "A"}
+		if got != want {
+			t.Fatalf("hidden = %+v, want %+v", got, want)
+		}
+	})
 }
 
 // A window awaiting an answer gets its configure once, even unchanged.
