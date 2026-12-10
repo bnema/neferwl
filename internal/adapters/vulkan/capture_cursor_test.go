@@ -214,7 +214,7 @@ func TestCaptureCursorCycleAllocations(t *testing.T) {
 			if cycleErr != nil {
 				t.Fatal(cycleErr)
 			}
-			fdsBefore := openFDs(t)
+			fdsBefore := openFDSet(t)
 			// The cycle crosses into Vulkan through purego, whose argument pool
 			// drops items under the race detector; the zero count is only
 			// meaningful without it.
@@ -232,9 +232,7 @@ func TestCaptureCursorCycleAllocations(t *testing.T) {
 			if cycleErr != nil {
 				t.Fatal(cycleErr)
 			}
-			if after := openFDs(t); after != fdsBefore {
-				t.Errorf("%d descriptors open after the cycles, %d before: a sync file leaked", after, fdsBefore)
-			}
+			requireNoNewFDs(t, fdsBefore, "capture cycles")
 			if dst[0] == 0 && dst[1] == 0 && dst[2] == 0 {
 				t.Error("capture read back black")
 			}
