@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -216,6 +217,133 @@ func TestLogWriteNeverBlocksOnSlowDisk(t *testing.T) {
 	}
 	_ = r.Close() // unblock the writer so Close can drain and return
 	_ = w.Close()
+}
+
+// lockedBuffer is a real in-memory io.Writer shared with the writer goroutine.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// pipeSink is a real io.Pipe as the disk: the writer goroutine blocks on it
+// until the test reads, and everything read is collected in order.
+type pipeSink struct {
+	r    *io.PipeReader
+	w    *io.PipeWriter
+	got  lockedBuffer
+	read chan struct{} // closed when the reader saw EOF
+}
+
+func newPipeSink() *pipeSink {
+	r, w := io.Pipe()
+	return &pipeSink{r: r, w: w, read: make(chan struct{})}
+}
+
+// drain reads the pipe until the writer closes it.
+func (p *pipeSink) drain() {
+	go func() {
+		defer close(p.read)
+		_, _ = io.Copy(&p.got, p.r)
+	}()
+}
+
+// Close writes the entries queued before it, including those queued while
+// the disk still holds an earlier one, and closes the sink after them. A
+// later Close returns the same result. zerolog's diode could exit on a stale
+// empty check and lose the last entries (#179).
+func TestCloseWritesQueuedEntries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := newPipeSink()
+		w := newAsyncWriter(sink.w, sink.w, "")
+		entry := []byte("a\n")
+		_, _ = w.Write(entry)
+		synctest.Wait() // "a" is in flight: the pipe has no reader yet
+		entry[0] = 'b'  // zerolog reuses its buffer: the queue holds a copy
+		_, _ = w.Write(entry)
+		_, _ = w.Write([]byte("c\n"))
+		result := make(chan error, 1)
+		go func() { result <- w.Close() }()
+		synctest.Wait() // Close waits for the queue
+		if len(result) != 0 {
+			t.Fatal("Close returned before the queue was written")
+		}
+		sink.drain()
+		if err := <-result; err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("second Close: %v", err)
+		}
+		<-sink.read
+		if got := sink.got.String(); got != "a\nb\nc\n" {
+			t.Fatalf("written %q", got)
+		}
+		_, _ = w.Write([]byte("late\n")) // dropped, not a panic
+	})
+}
+
+// The #179 race between the last writes and Close only shows on real
+// scheduling: repeat open, write, close until it would have shown.
+func TestCloseRaceKeepsLastEntries(t *testing.T) {
+	for range 1000 {
+		var out lockedBuffer
+		w := newAsyncWriter(&out, io.NopCloser(nil), "")
+		_, _ = w.Write([]byte("a\n"))
+		_, _ = w.Write([]byte("b\n"))
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := out.String(); got != "a\nb\n" {
+			t.Fatalf("after Close: %q", got)
+		}
+	}
+}
+
+// A full queue drops its oldest entries and counts them: the newest,
+// closest to a problem, reach the file.
+func TestFullQueueDropsOldest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := newPipeSink()
+		w := newAsyncWriter(sink.w, sink.w, "")
+		_, _ = fmt.Fprintf(w, "0\n")
+		synctest.Wait() // entry 0 is in flight, the queue is empty
+		for i := 1; i < logQueue+10; i++ {
+			_, _ = fmt.Fprintf(w, "%d\n", i)
+		}
+		sink.drain()
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		<-sink.read
+		// 0 was in flight; 1 to 9 gave way to the newest logQueue.
+		lines := splitLines([]byte(sink.got.String()))
+		if len(lines) != logQueue+1 {
+			t.Fatalf("%d entries written, want %d", len(lines), logQueue+1)
+		}
+		want := 0
+		for i, line := range lines {
+			if string(line) != fmt.Sprint(want) {
+				t.Fatalf("entry %d is %q, want %d", i, line, want)
+			}
+			if want == 0 {
+				want = 10
+			} else {
+				want++
+			}
+		}
+	})
 }
 
 // Narrow categories are on only when named, never through "all".
