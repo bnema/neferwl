@@ -718,9 +718,20 @@ func parseBytes(data []byte) (domain.Config, map[string]string, []Warning, error
 		}
 	}
 	// The default help bind matches "?" before its unshifted key: a user
-	// bind on cmd+shift+slash (US "?" key), even "none", replaces it.
-	if seen["bind.Cmd+Shift+slash"] != 0 && seen["bind.Cmd+Shift+question"] == 0 {
-		delete(c.Binds, "Cmd+Shift+question")
+	// bind on the same keys as cmd+shift+slash (US "?" key), however
+	// spelled (super+shift+slash with keyboard.cmd = super), even "none",
+	// replaces it.
+	if seen["bind.Cmd+Shift+question"] == 0 {
+		slash, _ := expandCmd("Cmd+Shift+slash", c.Keyboard.CmdKey)
+		for combo := range c.Binds {
+			if seen["bind."+combo] == 0 {
+				continue
+			}
+			if r, err := expandCmd(combo, c.Keyboard.CmdKey); err == nil && r == slash {
+				delete(c.Binds, "Cmd+Shift+question")
+				break
+			}
+		}
 	}
 	// help.enable = off drops the default help bind, so its keys reach apps.
 	if !c.Help.Enable {

@@ -1337,7 +1337,12 @@ func TestHelpConfig(t *testing.T) {
 	}
 	// "?" is matched before its unshifted key: a user bind on that key
 	// replaces the default instead of being shadowed by it.
-	for _, line := range []string{"bind.cmd+shift+slash = spawn foot\n", "bind.cmd+shift+/ = none\n"} {
+	for _, line := range []string{
+		"bind.cmd+shift+slash = spawn foot\n",
+		"bind.cmd+shift+/ = none\n",
+		"bind.super+shift+slash = toggle-overview\n",
+		"keyboard.cmd = alt\nbind.alt+shift+slash = toggle-overview\n",
+	} {
 		c, warnings := parseString(t, line)
 		if _, ok := c.Binds["Cmd+Shift+question"]; ok || len(warnings) != 0 {
 			t.Fatalf("%q: default help bind kept: %v", line, warnings)
