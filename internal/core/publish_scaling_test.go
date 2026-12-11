@@ -1,0 +1,83 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/bnema/neferwl/internal/core/motion"
+	"github.com/bnema/neferwl/internal/domain"
+)
+
+// BenchmarkPublishScaling measures page flips on one animating output as
+// more idle outputs (each with the same six windows) are added.
+func BenchmarkPublishScaling(b *testing.B) {
+	for _, outputs := range []int{1, 2, 4} {
+		for _, subscribers := range []bool{false, true} {
+			b.Run(fmt.Sprintf("outputs=%d/subscribers=%t", outputs, subscribers), func(b *testing.B) {
+				benchmarkPublishScaling(b, outputs, subscribers)
+			})
+		}
+	}
+}
+
+func benchmarkPublishScaling(b *testing.B, outputs int, subscribers bool) {
+	b.StopTimer()
+	c := publishRig(b, outputs)
+	if len(c.screens) != outputs {
+		b.Fatalf("got %d screens, want %d", len(c.screens), outputs)
+	}
+	for _, sc := range c.screens {
+		if sc.name() == "" || len(sc.settledLayout) != 6 {
+			b.Fatalf("expected a real output with six windows, got %q with %d", sc.name(), len(sc.settledLayout))
+		}
+	}
+	if subscribers {
+		c.ch.State = make(chan domain.State, 1)
+		c.ch.Workspaces = make(chan domain.Workspaces, 1)
+	}
+	ctx := context.Background()
+	only := c.screens[0]
+	ws := only.mon.Current()
+	step := func() {
+		if err := c.step(ctx, only); err != nil {
+			b.Fatal(err)
+		}
+		<-c.ch.Scenes
+	}
+	defer c.stopFrame()
+	b.ReportAllocs()
+	b.ResetTimer()
+	// Restart the springs outside the measurement in short batches. The
+	// real clock and frame timer stay in use, but long benchtimes don't
+	// turn this into a benchmark of settled frames.
+	const batchSize = 1024
+	for done := 0; done < b.N; {
+		t0 := c.now()
+		ws.LandColumns(c.spring(motion.ViewSpring(100, 0), t0))
+		ws.DragColumns(float64(ws.View) + 100)
+		startRectMotions(c, only, t0)
+		step() // Warm publish caches and drain the scene before timing.
+		if subscribers && done == 0 {
+			if len(c.ch.State) != 1 || len(c.ch.Workspaces) != 1 {
+				b.Fatal("no initial subscriber snapshots")
+			}
+			<-c.ch.State
+			<-c.ch.Workspaces
+		}
+
+		n := min(batchSize, b.N-done)
+		b.StartTimer()
+		for range n {
+			step()
+		}
+		b.StopTimer()
+		if len(only.rects) != 6 || !ws.SlidesRunning() || c.animatingOther(only) {
+			b.Fatal("expected six rect motions and a camera slide on only the stepped output")
+		}
+		if len(c.ch.State) != 0 || len(c.ch.Workspaces) != 0 {
+			b.Fatal("animation republished an unchanged subscriber snapshot")
+		}
+		done += n
+	}
+}
