@@ -68,7 +68,7 @@ func TestRingColorChangingScenes(t *testing.T) {
 	const inactive = "#555b66"
 	s := domain.Scene{
 		Border:  domain.Border{Active: active, Inactive: inactive},
-		Windows: make([]domain.SceneWindow, 32),
+		Windows: make([]domain.SceneWindow, 64),
 	}
 	const a, b, c, missing domain.WindowID = 101, 2003, 30005, 400007
 	seps := []domain.Separator{
@@ -89,14 +89,18 @@ func TestRingColorChangingScenes(t *testing.T) {
 			t.Errorf("ring index built = %t, want %t", w.rings != nil, indexed)
 		}
 	}
-	s.Separators = append(make([]domain.Separator, 128-len(seps)), seps...)
+	s.Separators = append(make([]domain.Separator, 256-len(seps)), seps...)
 	check(true, [4]string{active, inactive, active, ""})
 	clear(s.Separators)
 	copy(s.Separators, []domain.Separator{{Window: b, Active: true}, {Window: c}})
 	check(true, [4]string{"", active, inactive, ""})
-	s.Separators = seps
-	check(false, [4]string{active, inactive, active, ""})
+	s.Separators = s.Separators[:255]
+	check(false, [4]string{"", active, inactive, ""})
+	s.Separators = s.Separators[:256]
+	s.Windows = s.Windows[:63]
+	check(false, [4]string{"", active, inactive, ""})
+	s.Windows = s.Windows[:64]
 	s.Border.Active = "" // An active line still wins over an inactive one.
-	s.Separators = append(make([]domain.Separator, 128-len(seps)), seps...)
+	s.Separators = append(make([]domain.Separator, 256-len(seps)), seps...)
 	check(true, [4]string{"", inactive, "", ""})
 }

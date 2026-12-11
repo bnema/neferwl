@@ -620,8 +620,8 @@ func (w *sceneWalk) tileSeparators() {
 func (w *sceneWalk) ringColor(id domain.WindowID) string {
 	// Small scenes are cheaper to scan. Build the index only if a large
 	// scene actually asks for a ring color, and only once per walk.
-	const minIndexedWindows = 16
-	const minIndexedSeparators = 64
+	const minIndexedWindows = 64
+	const minIndexedSeparators = 256
 	if len(w.s.Windows) >= minIndexedWindows && len(w.s.Separators) >= minIndexedSeparators {
 		if w.rings == nil {
 			w.indexRings()
