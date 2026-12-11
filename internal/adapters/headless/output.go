@@ -304,7 +304,6 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 	reportDirty := false
 	// gate holds a frame back until the contents of a route change arrived.
 	var gate surfaces.RouteGate
-	var lastRouteWarn time.Time
 	var routeTimer ports.Timer
 	var routeDue <-chan time.Time
 	defer func() {
@@ -524,7 +523,12 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 			return nil
 		}
 		// A frame held for a route change's contents renders at the deadline.
-		if d, wait := gate.Wait(clk.Now()); wait && dirty && haveScene && !scene.Security.Protected && !opts.protected() {
+		routeNow := clk.Now()
+		d, wait := gate.Wait(routeNow)
+		if wait && dirty && haveScene {
+			d, wait = gate.WaitUnlessProtected(routeNow, scene.Security.Protected || opts.protected())
+		}
+		if wait && dirty && haveScene {
 			if routeTimer == nil {
 				routeTimer = clk.NewTimer(d)
 			} else {
@@ -785,9 +789,10 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 		_, gated := gate.Wait(now)
 		// A protected (lock) scene never waits for routed contents: it
 		// draws no client window.
-		gated = gated && !scene.Security.Protected && !opts.protected()
-		if !gated && dirty && haveScene && gate.Late(now) && now.Sub(lastRouteWarn) >= 10*time.Second {
-			lastRouteWarn = now
+		if gated {
+			_, gated = gate.WaitUnlessProtected(now, scene.Security.Protected || opts.protected())
+		}
+		if !gated && dirty && haveScene && gate.ShouldWarn(now) {
 			opts.Log.Warn().Str("output", opts.Name).Uint64("need", scene.Routes).Dur("waited", gate.Waited(now)).Msg("route wait expired: rendering without the routed contents")
 		}
 		if !haveScene || !dirty || scene.Off || gated {
