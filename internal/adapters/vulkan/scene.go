@@ -44,6 +44,7 @@ type sceneWalk struct {
 	// lines draw.
 	tileBounds image.Rectangle
 	draws      []draw
+	rings      map[domain.WindowID]bool
 }
 
 // draws walks the scene into quads in paint order.
@@ -617,6 +618,22 @@ func (w *sceneWalk) tileSeparators() {
 // ringColor is the border color of the window id's lines: the inactive one,
 // or the active one when any of its lines is active; "" without lines.
 func (w *sceneWalk) ringColor(id domain.WindowID) string {
+	// Small scenes are cheaper to scan. Build the index only if a large
+	// scene actually asks for a ring color, and only once per walk.
+	const minIndexedWindows = 16
+	const minIndexedSeparators = 64
+	if len(w.s.Windows) >= minIndexedWindows && len(w.s.Separators) >= minIndexedSeparators {
+		if w.rings == nil {
+			w.indexRings()
+		}
+		if active, ok := w.rings[id]; ok {
+			if active {
+				return w.s.Border.Active
+			}
+			return w.s.Border.Inactive
+		}
+		return ""
+	}
 	col := ""
 	for _, sep := range w.s.Separators {
 		if sep.Window != id {
@@ -628,6 +645,21 @@ func (w *sceneWalk) ringColor(id domain.WindowID) string {
 		col = w.s.Border.Inactive
 	}
 	return col
+}
+
+// indexRings records presence and whether any line is active, regardless of
+// separator order. Colors themselves come from the current scene.
+func (w *sceneWalk) indexRings() {
+	rings := w.r.scratchRings
+	if rings == nil {
+		rings = make(map[domain.WindowID]bool, len(w.s.Windows))
+	} else {
+		clear(rings)
+	}
+	for _, sep := range w.s.Separators {
+		rings[sep.Window] = sep.Active || rings[sep.Window]
+	}
+	w.r.scratchRings, w.rings = rings, rings
 }
 
 // separators draws a window's border lines in order, active lines over

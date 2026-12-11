@@ -61,3 +61,42 @@ func BenchmarkSceneScaling(b *testing.B) {
 		})
 	}
 }
+
+func TestRingColorChangingScenes(t *testing.T) {
+	r := &Renderer{}
+	const active = "#88aaff"
+	const inactive = "#555b66"
+	s := domain.Scene{
+		Border:  domain.Border{Active: active, Inactive: inactive},
+		Windows: make([]domain.SceneWindow, 32),
+	}
+	const a, b, c, missing domain.WindowID = 101, 2003, 30005, 400007
+	seps := []domain.Separator{
+		{Window: a, Active: true}, {Window: b}, {Window: c},
+		{Window: a}, {Window: c, Active: true}, {Window: b},
+	}
+	// Use the same renderer across same-size scenes, then cross back to
+	// the scan path and grow again. Shared lines must not color a window.
+	check := func(indexed bool, want [4]string) {
+		t.Helper()
+		w := sceneWalk{r: r, s: s}
+		for i, id := range [...]domain.WindowID{a, b, c, missing} {
+			if got := w.ringColor(id); got != want[i] {
+				t.Errorf("window %d, indexed=%t: got %q, want %q", id, indexed, got, want[i])
+			}
+		}
+		if (w.rings != nil) != indexed {
+			t.Errorf("ring index built = %t, want %t", w.rings != nil, indexed)
+		}
+	}
+	s.Separators = append(make([]domain.Separator, 128-len(seps)), seps...)
+	check(true, [4]string{active, inactive, active, ""})
+	clear(s.Separators)
+	copy(s.Separators, []domain.Separator{{Window: b, Active: true}, {Window: c}})
+	check(true, [4]string{"", active, inactive, ""})
+	s.Separators = seps
+	check(false, [4]string{active, inactive, active, ""})
+	s.Border.Active = "" // An active line still wins over an inactive one.
+	s.Separators = append(make([]domain.Separator, 128-len(seps)), seps...)
+	check(true, [4]string{"", inactive, "", ""})
+}
