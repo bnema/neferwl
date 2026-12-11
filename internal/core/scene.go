@@ -2,9 +2,10 @@ package core
 
 import (
 	"context"
-	"github.com/bnema/neferwl/internal/ports"
+	"slices"
 
 	"github.com/bnema/neferwl/internal/domain"
+	"github.com/bnema/neferwl/internal/ports"
 )
 
 // sceneFor builds the scene of screen i and sends the configures it sizes.
@@ -20,7 +21,16 @@ func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, ca
 	// layout is what is drawn; settled (same indexes) is where the
 	// windows are going, and alone sizes the configures.
 	layout, settled := sc.shown, sc.settledLayout
-	scene = domain.Scene{Security: c.security, Output: sc.name(), OutputWidth: o.W, OutputHeight: o.H, WorkspaceClip: clip, Scale: sc.scale, Transform: sc.transform, Off: sc.off, Background: c.cfg.Background.Color, Font: c.cfg.Font, FontGen: c.cfg.FontGen, Border: domain.Border{Radius: c.cfg.Border.Radius, Width: c.cfg.Border.Width, Active: c.cfg.Border.Active, Inactive: c.cfg.Border.Inactive}, Windows: make([]domain.SceneWindow, 0, len(layout)+len(c.popupOrder)+len(c.unmanagedOrder)+1), Layers: shownLayers(sc)}
+	windowCap := len(layout) + len(c.popupOrder) + len(c.unmanagedOrder) + 1
+	reuseWindows := only != nil && only != sc
+	var windows []domain.SceneWindow
+	if reuseWindows {
+		sc.windowBuf = slices.Grow(sc.windowBuf[:0], windowCap)
+		windows = sc.windowBuf
+	} else {
+		windows = make([]domain.SceneWindow, 0, windowCap)
+	}
+	scene = domain.Scene{Security: c.security, Output: sc.name(), OutputWidth: o.W, OutputHeight: o.H, WorkspaceClip: clip, Scale: sc.scale, Transform: sc.transform, Off: sc.off, Background: c.cfg.Background.Color, Font: c.cfg.Font, FontGen: c.cfg.FontGen, Border: domain.Border{Radius: c.cfg.Border.Radius, Width: c.cfg.Border.Width, Active: c.cfg.Border.Active, Inactive: c.cfg.Border.Inactive}, Windows: windows, Layers: shownLayers(sc)}
 	if !sc.mon.previewing() {
 		// Tiles stop at the panels; the overview lays out previews over
 		// the whole output.
@@ -145,6 +155,16 @@ func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, ca
 	if icon, ok := c.dataDragIconOn(i, sc); ok {
 		// The drag icon is over everything, popups and layers included.
 		scene.Windows = append(scene.Windows, icon)
+	}
+	if reuseWindows {
+		// Finish all window edits before choosing immutable storage. The
+		// scratch must not escape to the output or to capture.
+		sc.windowBuf = scene.Windows[:0]
+		if slices.Equal(scene.Windows, sc.last.Windows) {
+			scene.Windows = sc.last.Windows
+		} else {
+			scene.Windows = slices.Clone(scene.Windows)
+		}
 	}
 	scene.PositionHint = sc.positionHint.sample
 	scene.Flash = c.flashFor(sc)

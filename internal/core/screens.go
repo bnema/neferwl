@@ -46,6 +46,8 @@ type screen struct {
 	// last is the scene published for this screen: an identical next one
 	// keeps its Seq (Scene.SameAs). Zero after a protected publish.
 	last domain.Scene
+	// windowBuf is owner scratch for building windows on a non-flipping output.
+	windowBuf []domain.SceneWindow
 	// publishedStashShown tracks modality changes independently of pointer
 	// motion, so a visibility publish can revoke stale client pointer focus.
 	publishedStashShown bool
