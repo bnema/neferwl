@@ -23,19 +23,7 @@ func BenchmarkPublishScaling(b *testing.B) {
 
 func benchmarkPublishScaling(b *testing.B, outputs int, subscribers bool) {
 	b.StopTimer()
-	c := publishRig(b, outputs)
-	if len(c.screens) != outputs {
-		b.Fatalf("got %d screens, want %d", len(c.screens), outputs)
-	}
-	for _, sc := range c.screens {
-		if sc.name() == "" || len(sc.settledLayout) != 6 {
-			b.Fatalf("expected a real output with six windows, got %q with %d", sc.name(), len(sc.settledLayout))
-		}
-	}
-	if subscribers {
-		c.ch.State = make(chan domain.State, 1)
-		c.ch.Workspaces = make(chan domain.Workspaces, 1)
-	}
+	c := setupPublishScaling(b, outputs, subscribers)
 	ctx := context.Background()
 	only := c.screens[0]
 	ws := only.mon.Current()
@@ -72,12 +60,35 @@ func benchmarkPublishScaling(b *testing.B, outputs int, subscribers bool) {
 			step()
 		}
 		b.StopTimer()
-		if len(only.rects) != 6 || !ws.SlidesRunning() || c.animatingOther(only) {
-			b.Fatal("expected six rect motions and a camera slide on only the stepped output")
-		}
-		if len(c.ch.State) != 0 || len(c.ch.Workspaces) != 0 {
-			b.Fatal("animation republished an unchanged subscriber snapshot")
-		}
+		checkPublishScalingBatch(b, c, only, ws)
 		done += n
+	}
+}
+
+func setupPublishScaling(b *testing.B, outputs int, subscribers bool) *Core {
+	b.Helper()
+	c := publishRig(b, outputs)
+	if len(c.screens) != outputs {
+		b.Fatalf("got %d screens, want %d", len(c.screens), outputs)
+	}
+	for _, sc := range c.screens {
+		if sc.name() == "" || len(sc.settledLayout) != 6 {
+			b.Fatalf("expected a real output with six windows, got %q with %d", sc.name(), len(sc.settledLayout))
+		}
+	}
+	if subscribers {
+		c.ch.State = make(chan domain.State, 1)
+		c.ch.Workspaces = make(chan domain.Workspaces, 1)
+	}
+	return c
+}
+
+func checkPublishScalingBatch(b *testing.B, c *Core, only *screen, ws *Workspace) {
+	b.Helper()
+	if len(only.rects) != 6 || !ws.SlidesRunning() || c.animatingOther(only) {
+		b.Fatal("expected six rect motions and a camera slide on only the stepped output")
+	}
+	if len(c.ch.State) != 0 || len(c.ch.Workspaces) != 0 {
+		b.Fatal("animation republished an unchanged subscriber snapshot")
 	}
 }
