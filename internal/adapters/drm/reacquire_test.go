@@ -1,13 +1,17 @@
 package drm
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"bnema.dev/zerowrap"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/stretchr/testify/mock"
 	"golang.org/x/sys/unix"
@@ -52,6 +56,35 @@ func TestMasterRetryBackoff(t *testing.T) {
 	m.done()
 	if _, ok := m.next(now); ok || m.attempts != 0 {
 		t.Fatal("retry after done")
+	}
+}
+
+// A refusal for lack of DRM master disables the output and names it. A
+// retried enable logs at info; any other path waits for the seat with no
+// retry, so it warns.
+func TestLostMasterRefusalLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name, level string
+		handle      func(*Output, error, *bool) bool
+	}{
+		{"retried enable", "info", (*Output).enableFailed},
+		{"other commit", "warn", (*Output).commitFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			o := &Output{conn: connector{name: "DP-1"}, log: zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &logs}).WithField("component", "drm")}
+			enabled := true
+			if !tc.handle(o, fmt.Errorf("modeset: %w", unix.EACCES), &enabled) || enabled {
+				t.Fatalf("lost master not handled: enabled=%v", enabled)
+			}
+			var entry map[string]any
+			if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+				t.Fatalf("log %q: %v", logs.String(), err)
+			}
+			if entry["level"] != tc.level || entry["connector"] != "DP-1" {
+				t.Fatalf("log entry %v, want level %s", entry, tc.level)
+			}
+		})
 	}
 }
 
