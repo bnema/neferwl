@@ -62,7 +62,7 @@ func (s *outputSession) setActive(o *Output, commit *outputCommit, on bool) (ski
 		s.enabled = on
 		if on && o.fbs[0] == 0 {
 			if err := o.showImages(commit.renderer, imagesDriver, nil); err != nil {
-				if !o.commitFailed(err, &s.enabled) {
+				if !o.enableFailed(err, &s.enabled) {
 					return true, err
 				}
 				s.refuseMaster(o, err)
@@ -83,7 +83,7 @@ func (s *outputSession) setActive(o *Output, commit *outputCommit, on bool) (ski
 			err = o.modeset()
 		}
 		if err != nil {
-			if !o.commitFailed(err, &s.enabled) {
+			if !o.enableFailed(err, &s.enabled) {
 				return true, err
 			}
 			s.refuseMaster(o, err)
