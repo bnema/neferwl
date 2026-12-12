@@ -372,3 +372,98 @@ func TestSceneCacheClearsUnpublishedCaptureMark(t *testing.T) {
 		requireSceneCacheHit(t, recovered, flipSceneCacheB(t, c))
 	})
 }
+
+// drainSceneCacheClientState keeps the configure and placement commands, in order.
+func drainSceneCacheClientState(ch <-chan ports.ClientCommand) (commands []ports.ClientCommand) {
+	for {
+		select {
+		case cmd := <-ch:
+			switch cmd.(type) {
+			case ports.ConfigureWindow, ports.PlaceWindow:
+				commands = append(commands, cmd)
+			}
+		default:
+			return commands
+		}
+	}
+}
+
+// warmSceneCacheComparison leaves the flip core's B cache warm: the next A
+// flip with unchanged visuals must hit. Both cores have the same B scene.
+func warmSceneCacheComparison(t *testing.T) (sceneReuseComparison, domain.Scene, ports.ConfigureWindow) {
+	t.Helper()
+	r := newSceneReuseComparison(t)
+	_, commands := r.publish(t, "initial", nil)
+	target := assertReuseConfigure(t, commands, func(v ports.ConfigureWindow) bool {
+		return v.Output == "B" && v.Visible && !v.Activated && v.Width > 0 && v.Height > 0
+	})
+	warm, _ := r.publish(t, "populate cache", r.flip.screens[0])
+	hit, _ := r.publish(t, "warm hit", r.flip.screens[0])
+	requireSceneCacheHit(t, warm, hit)
+	return r, hit, target
+}
+
+func TestSceneCacheHitKeepsClientStateDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, warm, target := warmSceneCacheComparison(t)
+		// Neither a refused state request nor a newly positioned client
+		// changes B's visual inputs, but both must still reach the client.
+		for _, c := range []*Core{r.flip, r.full} {
+			c.configures.answer[target.ID] = true
+			c.windows.at(target.ID).client.Positioned = true
+		}
+		got := publishReuseScenes(t, r.flip, r.flip.screens[0])[1]
+		want := publishReuseScenes(t, r.full, nil)[1]
+		requireSceneCacheHit(t, warm, got)
+		require.True(t, got.SameAs(want))
+		require.Equal(t, want.Seq, got.Seq)
+
+		commands := drainSceneCacheClientState(r.flipCommands)
+		require.Equal(t, drainSceneCacheClientState(r.fullCommands), commands)
+		require.Len(t, commands, 2)
+		reply, ok := commands[0].(ports.ConfigureWindow)
+		require.True(t, ok, "configure must precede its placement: %+v", commands)
+		require.Greater(t, reply.Serial, target.Serial)
+		target.Serial = reply.Serial
+		require.Equal(t, target, reply)
+		place, ok := commands[1].(ports.PlaceWindow)
+		require.True(t, ok, "missing placement: %+v", commands)
+		require.Equal(t, target.ID, place.ID)
+
+		// Delivered state is recorded: the next hit sends nothing.
+		requireSceneCacheHit(t, got, publishReuseScenes(t, r.flip, r.flip.screens[0])[1])
+		require.Empty(t, drainSceneCacheClientState(r.flipCommands))
+	})
+}
+
+func TestSceneCacheHitRestampsRoutes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := publishRig(t, 2)
+		commands := make(chan ports.ClientCommand, 128)
+		c.ch.Commands = commands
+		flipSceneCacheB(t, c)
+		warm := flipSceneCacheB(t, c)
+		b := c.screens[1]
+		require.NotZero(t, warm.Routes)
+		require.Equal(t, b.routeGen, warm.Routes)
+		routeCommands(c, commands)
+
+		// A replug forgets what was sent: B's next membership is a new gain.
+		c.resetRoutes(b)
+		restamped := flipSceneCacheB(t, c)
+		require.True(t, restamped.SameAs(warm))
+		require.Equal(t, warm.Seq, restamped.Seq)
+		require.Same(t, &warm.Separators[0], &restamped.Separators[0], "expected a cache hit")
+		require.Greater(t, restamped.Routes, warm.Routes)
+		require.Equal(t, b.routeGen, restamped.Routes)
+		require.Equal(t, restamped.Routes, b.last.Routes)
+		routes := routeCommands(c, commands)
+		require.Len(t, routes, 1)
+		require.Equal(t, "B", routes[0].Output)
+		require.Equal(t, restamped.Routes, routes[0].Gen)
+
+		// The restamped scene is the new hit source.
+		requireSceneCacheHit(t, restamped, flipSceneCacheB(t, c))
+		require.Empty(t, routeCommands(c, commands))
+	})
+}
