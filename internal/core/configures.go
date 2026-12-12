@@ -1,7 +1,7 @@
 package core
 
 import (
-	"maps"
+	"cmp"
 	"slices"
 
 	"github.com/bnema/neferwl/internal/domain"
@@ -94,16 +94,18 @@ func (s *configures) nextProtected(p Placement, t configureTarget) (ports.Config
 // configured window not known to be suspended already: a locked session
 // draws no window. Each keeps its last size and state; only Demand changes.
 // The caller stamps, sends and records each with markSuspended.
+// It allocates nothing when every window is already suspended, as on every
+// protected publish after the first.
 func (s *configures) suspendAll() []ports.ConfigureWindow {
 	var out []ports.ConfigureWindow
-	for _, id := range slices.Sorted(maps.Keys(s.sent)) {
-		v := s.sent[id]
+	for id, v := range s.sent {
 		if v.Demand.Suspended() && !s.resend[id] {
 			continue
 		}
 		v.Demand = renderDemand(true, false, false, false)
 		out = append(out, v)
 	}
+	slices.SortFunc(out, func(a, b ports.ConfigureWindow) int { return cmp.Compare(a.ID, b.ID) })
 	return out
 }
 

@@ -86,6 +86,7 @@ NeferWL supports `ext-session-lock-v1` with an external locker such as swaylock 
 - Only the locker gets input. Binds, clipboard requests and new captures are refused.
 - Outputs show black and the locker's surfaces only.
 - Running captures stop.
+- Every window is told it is suspended: clients that pace on frame callbacks or FIFO drop to 1 frame per second. A client that renders without waiting for the compositor keeps rendering. Windows on a powered-off output are suspended the same way.
 - `Ctrl+Alt+Backspace` is disabled. VT switching still works.
 - A locker that uses a screenshot as background (hyprlock `screenshot`, swaylock-effects `--screenshots`) must be in the [capture allowlist](capture.md#the-allowlist).
 
