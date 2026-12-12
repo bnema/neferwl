@@ -51,6 +51,9 @@ func benchmarkPublishScaling(b *testing.B, outputs int, subscribers, bars bool) 
 		ws.DragColumns(float64(ws.View) + 100)
 		startRectMotions(c, only, t0)
 		step() // Warm publish caches and drain the scene before timing.
+		if bars && done == 0 {
+			checkPublishScalingHits(b, c, only)
+		}
 		if subscribers && done == 0 {
 			if len(c.ch.State) != 1 || len(c.ch.Workspaces) != 1 {
 				b.Fatal("no initial subscriber snapshots")
@@ -90,6 +93,34 @@ func setupPublishScaling(b *testing.B, outputs int, subscribers, bars bool) *Cor
 		c.ch.Workspaces = make(chan domain.Workspaces, 1)
 	}
 	return c
+}
+
+// checkPublishScalingHits fails unless two consecutive flips of only reuse
+// each idle output's published scene (a whole-scene cache hit shares its
+// Separators storage). It runs with the timer stopped.
+func checkPublishScalingHits(b *testing.B, c *Core, only *screen) {
+	b.Helper()
+	var prev []domain.Scene
+	for range 2 {
+		if err := c.step(context.Background(), only); err != nil {
+			b.Fatal(err)
+		}
+		next := <-c.ch.Scenes
+		for i, sc := range c.screens {
+			if sc == only || prev == nil {
+				continue
+			}
+			if !c.staticSceneOutput(sc, nil) {
+				b.Fatalf("idle output %s is not cache eligible", sc.name())
+			}
+			was, now := prev[i], next[i]
+			if now.Output != sc.name() || len(now.Separators) == 0 || len(was.Separators) == 0 ||
+				now.Seq != was.Seq || &now.Separators[0] != &was.Separators[0] {
+				b.Fatalf("idle output %s missed the scene cache", sc.name())
+			}
+		}
+		prev = next
+	}
 }
 
 // publishScalingBars is one 20px top bar, with its exclusive zone, per output.

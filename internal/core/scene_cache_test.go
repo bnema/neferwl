@@ -560,3 +560,20 @@ func TestSceneCacheLayerKeyboardAndFullscreen(t *testing.T) {
 		require.Len(t, covered.Layers, 2, "the exclusive bar stays over fullscreen")
 	})
 }
+
+// Two shown layers with the same kind and Rect differ only by ID: swapping
+// their order changes Layers, so the snapshot must compare in order.
+func TestSceneCacheLayerOrderSwap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, warm, _ := warmSceneCacheComparison(t)
+		a := domain.LayerSurface{ID: 910, Layer: domain.LayerTop, Anchor: ports.AnchorTop, Width: 40, Height: 10, Output: "B"}
+		b := a
+		b.ID = 911
+		prev := setSceneCacheLayers(t, r, warm, "a then b", a, b)
+		require.Equal(t, []WindowID{a.ID, b.ID}, []WindowID{prev.Layers[0].ID, prev.Layers[1].ID})
+		require.Equal(t, prev.Layers[0].Rect, prev.Layers[1].Rect)
+		swapped := setSceneCacheLayers(t, r, prev, "b then a", b, a)
+		require.Equal(t, []WindowID{b.ID, a.ID}, []WindowID{swapped.Layers[0].ID, swapped.Layers[1].ID})
+		require.Equal(t, prev.TileInset, swapped.TileInset)
+	})
+}
