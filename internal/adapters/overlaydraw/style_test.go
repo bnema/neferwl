@@ -2,6 +2,7 @@ package overlaydraw
 
 import (
 	"image/color"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,28 @@ func TestDensitySize(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require.InDelta(t, tt.want, FontPixels(tt.w, tt.h, tt.mw, tt.mh, tt.scale, tt.logical), .00001)
 		})
+	}
+}
+
+func TestLuminanceMatchesFormula(t *testing.T) {
+	linear := func(v uint8) float64 {
+		x := float64(v) / 255
+		if x <= .04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+.055)/1.055, 2.4)
+	}
+	for i := range 256 {
+		v := uint8(i)
+		if got, want := linearSRGB[v], linear(v); math.Float64bits(got) != math.Float64bits(want) {
+			t.Fatalf("linear channel %d: got %.17g, want %.17g", v, got, want)
+		}
+		// Sweep all byte values independently through each weighted channel.
+		c := color.RGBA{R: v, G: v + 85, B: v + 170, A: 255}
+		want := .2126*linear(c.R) + .7152*linear(c.G) + .0722*linear(c.B)
+		if got := luminance(c); math.Float64bits(got) != math.Float64bits(want) {
+			t.Fatalf("luminance(%v): got %.17g, want %.17g", c, got, want)
+		}
 	}
 }
 

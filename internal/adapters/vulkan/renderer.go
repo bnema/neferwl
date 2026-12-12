@@ -108,9 +108,14 @@ type Renderer struct {
 	cursors [2]*cursorImage
 	// compose draws every frame (compose.go).
 	compose composer
-	// Scratch belongs to the renderer goroutine; neither slice is published.
+	// Scratch belongs to the renderer goroutine and is not published.
 	scratchDraws  []draw
 	scratchCovers []image.Rectangle
+	scratchRings  map[domain.WindowID]bool
+
+	scratchSepHeads map[domain.WindowID]int
+	scratchSepNext  []int
+
 	damage        damageRegion
 	damageSeen    map[domain.WindowID]bool
 	damageDrawn   map[domain.WindowID]heldWindow

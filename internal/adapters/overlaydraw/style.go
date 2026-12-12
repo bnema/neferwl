@@ -38,15 +38,22 @@ func parseColor(s string, fallback color.RGBA) color.RGBA {
 	return color.RGBA{uint8(n >> 16), uint8(n >> 8), uint8(n), 255}
 }
 
-func luminance(c color.RGBA) float64 {
-	linear := func(v uint8) float64 {
+// linearSRGB caches the sRGB transfer function for every 8-bit channel value.
+var linearSRGB = func() [256]float64 {
+	var table [256]float64
+	for v := range table {
 		x := float64(v) / 255
 		if x <= .04045 {
-			return x / 12.92
+			table[v] = x / 12.92
+		} else {
+			table[v] = math.Pow((x+.055)/1.055, 2.4)
 		}
-		return math.Pow((x+.055)/1.055, 2.4)
 	}
-	return .2126*linear(c.R) + .7152*linear(c.G) + .0722*linear(c.B)
+	return table
+}()
+
+func luminance(c color.RGBA) float64 {
+	return .2126*linearSRGB[c.R] + .7152*linearSRGB[c.G] + .0722*linearSRGB[c.B]
 }
 
 func contrast(a, b color.RGBA) float64 {

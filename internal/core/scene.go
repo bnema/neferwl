@@ -2,13 +2,23 @@ package core
 
 import (
 	"context"
-	"github.com/bnema/neferwl/internal/ports"
+	"slices"
 
 	"github.com/bnema/neferwl/internal/domain"
 )
 
-// sceneFor builds the scene of screen i and sends the configures it sizes.
-func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, capture *capView) (scene domain.Scene, err error) {
+// sceneFor updates clients, then builds the visual scene for screen i.
+func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, capture *capView) (domain.Scene, error) {
+	if err := c.configureScene(ctx, i, sc, capture); err != nil {
+		return domain.Scene{}, err
+	}
+	if only != nil && only != sc {
+		return c.reuseVisualScene(i, sc, only, capture), nil
+	}
+	return c.visualScene(i, sc, only, capture), nil
+}
+
+func (c *Core) visualScene(i int, sc *screen, only *screen, capture *capView) domain.Scene {
 	o := sc.mon.Output()
 	// view.frame is the viewport of the workspace on screen: the whole
 	// output unless it has a size override (never in the overview).
@@ -17,30 +27,22 @@ func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, ca
 	if view.frame != (Rect{W: o.W, H: o.H}) {
 		clip = view.frame
 	}
-	// layout is what is drawn; settled (same indexes) is where the
-	// windows are going, and alone sizes the configures.
-	layout, settled := sc.shown, sc.settledLayout
-	scene = domain.Scene{Security: c.security, Output: sc.name(), OutputWidth: o.W, OutputHeight: o.H, WorkspaceClip: clip, Scale: sc.scale, Transform: sc.transform, Off: sc.off, Background: c.cfg.Background.Color, Font: c.cfg.Font, FontGen: c.cfg.FontGen, Border: domain.Border{Radius: c.cfg.Border.Radius, Width: c.cfg.Border.Width, Active: c.cfg.Border.Active, Inactive: c.cfg.Border.Inactive}, Windows: make([]domain.SceneWindow, 0, len(layout)+len(c.popupOrder)+len(c.unmanagedOrder)+1), Layers: shownLayers(sc)}
+	layout := sc.shown
+	windowCap := len(layout) + len(c.popupOrder) + len(c.unmanagedOrder) + 1
+	reuseWindows := only != nil && only != sc
+	var windows []domain.SceneWindow
+	if reuseWindows {
+		sc.windowBuf = slices.Grow(sc.windowBuf[:0], windowCap)
+		windows = sc.windowBuf
+	} else {
+		windows = make([]domain.SceneWindow, 0, windowCap)
+	}
+	scene := domain.Scene{Security: c.security, Output: sc.name(), OutputWidth: o.W, OutputHeight: o.H, WorkspaceClip: clip, Scale: sc.scale, Transform: sc.transform, Off: sc.off, Background: c.cfg.Background.Color, Font: c.cfg.Font, FontGen: c.cfg.FontGen, Border: domain.Border{Radius: c.cfg.Border.Radius, Width: c.cfg.Border.Width, Active: c.cfg.Border.Active, Inactive: c.cfg.Border.Inactive}, Windows: windows, Layers: shownLayers(sc)}
 	if !sc.mon.previewing() {
 		// Tiles stop at the panels; the overview lays out previews over
 		// the whole output.
 		u := view.usable
 		scene.TileInset = domain.Insets{Top: u.Y, Left: u.X, Right: o.W - u.X - u.W, Bottom: o.H - u.Y - u.H}
-	}
-	var real map[WindowID]Placement
-	if sc.mon.previewing() {
-		// Local to this screen's build: reused, cleared each time.
-		if c.overviewReal == nil {
-			c.overviewReal = make(map[WindowID]Placement)
-		}
-		clear(c.overviewReal)
-		real = c.overviewReal
-		for w := range sc.mon.all() {
-			c.realBuf = w.AppendLayout(c.realBuf[:0])
-			for _, p := range c.realBuf {
-				real[p.ID] = p
-			}
-		}
 	}
 	scene.Dim = floatDim(layout, view, c.cfg.Floating.Dim)
 	if sc.mon.previewing() {
@@ -75,8 +77,7 @@ func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, ca
 	if !configured {
 		config.SDRExpandIntensity = domain.DefaultSDRExpandIntensity
 	}
-	for k, p := range layout {
-		ps := settled[k]
+	for _, p := range layout {
 		// Only the focused output has an activated window.
 		focused := p.Focused && i == c.focusScreen
 		sw := domain.SceneWindow{ID: p.ID, Rect: p.Rect, Focused: focused, Fullscreen: p.Fullscreen, Hidden: p.Hidden, Floating: p.Floating, Below: p.Below, Inset: p.Inset, Preview: p.Preview, Fade: p.Fade}
@@ -94,49 +95,8 @@ func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, ca
 			// A window fading out after it closed or hid: drawn, but
 			// hidden to everything else, its configures included.
 			sw.Hidden = false
-			scene.Windows = append(scene.Windows, sw)
-			// A window the workspace still holds (a hidden stash
-			// window) keeps its last configure: prune would forget it,
-			// and its next one would start from nothing. A closed one
-			// was forgotten at its unmap and stays so.
-			if w, _ := sc.mon.find(p.ID); w != nil {
-				c.configures.keep(p.ID)
-			}
-			continue
 		}
 		scene.Windows = append(scene.Windows, sw)
-		// A window a keep-focus output holds stays activated for its client.
-		t := configureTarget{output: sc.name(), view: view, focused: focused || p.ID == c.x11.held, captured: capture != nil && capture.window == p.ID}
-		if !p.Hidden && p.Preview == 0 {
-			// Only a sized configure needs the client size.
-			t.client, t.imposed = c.clientRect(ps), ps.Imposed
-		} else if t.captured && p.Hidden {
-			// A captured hidden window is sized like its capture.
-			t.client = capture.windowSz
-		} else if p.Preview > 0 && !p.Hidden {
-			if rp, ok := real[p.ID]; ok && !rp.Hidden {
-				t.realTiled = !rp.Floating
-				t.client = c.clientRect(rp)
-			}
-		}
-		cp, t := c.captureConfigure(sc, ps, t)
-		if v, send := c.configures.nextWithCapture(ps, t, cp); send {
-			v = c.configures.stamp(v)
-			if err := c.command(ctx, v); err != nil {
-				return domain.Scene{}, err
-			}
-			c.configures.mark(v)
-		}
-		if !p.Hidden && p.Preview == 0 && c.windows.lookup(p.ID).client.Positioned {
-			cr := c.clientRect(ps)
-			at := Rect{X: sc.x + cr.X, Y: sc.y + cr.Y}
-			if old, ok := c.placed[p.ID]; !ok || old != at {
-				if err := c.command(ctx, ports.PlaceWindow{ID: p.ID, X: at.X, Y: at.Y}); err != nil {
-					return domain.Scene{}, err
-				}
-				c.placed[p.ID] = at
-			}
-		}
 	}
 	scene.Windows = append(scene.Windows, c.scenePopups(sc)...)
 	scene.Windows = c.sceneUnmanaged(scene.Windows, sc)
@@ -145,6 +105,16 @@ func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, ca
 	if icon, ok := c.dataDragIconOn(i, sc); ok {
 		// The drag icon is over everything, popups and layers included.
 		scene.Windows = append(scene.Windows, icon)
+	}
+	if reuseWindows {
+		// Finish all window edits before choosing immutable storage. The
+		// scratch must not escape to the output or to capture.
+		sc.windowBuf = scene.Windows[:0]
+		if slices.Equal(scene.Windows, sc.last.Windows) {
+			scene.Windows = sc.last.Windows
+		} else {
+			scene.Windows = slices.Clone(scene.Windows)
+		}
 	}
 	scene.PositionHint = sc.positionHint.sample
 	scene.Flash = c.flashFor(sc)
@@ -190,5 +160,5 @@ func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, ca
 			scene.CaptureScene = c.captureWindowScene(capture, scene.Seq)
 		}
 	}
-	return scene, nil
+	return scene
 }
