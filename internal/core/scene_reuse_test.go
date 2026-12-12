@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
@@ -67,6 +68,84 @@ func TestNonFlippingSceneAndConfiguresMatchFullPublication(t *testing.T) {
 		r.checkFocusAndFullscreen(t, initial)
 		if !slices.Equal(initial.Windows, initialWindows) {
 			t.Fatal("later publication mutated the initial B windows")
+		}
+	})
+}
+
+func TestNonFlippingAnimatingSceneRetainedOnAFlip(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newSceneReuseComparison(t)
+		r.publish(t, "initial", nil)
+		for _, c := range []*Core{r.flip, r.full} {
+			for _, sc := range c.screens {
+				startRectMotions(c, sc, c.now())
+			}
+		}
+		before, commands := r.publish(t, "start animations", nil)
+		if !before.Animating || !r.flip.screens[0].last.Animating || len(commands) != 0 {
+			t.Fatalf("setup: expected both outputs animating without configures, got %+v", commands)
+		}
+		beforeA := r.flip.screens[0].last
+		beforeWindows := slices.Clone(before.Windows)
+
+		time.Sleep(16 * time.Millisecond)
+		flipped := stepScenes(t, r.flip, r.flip.screens[0])
+		if a := flipped["A"]; !a.Animating || a.Seq <= beforeA.Seq || a.SameAs(beforeA) {
+			t.Fatal("A did not advance on its flip")
+		}
+		assertReuseSceneRetained(t, "A flip with B animating", before, flipped["B"])
+		if !flipped["B"].Animating || !r.flip.screens[1].springing() {
+			t.Fatal("A's flip stopped B's animation")
+		}
+		if b := stepScenes(t, r.flip, r.flip.screens[1])["B"]; !b.Animating || b.Seq <= before.Seq || b.SameAs(before) {
+			t.Fatal("B did not advance on its own flip")
+		}
+		if commands := drainReuseConfigures(r.flipCommands); len(commands) != 0 {
+			t.Fatalf("animation frames changed settled configures: %+v", commands)
+		}
+		if !slices.Equal(before.Windows, beforeWindows) {
+			t.Fatal("later flips mutated the previous B windows")
+		}
+	})
+}
+
+func TestNonFlippingConfigureDeliveredFromOutboxAfterAFlip(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newSceneReuseComparison(t)
+		initial, commands := r.publish(t, "initial", nil)
+		target := assertReuseConfigure(t, commands, func(v ports.ConfigureWindow) bool {
+			return v.Output == "B" && v.Visible && !v.Activated && v.Width > 0 && v.Height > 0
+		})
+		// With the consumer backed up, B's unchanged state still needs a reply.
+		out := make(chan ports.ClientCommand, 1)
+		marker := ports.PointerFocus{}
+		out <- marker
+		r.flip.ch.Commands = out
+		for _, c := range []*Core{r.flip, r.full} {
+			c.configures.answer[target.ID] = true
+		}
+		got := publishReuseScenes(t, r.flip, r.flip.screens[0])[1]
+		want := publishReuseScenes(t, r.full, nil)[1]
+		assertReuseSceneRetained(t, "A flip with B configure queued", initial, got)
+		if !got.SameAs(want) || got.Seq != want.Seq || got.Animating != want.Animating {
+			t.Fatal("queued B configure changed the scene relative to full publication")
+		}
+		if backlog := r.flip.out.backlog(); backlog != 1 {
+			t.Fatalf("expected one queued configure, got backlog %d", backlog)
+		}
+		if cmd := <-out; cmd != marker {
+			t.Fatalf("queued configure displaced the earlier command: %+v", cmd)
+		}
+		if err := r.flip.out.flush(context.Background(), out, r.flip.out.pushed); err != nil {
+			t.Fatal(err)
+		}
+		gotCommands, wantCommands := drainReuseConfigures(out), drainReuseConfigures(r.fullCommands)
+		if len(gotCommands) != 1 || !slices.Equal(gotCommands, wantCommands) || gotCommands[0].Serial <= target.Serial {
+			t.Fatalf("expected one fresh B configure matching full publication: got %+v, want %+v", gotCommands, wantCommands)
+		}
+		target.Serial = gotCommands[0].Serial
+		if gotCommands[0] != target || r.flip.configures.sent[target.ID] != target || r.flip.configures.pending[target.ID] != target.Serial {
+			t.Fatalf("queued reply did not preserve B's configure or record its new serial: got %+v, want %+v", gotCommands[0], target)
 		}
 	})
 }
