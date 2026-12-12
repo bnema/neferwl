@@ -511,7 +511,10 @@ func (o *Output) commitFailed(err error, enabled *bool) bool {
 		if o.protected {
 			o.invalidateSecurity()
 		}
-		o.log.Warn().Err(err).Msg("commit refused")
+		// Expected around a VT switch: the output waits disabled for the
+		// seat; an enable refused this way is retried (refuseMaster warns
+		// when the retries run out).
+		o.log.Info().Err(err).Str("connector", o.conn.name).Msg("commit refused without DRM master")
 		*enabled = false
 		return true
 	}
