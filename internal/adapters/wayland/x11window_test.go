@@ -241,7 +241,7 @@ func TestX11WindowLifecycle(t *testing.T) {
 
 	// Configure and Place reach the X server as ConfigureWindow.
 	skip := len(p.requests())
-	r.commands <- ports.ConfigureWindow{ID: m.ID, Width: 640, Height: 360, Visible: true}
+	r.commands <- ports.ConfigureWindow{ID: m.ID, Width: 640, Height: 360, Demand: domain.RenderDisplayed}
 	cfg, skip := p.waitReq(skip, func(q x11Req) bool { return q.major == x11OpConfigureWindow && q.u32(4) == win })
 	if w := binary.LittleEndian.Uint32(cfg.raw[20:]); w != 640 {
 		t.Fatalf("configured width %d, want 640 (%x)", w, cfg.raw)
@@ -463,11 +463,11 @@ func noInhibit(t *testing.T, r *x11Rig) {
 func TestXwaylandKeyboardGrabThreeStates(t *testing.T) {
 	r, w, grab := grabRig(t)
 	// Windowed and focused: accepted, no effect.
-	r.commands <- ports.ConfigureWindow{ID: w, Width: 100, Height: 100, Visible: true}
+	r.commands <- ports.ConfigureWindow{ID: w, Width: 100, Height: 100, Demand: domain.RenderDisplayed}
 	r.commands <- ports.FocusWindow{ID: w}
 	noInhibit(t, r)
 	// Focused and fullscreen: inhibits.
-	r.commands <- ports.ConfigureWindow{ID: w, Width: 100, Height: 100, Visible: true, Fullscreen: true}
+	r.commands <- ports.ConfigureWindow{ID: w, Width: 100, Height: 100, Demand: domain.RenderDisplayed, Fullscreen: true}
 	if v := awaitEvent[ports.ShortcutsInhibit](t, r.events); v != (ports.ShortcutsInhibit{Window: w, Active: true}) {
 		t.Fatal(v)
 	}
@@ -653,7 +653,7 @@ func TestX11WindowEntersOneOutput(t *testing.T) {
 
 	// Straddling both outputs, configured on A.
 	r.commands <- ports.PlaceWindow{ID: m.ID, X: 1900, Y: 0}
-	r.commands <- ports.ConfigureWindow{ID: m.ID, Width: 200, Height: 100, Visible: true, Output: "A"}
+	r.commands <- ports.ConfigureWindow{ID: m.ID, Width: 200, Height: 100, Demand: domain.RenderDisplayed, Output: "A"}
 	r.waitOn(m.ID, "A")
 	if err := r.xc.Roundtrip(); err != nil {
 		t.Fatal(err)
@@ -679,7 +679,7 @@ func TestX11WindowEntersOneOutput(t *testing.T) {
 	})
 
 	// Moving to B leaves A and enters B once.
-	r.commands <- ports.ConfigureWindow{ID: m.ID, Width: 200, Height: 100, Visible: true, Output: "B"}
+	r.commands <- ports.ConfigureWindow{ID: m.ID, Width: 200, Height: 100, Demand: domain.RenderDisplayed, Output: "B"}
 	r.waitOn(m.ID, "B")
 	if err := r.xc.Roundtrip(); err != nil {
 		t.Fatal(err)

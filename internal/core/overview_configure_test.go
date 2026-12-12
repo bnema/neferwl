@@ -49,7 +49,7 @@ func TestOverviewNeighborPreviewKeepsHiddenConfigureSize(t *testing.T) {
 		}
 		m.Focus(0)
 		publish() // the workspace is hidden on the output
-		if c.configures.sent[2].Visible {
+		if c.configures.sent[2].Demand.Displayed() {
 			t.Fatal("neighbor was not hidden before overview")
 		}
 		m.ToggleOverview()

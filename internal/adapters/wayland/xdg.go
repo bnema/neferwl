@@ -256,7 +256,7 @@ func toplevelStates(c ports.ConfigureWindow, version int32, maximize bool) []byt
 	if c.Activated {
 		add(xdgshell.ToplevelStateActivated)
 	}
-	if !c.Visible && !c.Captured && version >= 6 {
+	if c.Demand.Suspended() && version >= 6 {
 		add(xdgshell.ToplevelStateSuspended)
 	}
 	if !strictSize(c) {

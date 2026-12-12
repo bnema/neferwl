@@ -39,7 +39,7 @@ func paceFixture(t *testing.T) (*Server, *surface) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = unix.Close(s.paceFD) })
-	w := &window{hasLast: true, last: ports.ConfigureWindow{Output: "DP-2", Visible: true}}
+	w := &window{hasLast: true, last: ports.ConfigureWindow{Output: "DP-2", Demand: domain.RenderDisplayed}}
 	surf := &surface{server: s, xdg: &xdgSurface{window: w}}
 	surf.next.callbacks = []*wayland.Callback{new(wayland.Callback)}
 	return s, surf

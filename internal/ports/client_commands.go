@@ -45,13 +45,10 @@ type ConfigureWindow struct {
 	// Output is the output the window belongs to, kept while it is not
 	// visible (scale, foreign toplevel).
 	Output string
-	// Visible is set while part of the window is on its output: not on a
-	// hidden workspace, scrolled off, behind a maximized column or a
-	// hidden float. An invisible window is suspended and throttled.
-	Visible bool
-	// Captured marks a window drawn only for a capture session (its
-	// workspace is not on screen): Visible stays the physical truth.
-	Captured bool
+	// Demand is who needs the window's frames: displayed while part of it
+	// is on a powered-on output of an unlocked session, capture-only while
+	// only a capture session draws it, suspended (throttled) otherwise.
+	Demand domain.RenderDemand
 }
 
 func (ConfigureWindow) clientCommand() {}

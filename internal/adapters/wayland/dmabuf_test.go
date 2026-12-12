@@ -410,7 +410,7 @@ func TestDMABufScanoutTranche(t *testing.T) {
 		t.Fatalf("tiled window: %+v", r)
 	}
 	formats <- domain.OutputFormats{Output: "HEADLESS-1", Device: 7, Formats: []domain.DMABufFormat{tiled}}
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 1920, Height: 1080, Fullscreen: true, Output: "HEADLESS-1", Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 1920, Height: 1080, Fullscreen: true, Output: "HEADLESS-1", Demand: domain.RenderDisplayed}
 	r := h.next("fullscreen")
 	for len(r.tranches) == 1 { // the formats may land after the configure
 		if r.tables != 0 || r.mainDevices != 0 {
@@ -426,23 +426,23 @@ func TestDMABufScanoutTranche(t *testing.T) {
 	if r := h.next("hidden"); len(r.tranches) != 1 || r.tables != 0 {
 		t.Fatalf("hidden fullscreen: %+v", r)
 	}
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 1920, Height: 1080, Fullscreen: true, Output: "HEADLESS-1", Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 1920, Height: 1080, Fullscreen: true, Output: "HEADLESS-1", Demand: domain.RenderDisplayed}
 	if r := h.next("shown again"); len(r.tranches) != 2 || r.tranches[0].flags != scanout || r.tables != 0 {
 		t.Fatalf("shown fullscreen: %+v", r)
 	}
 	// Fullscreen on another output: its formats (none) apply at once.
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 1920, Height: 1080, Fullscreen: true, Output: "OTHER-1", Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 1920, Height: 1080, Fullscreen: true, Output: "OTHER-1", Demand: domain.RenderDisplayed}
 	if r := h.next("other output"); len(r.tranches) != 1 || r.tables != 0 {
 		t.Fatalf("moved output: %+v", r)
 	}
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 800, Height: 600, Output: "HEADLESS-1", Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 800, Height: 600, Output: "HEADLESS-1", Demand: domain.RenderDisplayed}
 	if r := h.next("tiled again"); len(r.tranches) != 1 || r.tranches[0].flags != sampling || r.tables != 0 {
 		t.Fatalf("left fullscreen: %+v", r)
 	}
 	// A destroyed feedback gets nothing more (a protocol error would
 	// kill the connection) and leaves the server's list.
 	requestProtocol(t, c, fb, linuxdmabuf.ZwpLinuxDmabufFeedbackV1RequestDestroy)
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 1920, Height: 1080, Fullscreen: true, Output: "HEADLESS-1", Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 1920, Height: 1080, Fullscreen: true, Output: "HEADLESS-1", Demand: domain.RenderDisplayed}
 	formats <- domain.OutputFormats{Output: "HEADLESS-1", Device: 7}
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
@@ -468,7 +468,7 @@ func TestDMABufFeedbackV4(t *testing.T) {
 	}
 	check("initial", h.next("initial"), 1)
 	h.formats <- domain.OutputFormats{Output: "HEADLESS-1", Device: 7, Formats: []domain.DMABufFormat{tiled}}
-	h.commands <- ports.ConfigureWindow{ID: h.w.ID, Width: 1920, Height: 1080, Fullscreen: true, Output: "HEADLESS-1", Visible: true}
+	h.commands <- ports.ConfigureWindow{ID: h.w.ID, Width: 1920, Height: 1080, Fullscreen: true, Output: "HEADLESS-1", Demand: domain.RenderDisplayed}
 	r := h.next("fullscreen")
 	for len(r.tranches) == 1 { // the formats may land after the configure
 		check("fullscreen before formats", r, 1)
@@ -494,7 +494,7 @@ func testDMABufGlobal(s *Server, f domain.OutputFormats) *dmabufGlobal {
 
 func TestFullscreenOutput(t *testing.T) {
 	windowSurface := func(mod func(*window)) *surface {
-		w := &window{hasLast: true, last: ports.ConfigureWindow{Fullscreen: true, Output: "DP-2", Visible: true}}
+		w := &window{hasLast: true, last: ports.ConfigureWindow{Fullscreen: true, Output: "DP-2", Demand: domain.RenderDisplayed}}
 		mod(w)
 		return &surface{xdg: &xdgSurface{window: w}}
 	}
@@ -505,11 +505,11 @@ func TestFullscreenOutput(t *testing.T) {
 		ok   bool
 	}{
 		{"nil", nil, "", false},
-		{"destroyed", &surface{destroyed: true, xdg: &xdgSurface{window: &window{hasLast: true, last: ports.ConfigureWindow{Fullscreen: true, Visible: true}}}}, "", false},
+		{"destroyed", &surface{destroyed: true, xdg: &xdgSurface{window: &window{hasLast: true, last: ports.ConfigureWindow{Fullscreen: true, Demand: domain.RenderDisplayed}}}}, "", false},
 		{"no window", &surface{xdg: &xdgSurface{}}, "", false},
 		{"not configured", windowSurface(func(w *window) { w.hasLast = false }), "", false},
 		{"not fullscreen", windowSurface(func(w *window) { w.last.Fullscreen = false }), "", false},
-		{"invisible", windowSurface(func(w *window) { w.last.Visible = false }), "", false},
+		{"invisible", windowSurface(func(w *window) { w.last.Demand = domain.RenderSuspended }), "", false},
 		{"visible fullscreen", windowSurface(func(*window) {}), "DP-2", true},
 	}
 	g := testDMABufGlobal(&Server{}, domain.OutputFormats{Output: "DP-2", Formats: []domain.DMABufFormat{linearARGB}})
@@ -523,18 +523,18 @@ func TestFullscreenOutput(t *testing.T) {
 }
 
 func TestInvisibleScanoutOffer(t *testing.T) {
-	w := &window{hasLast: true, last: ports.ConfigureWindow{Fullscreen: true, Output: "DP-2", Visible: true}}
+	w := &window{hasLast: true, last: ports.ConfigureWindow{Fullscreen: true, Output: "DP-2", Demand: domain.RenderDisplayed}}
 	surf := &surface{xdg: &xdgSurface{window: w}}
 	s := &Server{}
 	g := testDMABufGlobal(s, domain.OutputFormats{Output: "DP-2", Formats: []domain.DMABufFormat{linearARGB}})
 	if _, ok := g.scanoutFor(surf); !ok {
 		t.Fatal("no visible scanout")
 	}
-	w.last.Visible = false
+	w.last.Demand = domain.RenderSuspended
 	if _, ok := g.scanoutFor(surf); ok {
 		t.Fatal("invisible scanout offered")
 	}
-	w.last.Visible = true
+	w.last.Demand = domain.RenderDisplayed
 	if _, ok := g.scanoutFor(surf); !ok {
 		t.Fatal("scanout not restored")
 	}
@@ -543,7 +543,7 @@ func TestInvisibleScanoutOffer(t *testing.T) {
 // A popup's feedback follows its toplevel: resent with it, and on its
 // output's format changes.
 func TestPopupFeedbackFollowsToplevel(t *testing.T) {
-	topWin := &window{hasLast: true, last: ports.ConfigureWindow{Fullscreen: true, Output: "DP-2", Visible: true}}
+	topWin := &window{hasLast: true, last: ports.ConfigureWindow{Fullscreen: true, Output: "DP-2", Demand: domain.RenderDisplayed}}
 	top := &surface{xdg: &xdgSurface{window: topWin}}
 	topWin.xdg = top.xdg
 	top.xdg.surface = top
@@ -559,7 +559,7 @@ func TestPopupFeedbackFollowsToplevel(t *testing.T) {
 	if _, ok := g.scanoutFor(pop); !ok {
 		t.Fatal("popup of a visible fullscreen window has no offer")
 	}
-	topWin.last.Visible = false
+	topWin.last.Demand = domain.RenderSuspended
 	if _, ok := g.scanoutFor(pop); ok {
 		t.Fatal("popup of an invisible window keeps its offer")
 	}

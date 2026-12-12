@@ -89,7 +89,7 @@ func (r *maximizedRig) sync(t *testing.T) {
 func (r *maximizedRig) configure(t *testing.T, serial uint64) {
 	t.Helper()
 	if !r.s.display.Do(func() {
-		r.s.apply(ports.ConfigureWindow{ID: r.id, Serial: serial, Width: 2, Height: 2, Floating: true, Imposed: true, Output: "HEADLESS-1", Visible: true})
+		r.s.apply(ports.ConfigureWindow{ID: r.id, Serial: serial, Width: 2, Height: 2, Floating: true, Imposed: true, Output: "HEADLESS-1", Demand: domain.RenderDisplayed})
 	}) {
 		t.Fatal("server stopped")
 	}
@@ -218,7 +218,7 @@ func TestOutputResizeSkipsX11Tile(t *testing.T) {
 	r.pair(x11Win, x11Serial)
 	m := awaitEvent[ports.WindowMapped](t, r.events)
 	onDisplay(t, r.s, func() {
-		r.s.apply(ports.ConfigureWindow{ID: m.ID, Serial: 1, Width: 1, Height: 1, Output: "HEADLESS-1", Visible: true})
+		r.s.apply(ports.ConfigureWindow{ID: m.ID, Serial: 1, Width: 1, Height: 1, Output: "HEADLESS-1", Demand: domain.RenderDisplayed})
 		r.s.setOutputs(ports.SetOutputs{Outputs: domain.Layout{{Info: domain.OutputInfo{Name: "HEADLESS-1", Width: 1, Height: 1}, Width: 1, Height: 1, Scale: 1}}, Focused: "HEADLESS-1"})
 	})
 }

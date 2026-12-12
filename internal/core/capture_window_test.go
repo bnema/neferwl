@@ -40,8 +40,8 @@ func TestCaptureWindowSession(t *testing.T) {
 		r.client <- ports.WorkspaceActivate{IDs: []uint64{ws[1].ID}}
 		for {
 			v := r.configureOf(t, 1)
-			if !v.Visible {
-				if !v.Captured || v.Width != st.Rect.W {
+			if !v.Demand.Displayed() {
+				if v.Demand != domain.RenderCaptureOnly || v.Width != st.Rect.W {
 					t.Fatalf("hidden captured window %+v", v)
 				}
 				break
@@ -109,7 +109,7 @@ func TestCaptureWindowHiddenReflow(t *testing.T) {
 		before := r.state(t)
 		r.client <- ports.WorkspaceActivate{IDs: []uint64{ws[1].ID}}
 		for {
-			if v := r.configureOf(t, 1); !v.Visible {
+			if v := r.configureOf(t, 1); !v.Demand.Displayed() {
 				break
 			}
 		}
@@ -123,7 +123,7 @@ func TestCaptureWindowHiddenReflow(t *testing.T) {
 		for {
 			v := r.configureOf(t, 1)
 			if v.Width == after.Rect.W && v.Height == after.Rect.H {
-				if v.Visible || !v.Captured {
+				if v.Demand.Displayed() || v.Demand != domain.RenderCaptureOnly {
 					t.Fatalf("reflowed hidden window %+v", v)
 				}
 				return

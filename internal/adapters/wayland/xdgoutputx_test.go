@@ -272,7 +272,7 @@ func TestPrivateOutputSurfaceMembershipAcrossExclusion(t *testing.T) {
 	r.surfaceProxy = func(id uint32) wlturbo.Proxy { p := &eventLog{events: events}; p.SetID(id); return p }
 	r.pair(win, x11Serial)
 	m := awaitEvent[ports.WindowMapped](t, r.events)
-	r.commands <- ports.ConfigureWindow{ID: m.ID, Width: 200, Height: 100, Visible: true, Output: "B"}
+	r.commands <- ports.ConfigureWindow{ID: m.ID, Width: 200, Height: 100, Demand: domain.RenderDisplayed, Output: "B"}
 	r.waitOn(m.ID, "B")
 	roundtrip(t, r.xc)
 	count := func() (enter, leave int) {

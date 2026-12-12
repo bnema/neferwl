@@ -403,7 +403,7 @@ func TestInvisibleFifoPeriod(t *testing.T) {
 	if _, _ = s.tickFifo(now.Add(100*time.Millisecond), map[string]bool{"DP-2": true}); !surf.barrier || s.outputPeriod(s.fifoOutput(surf)) != time.Second {
 		t.Fatalf("hidden barrier cleared or period wrong: %v %v", surf.barrier, s.outputPeriod(s.fifoOutput(surf)))
 	}
-	w.last.Visible = true
+	w.last.Demand = domain.RenderDisplayed
 	if _, waiting := s.tickFifo(now.Add(101*time.Millisecond), nil); surf.barrier || waiting {
 		t.Fatalf("visible barrier not resumed: %v waiting %v", surf.barrier, waiting)
 	}

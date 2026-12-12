@@ -49,7 +49,7 @@ func TestConfigureVisible(t *testing.T) {
 			}
 			for id, vis := range want {
 				v := sent[id]
-				if v.Visible != vis || v.Output == "" || v.Width <= 0 {
+				if v.Demand.Displayed() != vis || v.Output == "" || v.Width <= 0 {
 					t.Fatalf("window %d: %+v, want visible %v", id, v, vis)
 				}
 				if state[id] != vis {
@@ -83,7 +83,7 @@ func TestConfigureVisible(t *testing.T) {
 		// once, sized by the client.
 		m.Workspaces[1].AddWindow(3)
 		publish()
-		if v, ok := sent[3]; !ok || v.Visible || v.Width != 0 || v.Output != "OUT-1" {
+		if v, ok := sent[3]; !ok || v.Demand.Displayed() || v.Width != 0 || v.Output != "OUT-1" {
 			t.Fatalf("hidden map: %+v %v", v, ok)
 		}
 		// A column scrolled off takes its popups off screen with it.

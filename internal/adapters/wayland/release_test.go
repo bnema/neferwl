@@ -200,7 +200,7 @@ func TestInvisibleWindowBufferHeldUntilReport(t *testing.T) {
 			t.Fatalf("configure not applied: %+v", v)
 		}
 	}
-	configure(ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: "HEADLESS-1", Visible: true})
+	configure(ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: "HEADLESS-1", Demand: domain.RenderDisplayed})
 	b, other := shmBuffer(t, c), shmBuffer(t, c)
 	attach := func(buf uint32) {
 		requestProtocol(t, c, root, wayland.SurfaceRequestAttach, buf, int32(0), int32(0))
@@ -241,7 +241,7 @@ func TestHeldBufferRequeuedBeforeOutputAck(t *testing.T) {
 	s, events, commands, contents, dir := contentServer(t)
 	c := protocolClient(t, s, dir)
 	w, root, _ := surfaceMapper(t, c, events)()
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: "HEADLESS-1", Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: "HEADLESS-1", Demand: domain.RenderDisplayed}
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}

@@ -63,7 +63,7 @@ func awaitFrame(t *testing.T, c *wlturbo.Display, p *frameDoneProxy) uint32 {
 // placeWindow puts the window on an output and waits until wayland applied it.
 func placeWindow(t *testing.T, s *Server, commands chan<- ports.ClientCommand, w ports.WindowMapped, output string) {
 	t.Helper()
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: output, Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: output, Demand: domain.RenderDisplayed}
 	flushCommands(t, s, commands)
 	var got string
 	s.display.Do(func() { got = s.frameOutput(s.windows[w.ID].xdg.surface) })

@@ -395,7 +395,7 @@ func warmSceneCacheComparison(t *testing.T) (sceneReuseComparison, domain.Scene,
 	r := newSceneReuseComparison(t)
 	_, commands := r.publish(t, "initial", nil)
 	target := assertReuseConfigure(t, commands, func(v ports.ConfigureWindow) bool {
-		return v.Output == "B" && v.Visible && !v.Activated && v.Width > 0 && v.Height > 0
+		return v.Output == "B" && v.Demand.Displayed() && !v.Activated && v.Width > 0 && v.Height > 0
 	})
 	warm, _ := r.publish(t, "populate cache", r.flip.screens[0])
 	hit, _ := r.publish(t, "warm hit", r.flip.screens[0])

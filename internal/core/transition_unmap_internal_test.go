@@ -440,7 +440,7 @@ func TestUnmapThenRemapDuringFade(t *testing.T) {
 				got = append(got, v)
 			}
 		}
-		if len(got) != 1 || got[0].Width != settled.Rect.W || !got[0].Visible {
+		if len(got) != 1 || got[0].Width != settled.Rect.W || !got[0].Demand.Displayed() {
 			t.Fatalf("configures of the remapped window: %+v, want one to %+v", got, settled.Rect)
 		}
 		ic.now = ic.now.Add(5 * time.Second)

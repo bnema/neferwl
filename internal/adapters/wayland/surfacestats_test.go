@@ -120,7 +120,10 @@ func TestSurfaceStallUnseenIsDebug(t *testing.T) {
 				var out bytes.Buffer
 				srv := &Server{log: zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &out}).WithField("component", "wayland"), syncWait: &syncWaiter{}, fifoSurfaces: map[*surface]struct{}{}, lastFlip: map[string]time.Time{}, outputsOff: map[string]bool{"DP-1": tc.off}}
 				win := &window{id: 42, mapped: true, hasLast: true}
-				win.last.Output, win.last.Visible = "DP-1", tc.visible
+				win.last.Output = "DP-1"
+				if tc.visible {
+					win.last.Demand = domain.RenderDisplayed
+				}
 				if tc.override {
 					// Its origin is on DP-1, which is off; it also crosses DP-2.
 					win.x11 = &x11Window{override: true, rect: domain.Rect{X: 4, Y: 0, W: 8, H: 8}}
@@ -148,7 +151,7 @@ func TestSurfaceStallUnseenIsDebug(t *testing.T) {
 				out.Reset()
 				// Shown again: power on and make visible.
 				srv.outputsOff = map[string]bool{}
-				win.last.Visible = true
+				win.last.Demand = domain.RenderDisplayed
 				srv.tickFifo(time.Now(), nil)
 				srv.tickFifo(time.Now(), nil)
 				if got := stallLevels(t, &out); !slices.Equal(got, tc.shown) {

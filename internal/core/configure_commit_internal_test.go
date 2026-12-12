@@ -6,6 +6,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )
 
@@ -55,8 +56,8 @@ func TestConfigureCommitPending(t *testing.T) {
 
 func TestConfigurePendingVisibilityAndOrder(t *testing.T) {
 	c := &Core{configures: newConfigures()}
-	c.configures.mark(ports.ConfigureWindow{ID: 3, Visible: true})
-	c.configures.mark(ports.ConfigureWindow{ID: 1, Captured: true})
+	c.configures.mark(ports.ConfigureWindow{ID: 3, Demand: domain.RenderDisplayed})
+	c.configures.mark(ports.ConfigureWindow{ID: 1, Demand: domain.RenderCaptureOnly})
 	c.configures.mark(ports.ConfigureWindow{ID: 2})
 	if !slices.Equal(c.pendingConfigures(), []WindowID{1, 3}) {
 		t.Fatalf("pending %v", c.pendingConfigures())

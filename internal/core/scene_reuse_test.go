@@ -59,7 +59,7 @@ func TestNonFlippingSceneAndConfiguresMatchFullPublication(t *testing.T) {
 			t.Fatal("setup: expected A focused")
 		}
 		target := assertReuseConfigure(t, commands, func(v ports.ConfigureWindow) bool {
-			return v.Output == "B" && v.Visible && !v.Activated && v.Width > 0 && v.Height > 0
+			return v.Output == "B" && v.Demand.Displayed() && !v.Activated && v.Width > 0 && v.Height > 0
 		})
 		initialWindows := slices.Clone(initial.Windows)
 
@@ -114,7 +114,7 @@ func TestNonFlippingConfigureDeliveredFromOutboxAfterAFlip(t *testing.T) {
 		r := newSceneReuseComparison(t)
 		initial, commands := r.publish(t, "initial", nil)
 		target := assertReuseConfigure(t, commands, func(v ports.ConfigureWindow) bool {
-			return v.Output == "B" && v.Visible && !v.Activated && v.Width > 0 && v.Height > 0
+			return v.Output == "B" && v.Demand.Displayed() && !v.Activated && v.Width > 0 && v.Height > 0
 		})
 		// With the consumer backed up, B's unchanged state still needs a reply.
 		out := make(chan ports.ClientCommand, 1)
@@ -215,7 +215,7 @@ func (r sceneReuseComparison) checkFocusAndFullscreen(t *testing.T, initial doma
 	}
 	focused, commands := r.publish(t, "focus B", r.flip.screens[0])
 	active := assertReuseConfigure(t, commands, func(v ports.ConfigureWindow) bool {
-		return v.Output == "B" && v.Activated && v.Visible && !v.Fullscreen
+		return v.Output == "B" && v.Activated && v.Demand.Displayed() && !v.Fullscreen
 	})
 	assertReuseWindowChanged(t, initial, focused, active.ID, false)
 	focusedWindows := slices.Clone(focused.Windows)
@@ -226,7 +226,7 @@ func (r sceneReuseComparison) checkFocusAndFullscreen(t *testing.T, initial doma
 	fullscreen, commands := r.publish(t, "fullscreen B", r.flip.screens[0])
 	assertReuseWindowChanged(t, focused, fullscreen, active.ID, true)
 	assertReuseConfigure(t, commands, func(v ports.ConfigureWindow) bool {
-		return v.Output == "B" && v.ID == active.ID && v.Activated && v.Visible && v.Fullscreen &&
+		return v.Output == "B" && v.ID == active.ID && v.Activated && v.Demand.Displayed() && v.Fullscreen &&
 			v.Width == fullscreen.OutputWidth && v.Height == fullscreen.OutputHeight
 	})
 	if !slices.Equal(focused.Windows, focusedWindows) {

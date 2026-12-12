@@ -100,7 +100,7 @@ func testPresentationFeedback(t *testing.T, version uint32, variable, async bool
 	c := protocolClient(t, s, dir)
 	w, surf, xdg := surfaceMapper(t, c, events)()
 	registerProtocol(t, c, xdg)
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: "HEADLESS-1", Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: "HEADLESS-1", Demand: domain.RenderDisplayed}
 	flushCommands(t, s, commands)
 	s.display.Do(func() {
 		if s.frameOutput(s.windows[w.ID].xdg.surface) == "" {
@@ -175,17 +175,17 @@ func testPresentationFeedback(t *testing.T, version uint32, variable, async bool
 	// With no flip, hiding must discard a waiting feedback immediately.
 	hidden := feedback()
 	commit()
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: "HEADLESS-1", Visible: false}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: "HEADLESS-1", Demand: domain.RenderSuspended}
 	if ev := answer(hidden, "hidden without flip"); !ev.discarded {
 		t.Fatalf("hidden feedback: %+v", ev)
 	}
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: "HEADLESS-1", Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 100, Height: 100, Output: "HEADLESS-1", Demand: domain.RenderDisplayed}
 	// Wait for the resume before committing the next feedback: the command
 	// goroutine applies it in its own display round trip, which an empty Do
 	// here may overtake.
 	flushCommands(t, s, commands)
 	s.display.Do(func() {
-		if !s.windows[w.ID].last.Visible {
+		if !s.windows[w.ID].last.Demand.Displayed() {
 			t.Error("resume not applied")
 		}
 	})

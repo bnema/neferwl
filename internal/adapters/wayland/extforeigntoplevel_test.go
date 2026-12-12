@@ -11,9 +11,9 @@ import (
 	source "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
 
+	"bnema.dev/wlturbo"
 	xdgshell "github.com/bnema/go-wayland-bindings/server/xdgshell"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/wlturbo"
 )
 
 // extListEvents registers a handle proxy for each announced toplevel.
@@ -109,7 +109,7 @@ func TestWindowCaptureSource(t *testing.T) {
 	cc := h.client(t)
 	win, surf, xdg := surfaceMapper(t, cc.c, h.events)()
 	registerProtocol(t, cc.c, xdg)
-	h.send(ports.ConfigureWindow{ID: win.ID, Width: 3, Height: 2, Output: "HEADLESS-1", Visible: true})
+	h.send(ports.ConfigureWindow{ID: win.ID, Width: 3, Height: 2, Output: "HEADLESS-1", Demand: domain.RenderDisplayed})
 	h.settle(t, cc)
 
 	list := bindProtocol(t, cc.c, "ext_foreign_toplevel_list_v1")

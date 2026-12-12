@@ -1,11 +1,13 @@
 package wayland
 
 import (
-	"bnema.dev/wlturbo"
 	"encoding/binary"
-	"github.com/bnema/neferwl/internal/ports"
 	"testing"
 	"time"
+
+	"bnema.dev/wlturbo"
+	"github.com/bnema/neferwl/internal/domain"
+	"github.com/bnema/neferwl/internal/ports"
 
 	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/go-wayland-bindings/server/xdgshell"
@@ -66,7 +68,7 @@ func TestInitialFullscreenConfigure(t *testing.T) {
 		t.Fatal("pre-map request lost")
 	}
 	<-configs // bootstrap configure has no core placement yet
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 800, Height: 600, Fullscreen: w.Fullscreen, Activated: true, Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 800, Height: 600, Fullscreen: w.Fullscreen, Activated: true, Demand: domain.RenderDisplayed}
 	done := make(chan error, 1)
 	go func() {
 		for {

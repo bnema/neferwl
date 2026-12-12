@@ -90,7 +90,7 @@ func TestDueFrames(t *testing.T) {
 func TestInvisibleFramePacingAndMigration(t *testing.T) {
 	out := &output{place: domain.OutputPlacement{Info: domain.OutputInfo{Name: "DP-2", RefreshMilli: 60000}}}
 	s := &Server{outputs: []*output{out}, awaiting: map[string][]*wayland.Callback{}, frameDue: map[string]time.Time{}}
-	w := &window{hasLast: true, last: ports.ConfigureWindow{Output: "DP-2", Visible: true}}
+	w := &window{hasLast: true, last: ports.ConfigureWindow{Output: "DP-2", Demand: domain.RenderDisplayed}}
 	root := &surface{xdg: &xdgSurface{window: w}}
 	child := &surface{sub: subState{parent: root}}
 	cursor := &surface{}
@@ -98,7 +98,7 @@ func TestInvisibleFramePacingAndMigration(t *testing.T) {
 	a, b := new(wayland.Callback), new(wayland.Callback)
 	s.queueFrames(child, []*wayland.Callback{a})
 	s.queueFrames(cursor, []*wayland.Callback{b})
-	w.last.Visible = false
+	w.last.Demand = domain.RenderSuspended
 	s.relocateCallbacks(root)
 	if len(s.awaiting[suspendedFrameQueue]) != 1 || len(s.awaiting["DP-2"]) != 0 || len(s.awaiting[""]) != 1 || s.frameOutput(child) != suspendedFrameQueue {
 		t.Fatalf("migration: %+v", s.awaiting)
@@ -116,7 +116,7 @@ func TestInvisibleFramePacingAndMigration(t *testing.T) {
 	if slices.Contains(fire, suspendedFrameQueue) || !slices.Contains(fire, "") || wait != 980*time.Millisecond {
 		t.Fatalf("20ms: fire %v wait %v", fire, wait)
 	}
-	w.last.Visible = true
+	w.last.Demand = domain.RenderDisplayed
 	s.relocateCallbacks(root)
 	fire, _, _ = s.dueFrames(now.Add(21*time.Millisecond), nil)
 	if !slices.Contains(fire, "DP-2") || len(s.awaiting[suspendedFrameQueue]) != 0 {
@@ -130,11 +130,11 @@ func TestInvisibleFramePacingAndMigration(t *testing.T) {
 func TestCapturedWindowKeepsOutputFramePacing(t *testing.T) {
 	out := &output{place: domain.OutputPlacement{Info: domain.OutputInfo{Name: "DP-2", RefreshMilli: 60000}}}
 	s := &Server{outputs: []*output{out}, awaiting: map[string][]*wayland.Callback{}, frameDue: map[string]time.Time{}}
-	w := &window{hasLast: true, last: ports.ConfigureWindow{Output: "DP-2", Visible: true}}
+	w := &window{hasLast: true, last: ports.ConfigureWindow{Output: "DP-2", Demand: domain.RenderDisplayed}}
 	root := &surface{xdg: &xdgSurface{window: w}}
 	a := new(wayland.Callback)
 	s.queueFrames(root, []*wayland.Callback{a})
-	w.last = ports.ConfigureWindow{Output: "DP-2", Captured: true}
+	w.last = ports.ConfigureWindow{Output: "DP-2", Demand: domain.RenderCaptureOnly}
 	s.relocateCallbacks(root)
 	if !s.invisible(root) || s.suspended(root) || s.frameOutput(root) != "DP-2" || len(s.awaiting["DP-2"]) != 1 || len(s.awaiting[suspendedFrameQueue]) != 0 {
 		t.Fatalf("captured: invisible %v suspended %v queues %+v", s.invisible(root), s.suspended(root), s.awaiting)
@@ -151,15 +151,15 @@ func TestCapturedWindowKeepsOutputFramePacing(t *testing.T) {
 func TestRelocateCallbacksClearsFilteredTail(t *testing.T) {
 	out := &output{place: domain.OutputPlacement{Info: domain.OutputInfo{Name: "DP-2", RefreshMilli: 60000}}}
 	s := &Server{outputs: []*output{out}, awaiting: map[string][]*wayland.Callback{}, frameDue: map[string]time.Time{}}
-	hidden := &window{hasLast: true, last: ports.ConfigureWindow{Output: "DP-2", Visible: true}}
-	shown := &window{hasLast: true, last: ports.ConfigureWindow{Output: "DP-2", Visible: true}}
+	hidden := &window{hasLast: true, last: ports.ConfigureWindow{Output: "DP-2", Demand: domain.RenderDisplayed}}
+	shown := &window{hasLast: true, last: ports.ConfigureWindow{Output: "DP-2", Demand: domain.RenderDisplayed}}
 	root := &surface{xdg: &xdgSurface{window: hidden}}
 	other := &surface{xdg: &xdgSurface{window: shown}}
 	moving, staying := new(wayland.Callback), new(wayland.Callback)
 	s.queueFrames(root, []*wayland.Callback{moving})
 	s.queueFrames(other, []*wayland.Callback{staying})
 	before := s.awaiting["DP-2"]
-	hidden.last.Visible = false
+	hidden.last.Demand = domain.RenderSuspended
 	s.relocateCallbacks(root)
 	kept := s.awaiting["DP-2"]
 	if len(kept) != 1 || kept[0] != staying || len(s.awaiting[suspendedFrameQueue]) != 1 {

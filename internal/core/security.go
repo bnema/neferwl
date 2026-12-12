@@ -30,6 +30,8 @@ func (c *Core) syncSecurity() bool {
 		return false
 	}
 	c.security = state
+	// The display drops configures queued under the old epoch.
+	c.configures.epochChanged()
 	clear(c.virtualButtons)
 	c.osd.shown, c.osd.pinned = false, false
 	c.helpHide()
@@ -225,6 +227,9 @@ func (c *Core) publishProtected(ctx context.Context) error {
 	if err := c.syncFocus(ctx, focus); err != nil {
 		return err
 	}
+	if err := c.suspendWindows(ctx); err != nil {
+		return err
+	}
 	// No X11 window is active under the lock.
 	c.x11.held = 0
 	if err := c.syncX11Active(ctx, 0); err != nil {
@@ -243,6 +248,49 @@ func (c *Core) publishProtected(ctx context.Context) error {
 	latest(c.ch.Scenes, scenes)
 	c.publishState()
 	c.publishWorkspaces()
+	return nil
+}
+
+// suspendWindows tells every window that nothing draws it: the lock surface
+// covers every output, so games and videos stop rendering for nobody. A
+// window mapped under the lock is configured for its place too, suspended
+// from its first configure. Unlock re-sends each window its configure
+// (epochChanged).
+func (c *Core) suspendWindows(ctx context.Context) error {
+	for _, sc := range c.screens {
+		if sc.name() == "" {
+			continue
+		}
+		view := sc.mon.viewport()
+		// layoutBuf is scratch here: the protected scene keeps no layout.
+		sc.layoutBuf = sc.mon.layoutInto(sc.layoutBuf)
+		for _, p := range sc.layoutBuf {
+			if p.Leaving {
+				continue
+			}
+			t := configureTarget{output: sc.name(), view: view, off: sc.off}
+			if !p.Hidden && p.Preview == 0 {
+				t.client, t.imposed = c.clientRect(p), p.Imposed
+			}
+			v, send := c.configures.nextProtected(p, t)
+			if !send {
+				continue
+			}
+			v = c.configures.stamp(v)
+			if err := c.command(ctx, v); err != nil {
+				return err
+			}
+			c.configures.markSuspended(v)
+		}
+	}
+	// Windows no layout holds any more keep their last configure, suspended.
+	for _, v := range c.configures.suspendAll() {
+		v = c.configures.stamp(v)
+		if err := c.command(ctx, v); err != nil {
+			return err
+		}
+		c.configures.markSuspended(v)
+	}
 	return nil
 }
 

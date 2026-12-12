@@ -7,6 +7,7 @@ import (
 	"github.com/bnema/go-wayland-bindings/server/fifo"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/go-wayland-bindings/server/xdgshell"
+	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )
 
@@ -55,7 +56,9 @@ func TestXDGConfigureCommitted(t *testing.T) {
 	w := mapped(t, events, 2*time.Second)
 	configure := func(serial uint64) {
 		t.Helper()
-		if !s.display.Do(func() { s.apply(ports.ConfigureWindow{ID: w.ID, Serial: serial, Width: 32, Height: 24, Visible: true}) }) {
+		if !s.display.Do(func() {
+			s.apply(ports.ConfigureWindow{ID: w.ID, Serial: serial, Width: 32, Height: 24, Demand: domain.RenderDisplayed})
+		}) {
 			t.Fatal("server stopped")
 		}
 		if err := c.Roundtrip(); err != nil {
@@ -111,7 +114,7 @@ func TestX11ConfigureCommitted(t *testing.T) {
 			height = 0
 		}
 		if !r.s.display.Do(func() {
-			r.s.apply(ports.ConfigureWindow{ID: mapped.ID, Serial: serial, Width: width, Height: height, Visible: true, Floating: width == 0})
+			r.s.apply(ports.ConfigureWindow{ID: mapped.ID, Serial: serial, Width: width, Height: height, Demand: domain.RenderDisplayed, Floating: width == 0})
 		}) {
 			t.Fatal("server stopped")
 		}
@@ -172,7 +175,9 @@ func TestXDGQueuedCommitReportsCapturedAck(t *testing.T) {
 	w := mapped(t, events, 2*time.Second)
 	configureAndAck := func(serial uint64) {
 		t.Helper()
-		if !s.display.Do(func() { s.apply(ports.ConfigureWindow{ID: w.ID, Serial: serial, Width: 32, Height: 24, Visible: true}) }) {
+		if !s.display.Do(func() {
+			s.apply(ports.ConfigureWindow{ID: w.ID, Serial: serial, Width: 32, Height: 24, Demand: domain.RenderDisplayed})
+		}) {
 			t.Fatal("server stopped")
 		}
 		if err := c.Roundtrip(); err != nil {

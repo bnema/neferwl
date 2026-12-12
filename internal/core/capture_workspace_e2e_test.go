@@ -41,7 +41,7 @@ func TestCaptureSessionSurvivesWorkspaceSwitch(t *testing.T) {
 		}
 		// The window is shown and not Captured until its workspace leaves.
 		for len(r.commands) > 0 {
-			if v, ok := (<-r.commands).(ports.ConfigureWindow); ok && v.ID == 1 && (!v.Visible || v.Captured) {
+			if v, ok := (<-r.commands).(ports.ConfigureWindow); ok && v.ID == 1 && (!v.Demand.Displayed() || v.Demand == domain.RenderCaptureOnly) {
 				t.Fatalf("shown window %+v", v)
 			}
 		}
@@ -70,7 +70,7 @@ func TestCaptureSessionSurvivesWorkspaceSwitch(t *testing.T) {
 			}
 		}
 		hid := r.configureOf(t, 1)
-		if hid.Visible || hid.Activated || !hid.Captured || hid.Width <= 0 {
+		if hid.Demand.Displayed() || hid.Activated || hid.Demand != domain.RenderCaptureOnly || hid.Width <= 0 {
 			t.Fatalf("captured hidden window %+v", hid)
 		}
 
@@ -83,7 +83,7 @@ func TestCaptureSessionSurvivesWorkspaceSwitch(t *testing.T) {
 			}
 		}
 		end := r.configureOf(t, 1)
-		if end.Captured || end.Visible || end.Width != hid.Width {
+		if end.Demand == domain.RenderCaptureOnly || end.Demand.Displayed() || end.Width != hid.Width {
 			t.Fatalf("released window %+v", end)
 		}
 

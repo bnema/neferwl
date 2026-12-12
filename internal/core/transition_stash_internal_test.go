@@ -74,7 +74,7 @@ func TestStashShowAppears(t *testing.T) {
 				t.Fatalf("window %d configured %d times, want once: %+v", id, len(cfgs[id]), cfgs[id])
 			}
 			want := c.clientRect(settledOf(t, sc, id))
-			if v := cfgs[id][0]; !v.Visible || v.Width != want.W || v.Height != want.H {
+			if v := cfgs[id][0]; !v.Demand.Displayed() || v.Width != want.W || v.Height != want.H {
 				t.Fatalf("window %d configure %+v, want %dx%d (the settled client rect)", id, v, want.W, want.H)
 			}
 		}
@@ -167,7 +167,7 @@ func TestStashHideLeaves(t *testing.T) {
 			}
 			break
 		}
-		if len(hidden) != 1 || hidden[0].Visible || hidden[0].Activated {
+		if len(hidden) != 1 || hidden[0].Demand.Displayed() || hidden[0].Activated {
 			t.Fatalf("configures of window 2 after the hide: %+v", hidden)
 		}
 

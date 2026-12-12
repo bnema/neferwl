@@ -507,7 +507,7 @@ func slideKeepsImposed(t *testing.T, action Action) {
 			t.Fatal("window 2 not shown mid-slide")
 		}
 		for len(cmds) > 0 {
-			if v, ok := (<-cmds).(ports.ConfigureWindow); ok && v.ID == 2 && v.Visible && (!v.Imposed || v.Width != stashed.Width || v.Height != stashed.Height) {
+			if v, ok := (<-cmds).(ports.ConfigureWindow); ok && v.ID == 2 && v.Demand.Displayed() && (!v.Imposed || v.Width != stashed.Width || v.Height != stashed.Height) {
 				t.Fatalf("mid-slide configure %+v, want the stash size %dx%d", v, stashed.Width, stashed.Height)
 			}
 		}

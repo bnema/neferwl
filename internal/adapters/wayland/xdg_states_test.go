@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/bnema/go-wayland-bindings/server/xdgshell"
+	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )
 
@@ -18,19 +19,19 @@ func TestToplevelStates(t *testing.T) {
 		maximize bool
 		want     []xdgshell.ToplevelState
 	}{
-		{"tiled", ports.ConfigureWindow{Activated: true, Visible: true}, 2, false, append([]xdgshell.ToplevelState{xdgshell.ToplevelStateActivated}, tiled...)},
-		{"tiled screen-sized", ports.ConfigureWindow{Activated: true, Visible: true}, 2, true, append([]xdgshell.ToplevelState{xdgshell.ToplevelStateActivated, xdgshell.ToplevelStateMaximized}, tiled...)},
-		{"tiled v1", ports.ConfigureWindow{Visible: true}, 1, false, []xdgshell.ToplevelState{xdgshell.ToplevelStateMaximized}},
-		{"floating", ports.ConfigureWindow{Floating: true, Activated: true, Visible: true}, 6, true, []xdgshell.ToplevelState{xdgshell.ToplevelStateActivated}},
-		{"fullscreen", ports.ConfigureWindow{Fullscreen: true, Visible: true}, 6, true, []xdgshell.ToplevelState{xdgshell.ToplevelStateFullscreen}},
+		{"tiled", ports.ConfigureWindow{Activated: true, Demand: domain.RenderDisplayed}, 2, false, append([]xdgshell.ToplevelState{xdgshell.ToplevelStateActivated}, tiled...)},
+		{"tiled screen-sized", ports.ConfigureWindow{Activated: true, Demand: domain.RenderDisplayed}, 2, true, append([]xdgshell.ToplevelState{xdgshell.ToplevelStateActivated, xdgshell.ToplevelStateMaximized}, tiled...)},
+		{"tiled v1", ports.ConfigureWindow{Demand: domain.RenderDisplayed}, 1, false, []xdgshell.ToplevelState{xdgshell.ToplevelStateMaximized}},
+		{"floating", ports.ConfigureWindow{Floating: true, Activated: true, Demand: domain.RenderDisplayed}, 6, true, []xdgshell.ToplevelState{xdgshell.ToplevelStateActivated}},
+		{"fullscreen", ports.ConfigureWindow{Fullscreen: true, Demand: domain.RenderDisplayed}, 6, true, []xdgshell.ToplevelState{xdgshell.ToplevelStateFullscreen}},
 		{"hidden tiled v6", ports.ConfigureWindow{}, 6, false, append([]xdgshell.ToplevelState{xdgshell.ToplevelStateSuspended}, tiled...)},
 		{"hidden fullscreen v6", ports.ConfigureWindow{Fullscreen: true}, 6, false, []xdgshell.ToplevelState{xdgshell.ToplevelStateFullscreen, xdgshell.ToplevelStateSuspended}},
-		{"captured hidden tiled v6", ports.ConfigureWindow{Captured: true}, 6, false, tiled},
+		{"captured hidden tiled v6", ports.ConfigureWindow{Demand: domain.RenderCaptureOnly}, 6, false, tiled},
 		{"hidden floating v5", ports.ConfigureWindow{Floating: true}, 5, false, nil},
-		{"imposed floating", ports.ConfigureWindow{Floating: true, Imposed: true, Activated: true, Visible: true}, 6, false, append([]xdgshell.ToplevelState{xdgshell.ToplevelStateActivated}, tiled...)},
-		{"imposed floating screen-sized", ports.ConfigureWindow{Floating: true, Imposed: true, Visible: true}, 6, true, append([]xdgshell.ToplevelState{xdgshell.ToplevelStateMaximized}, tiled...)},
-		{"imposed floating v1", ports.ConfigureWindow{Floating: true, Imposed: true, Visible: true}, 1, false, []xdgshell.ToplevelState{xdgshell.ToplevelStateMaximized}},
-		{"imposed fullscreen", ports.ConfigureWindow{Fullscreen: true, Imposed: true, Visible: true}, 6, true, []xdgshell.ToplevelState{xdgshell.ToplevelStateFullscreen}},
+		{"imposed floating", ports.ConfigureWindow{Floating: true, Imposed: true, Activated: true, Demand: domain.RenderDisplayed}, 6, false, append([]xdgshell.ToplevelState{xdgshell.ToplevelStateActivated}, tiled...)},
+		{"imposed floating screen-sized", ports.ConfigureWindow{Floating: true, Imposed: true, Demand: domain.RenderDisplayed}, 6, true, append([]xdgshell.ToplevelState{xdgshell.ToplevelStateMaximized}, tiled...)},
+		{"imposed floating v1", ports.ConfigureWindow{Floating: true, Imposed: true, Demand: domain.RenderDisplayed}, 1, false, []xdgshell.ToplevelState{xdgshell.ToplevelStateMaximized}},
+		{"imposed fullscreen", ports.ConfigureWindow{Fullscreen: true, Imposed: true, Demand: domain.RenderDisplayed}, 6, true, []xdgshell.ToplevelState{xdgshell.ToplevelStateFullscreen}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

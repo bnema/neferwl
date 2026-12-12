@@ -449,7 +449,9 @@ func TestColorFeedbackConfigureAndLogs(t *testing.T) {
 	changed.events, changed.values = nil, nil
 	configure := func(output string) {
 		t.Helper()
-		s.display.Do(func() { s.apply(ports.ConfigureWindow{ID: id, Output: output, Width: 8, Height: 8, Visible: true}) })
+		s.display.Do(func() {
+			s.apply(ports.ConfigureWindow{ID: id, Output: output, Width: 8, Height: 8, Demand: domain.RenderDisplayed})
+		})
 		if err := c.Roundtrip(); err != nil {
 			t.Fatal(err)
 		}

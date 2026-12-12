@@ -200,7 +200,7 @@ func toplevelRoot(surf *surface) *surface {
 func (s *Server) invisible(surf *surface) bool {
 	root := toplevelRoot(surf)
 	w := root.toplevelWindow()
-	return w != nil && w.hasLast && !w.last.Visible
+	return w != nil && w.hasLast && !w.last.Demand.Displayed()
 }
 
 // suspended reports that nothing draws the toplevel tree, not even a capture
@@ -212,7 +212,7 @@ func (s *Server) suspended(surf *surface) bool {
 	if w == nil || !w.hasLast {
 		return false
 	}
-	return !w.last.Visible && !w.last.Captured
+	return w.last.Demand.Suspended()
 }
 
 // frameOutput is the pacing class for a surface; "" is the 60 Hz

@@ -75,7 +75,7 @@ func viewportCore(t *testing.T, layout func(*domain.Config), usable Rect) (*Core
 			state[s.ID] = s.Visible
 		}
 		for id, vis := range want {
-			if v := sent[id]; v.Visible != vis {
+			if v := sent[id]; v.Demand.Displayed() != vis {
 				t.Fatalf("window %d: configure %+v, want visible %v", id, v, vis)
 			}
 			if state[id] != vis {

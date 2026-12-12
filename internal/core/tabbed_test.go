@@ -28,11 +28,11 @@ func TestTabbedHiddenTabsNotVisible(t *testing.T) {
 			}
 		}
 		hid, ok := last[1]
-		if !ok || hid.Visible {
+		if !ok || hid.Demand.Displayed() {
 			t.Fatalf("hidden tab configure %+v (sent %v)", hid, ok)
 		}
 		vis, ok := last[2]
-		if !ok || !vis.Visible || vis.Height >= 100 {
+		if !ok || !vis.Demand.Displayed() || vis.Height >= 100 {
 			t.Fatalf("visible tab configure %+v (sent %v)", vis, ok)
 		}
 	})

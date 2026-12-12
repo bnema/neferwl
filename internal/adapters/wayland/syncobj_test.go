@@ -129,7 +129,7 @@ func newSyncHarness(t *testing.T) *syncHarness {
 	w, surf, xdg := surfaceMapper(t, h.c, events)()
 	registerProtocol(t, h.c, xdg)
 	h.win, h.surf = w.ID, surf
-	commands <- ports.ConfigureWindow{ID: w.ID, Width: 64, Height: 16, Output: "HEADLESS-1", Visible: true}
+	commands <- ports.ConfigureWindow{ID: w.ID, Width: 64, Height: 16, Output: "HEADLESS-1", Demand: domain.RenderDisplayed}
 	mgr := bindProtocol(t, h.c, "wp_linux_drm_syncobj_manager_v1")
 	h.syncSurf = h.c.AllocateID()
 	requestProtocol(t, h.c, mgr, linuxdrmsyncobj.WpLinuxDrmSyncobjManagerV1RequestGetSurface, h.syncSurf, surf)
@@ -572,7 +572,6 @@ func TestSyncobjDroppedSubsurfaceCommit(t *testing.T) {
 // A commit dropped before its acquire point has a fence signals nothing
 // (the client has not submitted that point) and sends no wl_buffer.release;
 // protocol timeline destruction retains it until the acquire arrives.
-//
 func TestSyncobjDroppedCommit(t *testing.T) {
 	h := newSyncHarness(t)
 	h.releases = map[uint32]*syncReleaseProxy{}

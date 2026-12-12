@@ -97,7 +97,7 @@ func TestFullscreenGroupSlide(t *testing.T) {
 				if len(cfgs) == 0 {
 					t.Fatal("game not configured")
 				}
-				if last := cfgs[len(cfgs)-1]; last.Visible || last.Activated || !last.Fullscreen || last.Width != w.Output.W || last.Height != w.Output.H {
+				if last := cfgs[len(cfgs)-1]; last.Demand.Displayed() || last.Activated || !last.Fullscreen || last.Width != w.Output.W || last.Height != w.Output.H {
 					t.Fatalf("held game configure: %+v", last)
 				}
 			})

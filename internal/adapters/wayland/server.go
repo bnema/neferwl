@@ -853,11 +853,12 @@ func (s *Server) apply(cmd ports.ClientCommand) {
 			s.log.Debug().Uint64("id", uint64(c.ID)).Msg("configure unmapped window")
 			return
 		}
-		s.log.Info().Uint64("id", uint64(c.ID)).Int("w", c.Width).Int("h", c.Height).Bool("fullscreen", c.Fullscreen).Bool("activated", c.Activated).Msg("configure")
-		// Callbacks move when the tree stops or starts being throttled: on
-		// Visible or on Captured.
-		visibilityChanged := w.hasLast && (w.last.Visible != c.Visible || w.last.Captured != c.Captured)
-		scanoutChanged := !w.hasLast || w.last.Fullscreen != c.Fullscreen || w.last.Output != c.Output || w.last.Visible != c.Visible
+		s.log.Info().Uint64("id", uint64(c.ID)).Int("w", c.Width).Int("h", c.Height).Bool("fullscreen", c.Fullscreen).Bool("activated", c.Activated).Stringer("demand", c.Demand).Msg("configure")
+		// Callbacks move when the tree stops or starts being throttled or
+		// displayed, and when a window mapped under a lock is suspended from
+		// its first configure (its early callbacks wait on the 60 Hz class).
+		visibilityChanged := w.hasLast && w.last.Demand != c.Demand || !w.hasLast && c.Demand.Suspended()
+		scanoutChanged := !w.hasLast || w.last.Fullscreen != c.Fullscreen || w.last.Output != c.Output || w.last.Demand.Displayed() != c.Demand.Displayed()
 		w.last, w.hasLast, w.lastGen = c, true, w.gen
 		if visibilityChanged {
 			s.relocateCallbacks(w.surf())
