@@ -507,19 +507,35 @@ func (o *Output) commitFailed(err error, enabled *bool) bool {
 		}
 		return true
 	case lostMaster(err):
-		o.observeSecurity()
-		if o.protected {
-			o.invalidateSecurity()
-		}
-		// Expected around a VT switch: the output waits disabled for the
-		// seat; an enable refused this way is retried (refuseMaster warns
-		// when the retries run out).
-		o.log.Info().Err(err).Str("connector", o.conn.name).Msg("commit refused without DRM master")
-		*enabled = false
+		// Nothing retries this refusal: the output waits for the next seat
+		// change, so an operator needs to see it.
+		o.loseMaster(enabled)
+		o.log.Warn().Err(err).Str("connector", o.conn.name).Msg("commit refused without DRM master")
 		return true
 	}
 	o.log.Error().Err(err).Msg("commit")
 	return false
+}
+
+// enableFailed handles a refused enable. A lost master is expected right
+// after a VT switch and the caller retries it (refuseMaster warns when the
+// retries run out), so it logs at info; other refusals go to commitFailed.
+func (o *Output) enableFailed(err error, enabled *bool) bool {
+	if !lostMaster(err) {
+		return o.commitFailed(err, enabled)
+	}
+	o.loseMaster(enabled)
+	o.log.Info().Err(err).Str("connector", o.conn.name).Msg("enable refused without DRM master")
+	return true
+}
+
+// loseMaster disables the output after a refusal for lack of DRM master.
+func (o *Output) loseMaster(enabled *bool) {
+	o.observeSecurity()
+	if o.protected {
+		o.invalidateSecurity()
+	}
+	*enabled = false
 }
 
 // commitRecovered reports only an accepted commit, never a refused frame.
