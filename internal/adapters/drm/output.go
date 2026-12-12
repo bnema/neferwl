@@ -1429,7 +1429,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 		}
 		// A frame held for a route change's contents renders at the deadline.
 		var routeDue <-chan time.Time
-		if d, wait := gate.WaitUnlessProtected(time.Now(), o.protected || scene.Security.Protected); wait && dirty && haveScene {
+		if d, wait := gate.WaitForFrame(time.Now(), dirty && haveScene, o.protected || scene.Security.Protected, nil); wait {
 			routeTimer.Reset(d)
 			routeDue = routeTimer.C
 		} else {
@@ -1716,9 +1716,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 		// A scene that needs a route generation's contents waits for them
 		// (at most routeWait); state commits are not gated.
 		now := time.Now()
-		// A protected (lock) scene never waits for routed contents: it
-		// draws no client window.
-		_, gated := gate.WaitUnlessProtected(now, o.protected || scene.Security.Protected)
+		_, gated := gate.WaitForFrame(now, dirty && haveScene, o.protected || scene.Security.Protected, nil)
 		if !gated && dirty && haveScene && gate.ShouldWarn(now) {
 			o.log.Warn().Str("connector", o.conn.name).Uint64("need", scene.Routes).Dur("waited", gate.Waited(now)).Msg("route wait expired: rendering without the routed contents")
 		}

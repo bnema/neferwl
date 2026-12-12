@@ -38,13 +38,18 @@ func (g *RouteGate) Wait(now time.Time) (time.Duration, bool) {
 	return g.deadline.Sub(now), true
 }
 
-// WaitUnlessProtected is like Wait, but a protected frame never waits for
-// routed content. The caller supplies the combined protection state.
-func (g *RouteGate) WaitUnlessProtected(now time.Time, protected bool) (time.Duration, bool) {
-	if protected {
+// WaitForFrame reports the route delay for a dirty, accepted scene. Protected
+// frames draw no client windows and never wait. The optional live protection
+// check runs only when a wait would otherwise be needed.
+func (g *RouteGate) WaitForFrame(now time.Time, ready, protected bool, liveProtected func() bool) (time.Duration, bool) {
+	if !ready || protected {
 		return 0, false
 	}
-	return g.Wait(now)
+	d, wait := g.Wait(now)
+	if !wait || liveProtected != nil && liveProtected() {
+		return 0, false
+	}
+	return d, true
 }
 
 // Late reports, once per expiry, that the deadline passed with the batch
