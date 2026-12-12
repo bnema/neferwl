@@ -7,23 +7,28 @@ import (
 
 	"github.com/bnema/neferwl/internal/core/motion"
 	"github.com/bnema/neferwl/internal/domain"
+	"github.com/bnema/neferwl/internal/ports"
 )
 
 // BenchmarkPublishScaling measures page flips on one animating output as
-// more idle outputs (each with the same six windows) are added.
+// more idle outputs (each with the same six windows) are added. The bars
+// variant gives every output a top bar with an exclusive zone.
 func BenchmarkPublishScaling(b *testing.B) {
 	for _, outputs := range []int{1, 2, 4} {
 		for _, subscribers := range []bool{false, true} {
 			b.Run(fmt.Sprintf("outputs=%d/subscribers=%t", outputs, subscribers), func(b *testing.B) {
-				benchmarkPublishScaling(b, outputs, subscribers)
+				benchmarkPublishScaling(b, outputs, subscribers, false)
 			})
 		}
+		b.Run(fmt.Sprintf("outputs=%d/subscribers=false/bars=true", outputs), func(b *testing.B) {
+			benchmarkPublishScaling(b, outputs, false, true)
+		})
 	}
 }
 
-func benchmarkPublishScaling(b *testing.B, outputs int, subscribers bool) {
+func benchmarkPublishScaling(b *testing.B, outputs int, subscribers, bars bool) {
 	b.StopTimer()
-	c := setupPublishScaling(b, outputs, subscribers)
+	c := setupPublishScaling(b, outputs, subscribers, bars)
 	ctx := context.Background()
 	only := c.screens[0]
 	ws := only.mon.Current()
@@ -65,11 +70,15 @@ func benchmarkPublishScaling(b *testing.B, outputs int, subscribers bool) {
 	}
 }
 
-func setupPublishScaling(b *testing.B, outputs int, subscribers bool) *Core {
+func setupPublishScaling(b *testing.B, outputs int, subscribers, bars bool) *Core {
 	b.Helper()
 	c := publishRig(b, outputs)
 	if len(c.screens) != outputs {
 		b.Fatalf("got %d screens, want %d", len(c.screens), outputs)
+	}
+	if bars {
+		c.setLayers(publishScalingBars(c))
+		c.refreshShown()
 	}
 	for _, sc := range c.screens {
 		if sc.name() == "" || len(sc.settledLayout) != 6 {
@@ -81,6 +90,16 @@ func setupPublishScaling(b *testing.B, outputs int, subscribers bool) *Core {
 		c.ch.Workspaces = make(chan domain.Workspaces, 1)
 	}
 	return c
+}
+
+// publishScalingBars is one 20px top bar, with its exclusive zone, per output.
+func publishScalingBars(c *Core) []domain.LayerSurface {
+	bars := make([]domain.LayerSurface, 0, len(c.screens))
+	for i, sc := range c.screens {
+		bars = append(bars, domain.LayerSurface{ID: WindowID(1000 + i), Layer: domain.LayerTop,
+			Anchor: ports.AnchorTop | ports.AnchorLeft | ports.AnchorRight, Height: 20, ExclusiveZone: 20, Output: sc.name()})
+	}
+	return bars
 }
 
 func checkPublishScalingBatch(b *testing.B, c *Core, only *screen, ws *Workspace) {

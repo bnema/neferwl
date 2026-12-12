@@ -14,6 +14,9 @@ type sceneCache struct {
 	key        sceneCacheKey
 	placements []Placement
 	windows    []sceneSDRWindow
+	// layers is the shown layer list of the cached scene, in order. A hit
+	// recomputes shown() live, so every input of shown() is compared.
+	layers []domain.SceneLayer
 }
 
 // The scalar inputs of visualScene for an ordinary tiled output. Everything
@@ -97,7 +100,7 @@ func (c *Core) reuseVisualScene(i int, sc, only *screen, capture *capView) domai
 	// instead of hitting the old undecorated key. Also let the idle capture
 	// path clear capMarks if an aborted build left a mark in scratch.
 	if len(sc.capMarks) == 0 && cache.seq != 0 && cache.seq == sc.last.Seq && cache.key == key &&
-		slices.Equal(cache.placements, sc.shown) && c.sameSceneSDR(sc, key.sdr) {
+		slices.Equal(cache.placements, sc.shown) && sameShownLayers(sc, cache.layers) && c.sameSceneSDR(sc, key.sdr) {
 		scene := sc.last
 		// Routes are not visual. As on a rebuild, syncRoutes stamps the
 		// current generation, which may have been reset on replug.
@@ -118,6 +121,7 @@ func (c *Core) reuseVisualScene(i int, sc, only *screen, capture *capView) domai
 	// visual, so the snapshot is safe even if dispatch never runs.
 	cache.seq, cache.key = scene.Seq, key
 	cache.placements = append(cache.placements[:0], sc.shown...)
+	cache.layers = append(cache.layers[:0], scene.Layers...)
 	cache.windows = cache.windows[:0]
 	if key.sdr.canExpand() {
 		cache.windows = slices.Grow(cache.windows, len(sc.shown))
@@ -130,10 +134,12 @@ func (c *Core) reuseVisualScene(i int, sc, only *screen, capture *capView) domai
 
 func (c *Core) staticSceneOutput(sc *screen, capture *capView) bool {
 	// Any of these can add visuals independently of the placement slice.
+	// Without a covering fullscreen, shown() keeps every placed layer, so
+	// neither exclusive keyboard nor capture exclusion changes the layers.
 	if sc.name() == "" || c.security.Protected || capture != nil || !c.capt.idle() ||
 		len(c.popupOrder) != 0 || len(c.unmanagedOrder) != 0 || c.drag != nil || c.dataDrag != nil ||
 		c.hint.phase != hintIdle || c.help.shown || c.osd.shown ||
-		len(sc.layers) != 0 || len(sc.placed) != 0 || c.flashing(sc) ||
+		c.flashing(sc) || hasFullscreen(sc) ||
 		sc.positionHint.live || sc.positionHint.sample != (domain.PositionHint{}) ||
 		sc.mon.previewing() || sc.mon.switchView.Busy() || sc.springing() {
 		return false
@@ -180,4 +186,21 @@ func (c *Core) sameSceneSDR(sc *screen, o sceneSDROutput) bool {
 		}
 	}
 	return true
+}
+
+// sameShownLayers reports whether shownLayers(sc) would equal want, without
+// allocating. Layer pixels are routed as content; only these values and the
+// usable area (in the key's viewport) reach the scene.
+func sameShownLayers(sc *screen, want []domain.SceneLayer) bool {
+	n := 0
+	for _, l := range sc.placed {
+		if !shown(sc, l) {
+			continue
+		}
+		if n == len(want) || want[n] != l {
+			return false
+		}
+		n++
+	}
+	return n == len(want)
 }

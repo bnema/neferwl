@@ -467,3 +467,96 @@ func TestSceneCacheHitRestampsRoutes(t *testing.T) {
 		require.Empty(t, routeCommands(c, commands))
 	})
 }
+
+var (
+	sceneCacheBar = domain.LayerSurface{ID: 900, Layer: domain.LayerTop, Anchor: ports.AnchorTop | ports.AnchorLeft | ports.AnchorRight,
+		Width: 120, Height: 20, ExclusiveZone: 20, Output: "B"}
+	sceneCacheWallpaper = domain.LayerSurface{ID: 901, Layer: domain.LayerBackground,
+		Anchor: ports.AnchorTop | ports.AnchorBottom | ports.AnchorLeft | ports.AnchorRight, ExclusiveZone: -1, Output: "B"}
+)
+
+// setSceneCacheLayers applies one layer mutation to both cores, checks that
+// the flip rebuilds B as full publication does, and that the next flip hits.
+func setSceneCacheLayers(t *testing.T, r sceneReuseComparison, prev domain.Scene, phase string, layers ...domain.LayerSurface) domain.Scene {
+	t.Helper()
+	r.flip.setLayers(layers)
+	r.full.setLayers(layers)
+	got, _ := r.publish(t, phase, r.flip.screens[0])
+	require.Greater(t, got.Seq, prev.Seq, "%s: expected a rebuild", phase)
+	require.False(t, got.SameAs(prev), "%s: visual scene unchanged", phase)
+	hit, _ := r.publish(t, phase+" warm hit", r.flip.screens[0])
+	requireSceneCacheHit(t, got, hit)
+	return hit
+}
+
+func TestSceneCacheLayersWarmHit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, warm, _ := warmSceneCacheComparison(t)
+		layered := setSceneCacheLayers(t, r, warm, "bar and wallpaper", sceneCacheBar, sceneCacheWallpaper)
+		require.Len(t, layered.Layers, 2)
+		require.Equal(t, domain.LayerBackground, layered.Layers[0].Layer)
+		require.Equal(t, sceneCacheBar.ID, layered.Layers[1].ID)
+		require.Equal(t, 20, layered.TileInset.Top)
+		requireSceneCacheHit(t, layered, publishReuseScenes(t, r.flip, r.flip.screens[0])[1])
+	})
+}
+
+func TestSceneCacheLayerInputs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, warm, _ := warmSceneCacheComparison(t)
+		bar, wall := sceneCacheBar, sceneCacheWallpaper
+		prev := setSceneCacheLayers(t, r, warm, "layered", bar, wall)
+		inset := prev.TileInset
+
+		// Same exclusive zone, so only the layer snapshot differs.
+		bar.Width = 160
+		prev = setSceneCacheLayers(t, r, prev, "bar size", bar, wall)
+		require.Equal(t, inset, prev.TileInset)
+		x := prev.Layers[1].Rect.X
+		bar.Margin[3] = 10 // Top, left and right: the zone still applies.
+		prev = setSceneCacheLayers(t, r, prev, "bar position", bar, wall)
+		require.Equal(t, inset, prev.TileInset)
+		require.Equal(t, x+5, prev.Layers[1].Rect.X)
+
+		prev = setSceneCacheLayers(t, r, prev, "wallpaper removed", bar)
+		require.Len(t, prev.Layers, 1)
+		prev = setSceneCacheLayers(t, r, prev, "wallpaper added", bar, wall)
+		require.Len(t, prev.Layers, 2)
+
+		bar.Layer = domain.LayerOverlay
+		prev = setSceneCacheLayers(t, r, prev, "layer kind", bar, wall)
+		require.Equal(t, domain.LayerOverlay, prev.Layers[1].Layer)
+		require.Equal(t, inset, prev.TileInset)
+
+		bar.ExclusiveZone = 30
+		prev = setSceneCacheLayers(t, r, prev, "exclusive zone", bar, wall)
+		require.Equal(t, 30, prev.TileInset.Top)
+	})
+}
+
+// Exclusive keyboard and capture exclusion only matter to shown() over a
+// covering fullscreen, which keeps the output out of the cache.
+func TestSceneCacheLayerKeyboardAndFullscreen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, warm, _ := warmSceneCacheComparison(t)
+		bar, wall := sceneCacheBar, sceneCacheWallpaper
+		prev := setSceneCacheLayers(t, r, warm, "layered", bar, wall)
+
+		bar.Keyboard = 1
+		r.flip.setLayers([]domain.LayerSurface{bar, wall})
+		r.full.setLayers([]domain.LayerSurface{bar, wall})
+		got, _ := r.publish(t, "exclusive keyboard", r.flip.screens[0])
+		requireSceneCacheHit(t, prev, got)
+
+		b := r.flip.screens[1]
+		id, _ := b.mon.Focused()
+		for _, c := range []*Core{r.flip, r.full} {
+			c.screens[1].mon.Current().SetFullscreen(id, true)
+		}
+		require.True(t, hasFullscreen(b))
+		require.False(t, r.flip.staticSceneOutput(b, nil))
+		covered, _ := r.publish(t, "fullscreen", r.flip.screens[0])
+		require.Greater(t, covered.Seq, prev.Seq)
+		require.Len(t, covered.Layers, 2, "the exclusive bar stays over fullscreen")
+	})
+}
