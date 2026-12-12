@@ -2,11 +2,13 @@ package core
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"testing"
 	"testing/synctest"
 
 	"github.com/bnema/neferwl/internal/domain"
+	"github.com/bnema/neferwl/internal/ports"
 )
 
 func TestNonFlippingSceneWindowsMatchFullPublication(t *testing.T) {
@@ -46,6 +48,155 @@ func TestNonFlippingSceneWindowsMatchFullPublication(t *testing.T) {
 			t.Fatal("later publication mutated previously published windows")
 		}
 	})
+}
+
+func TestNonFlippingSceneAndConfiguresMatchFullPublication(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newSceneReuseComparison(t)
+		initial, commands := r.publish(t, "initial", nil)
+		if r.flip.focusScreen != 0 {
+			t.Fatal("setup: expected A focused")
+		}
+		target := assertReuseConfigure(t, commands, func(v ports.ConfigureWindow) bool {
+			return v.Output == "B" && v.Visible && !v.Activated && v.Width > 0 && v.Height > 0
+		})
+		initialWindows := slices.Clone(initial.Windows)
+
+		r.checkUnchangedFlips(t, initial)
+		r.checkFreshConfigureReply(t, initial, target)
+		r.checkFocusAndFullscreen(t, initial)
+		if !slices.Equal(initial.Windows, initialWindows) {
+			t.Fatal("later publication mutated the initial B windows")
+		}
+	})
+}
+
+type sceneReuseComparison struct {
+	flip, full                 *Core
+	flipCommands, fullCommands <-chan ports.ClientCommand
+}
+
+func newSceneReuseComparison(t *testing.T) sceneReuseComparison {
+	t.Helper()
+	flip, full := publishRig(t, 2), publishRig(t, 2)
+	flipCommands, fullCommands := make(chan ports.ClientCommand, 64), make(chan ports.ClientCommand, 64)
+	flip.ch.Commands, full.ch.Commands = flipCommands, fullCommands
+	return sceneReuseComparison{flip: flip, full: full, flipCommands: flipCommands, fullCommands: fullCommands}
+}
+
+func (r sceneReuseComparison) publish(t *testing.T, phase string, only *screen) (domain.Scene, []ports.ConfigureWindow) {
+	t.Helper()
+	got := publishReuseScenes(t, r.flip, only)[1]
+	want := publishReuseScenes(t, r.full, nil)[1]
+	if !got.SameAs(want) || got.Seq != want.Seq || got.Animating != want.Animating {
+		t.Fatalf("%s: B scene differs from full publication:\ngot  %+v\nwant %+v", phase, got, want)
+	}
+	commands, expected := drainReuseConfigures(r.flipCommands), drainReuseConfigures(r.fullCommands)
+	if !slices.Equal(commands, expected) {
+		t.Fatalf("%s: configure commands differ from full publication:\ngot  %+v\nwant %+v", phase, commands, expected)
+	}
+	return got, commands
+}
+
+func (r sceneReuseComparison) checkUnchangedFlips(t *testing.T, initial domain.Scene) {
+	t.Helper()
+	sent, pending := maps.Clone(r.flip.configures.sent), maps.Clone(r.flip.configures.pending)
+	for range 3 {
+		scene, commands := r.publish(t, "unchanged A flip", r.flip.screens[0])
+		assertReuseSceneRetained(t, "unchanged A flip", initial, scene)
+		if len(commands) != 0 || !maps.Equal(r.flip.configures.sent, sent) || !maps.Equal(r.flip.configures.pending, pending) {
+			t.Fatalf("unchanged A flip churned configure state: commands=%+v", commands)
+		}
+	}
+}
+
+func (r sceneReuseComparison) checkFreshConfigureReply(t *testing.T, initial domain.Scene, target ports.ConfigureWindow) {
+	t.Helper()
+	// A refused state request needs a reply even when nothing changes on screen.
+	for _, c := range []*Core{r.flip, r.full} {
+		c.configures.answer[target.ID] = true
+	}
+	scene, commands := r.publish(t, "unchanged B with configure reply", r.flip.screens[0])
+	assertReuseSceneRetained(t, "unchanged B with configure reply", initial, scene)
+	if len(commands) != 1 || commands[0].Serial <= target.Serial {
+		t.Fatalf("expected a fresh reply for B, got %+v", commands)
+	}
+	reply := target
+	reply.Serial = commands[0].Serial
+	if commands[0] != reply {
+		t.Fatalf("expected unchanged B configure with fresh serial: got %+v, want %+v", commands[0], reply)
+	}
+}
+
+func (r sceneReuseComparison) checkFocusAndFullscreen(t *testing.T, initial domain.Scene) {
+	t.Helper()
+	// Move global focus to B and make its focused window fullscreen, without a B flip.
+	for _, c := range []*Core{r.flip, r.full} {
+		c.focusScreen = 1
+	}
+	focused, commands := r.publish(t, "focus B", r.flip.screens[0])
+	active := assertReuseConfigure(t, commands, func(v ports.ConfigureWindow) bool {
+		return v.Output == "B" && v.Activated && v.Visible && !v.Fullscreen
+	})
+	assertReuseWindowChanged(t, initial, focused, active.ID, false)
+	focusedWindows := slices.Clone(focused.Windows)
+
+	for _, c := range []*Core{r.flip, r.full} {
+		c.screens[1].mon.Current().Fullscreen = active.ID
+	}
+	fullscreen, commands := r.publish(t, "fullscreen B", r.flip.screens[0])
+	assertReuseWindowChanged(t, focused, fullscreen, active.ID, true)
+	assertReuseConfigure(t, commands, func(v ports.ConfigureWindow) bool {
+		return v.Output == "B" && v.ID == active.ID && v.Activated && v.Visible && v.Fullscreen &&
+			v.Width == fullscreen.OutputWidth && v.Height == fullscreen.OutputHeight
+	})
+	if !slices.Equal(focused.Windows, focusedWindows) {
+		t.Fatal("fullscreen publication mutated the previously focused B windows")
+	}
+}
+
+func assertReuseSceneRetained(t *testing.T, phase string, initial, scene domain.Scene) {
+	t.Helper()
+	if scene.Seq != initial.Seq || !scene.SameAs(initial) || len(scene.Windows) == 0 || &scene.Windows[0] != &initial.Windows[0] {
+		t.Fatalf("%s: unchanged B scene lost its sequence or window storage", phase)
+	}
+}
+
+func drainReuseConfigures(ch <-chan ports.ClientCommand) (commands []ports.ConfigureWindow) {
+	for {
+		select {
+		case cmd := <-ch:
+			if v, ok := cmd.(ports.ConfigureWindow); ok {
+				commands = append(commands, v)
+			}
+		default:
+			return commands
+		}
+	}
+}
+
+func assertReuseConfigure(t *testing.T, commands []ports.ConfigureWindow, match func(ports.ConfigureWindow) bool) ports.ConfigureWindow {
+	t.Helper()
+	for _, v := range commands {
+		if match(v) {
+			return v
+		}
+	}
+	t.Fatalf("missing expected B configure in %+v", commands)
+	return ports.ConfigureWindow{}
+}
+
+func assertReuseWindowChanged(t *testing.T, previous, scene domain.Scene, id domain.WindowID, fullscreen bool) {
+	t.Helper()
+	if scene.Seq <= previous.Seq {
+		t.Fatalf("changed B scene kept its sequence: previous=%d current=%d", previous.Seq, scene.Seq)
+	}
+	for _, w := range scene.Windows {
+		if w.ID == id && w.Focused && !w.Hidden && w.Fullscreen == fullscreen {
+			return
+		}
+	}
+	t.Fatalf("expected focused B window %d (fullscreen=%v) in %+v", id, fullscreen, scene.Windows)
 }
 
 // Publish directly: the layouts are settled and no timer needs to fire.
