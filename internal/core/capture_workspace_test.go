@@ -61,21 +61,21 @@ func TestCaptureConfigureSizesHiddenWindowWithoutShowingIt(t *testing.T) {
 		if !send || v.Width != want.W || v.Height != want.H || want.W == 0 {
 			t.Fatalf("configure %+v send %v want size %+v", v, send, want)
 		}
-		if v.Demand.Displayed() || v.Activated || v.Demand != domain.RenderCaptureOnly || v.Output != "A" {
+		if v.Demand != domain.RenderCaptureOnly || v.Activated || v.Output != "A" {
 			t.Fatalf("captured hidden window must be sized, unfocused, physically invisible: %+v", v)
 		}
 		c.configures.mark(v)
 		if _, send := c.configures.nextWithCapture(phys, tt, cp); send {
 			t.Fatal("unchanged captured configure sent again")
 		}
-		// The session stops: the window is only hidden again, keeps its size and drops Captured.
+		// The session stops: the window is only hidden again, keeps its size and is suspended.
 		c.configures.cw.reset()
 		cp, tt = c.captureConfigure(sc, phys, t0)
 		if cp != nil {
 			t.Fatal("placement kept after the session")
 		}
 		v2, send := c.configures.nextWithCapture(phys, tt, cp)
-		if !send || v2.Demand == domain.RenderCaptureOnly || v2.Demand.Displayed() || v2.Width != v.Width || v2.Height != v.Height {
+		if !send || !v2.Demand.Suspended() || v2.Width != v.Width || v2.Height != v.Height {
 			t.Fatalf("released window %+v send %v after %+v", v2, send, v)
 		}
 
@@ -92,7 +92,7 @@ func TestCaptureConfigureLeavesOtherWindowsAlone(t *testing.T) {
 			t.Fatalf("window of another workspace captured: %+v", cp)
 		}
 		v, _ := c.configures.nextWithCapture(phys, t0, nil)
-		if v.Demand == domain.RenderCaptureOnly || v.Demand.Displayed() || v.Width != 0 {
+		if !v.Demand.Suspended() || v.Width != 0 {
 			t.Fatalf("plain hidden configure %+v", v)
 		}
 
@@ -221,7 +221,7 @@ func TestCapturedWorkspaceStaysCapturedWhileSliding(t *testing.T) {
 		if !c.configures.cw.active() || c.popups[10] == nil {
 			t.Fatal("sliding session lost its captured workspace or popup")
 		}
-		if v, ok := c.configures.sent[1]; !ok || v.Demand != domain.RenderCaptureOnly || v.Demand.Displayed() || v.Activated || v.Width <= 0 {
+		if v, ok := c.configures.sent[1]; !ok || v.Demand != domain.RenderCaptureOnly || v.Activated || v.Width <= 0 {
 			t.Fatalf("window during the slide %+v (sent %v)", v, ok)
 		}
 		ws.LandColumns(motion.Motion{})
@@ -239,7 +239,7 @@ func TestCapturedWorkspaceStaysCapturedWhileSliding(t *testing.T) {
 		if c.configures.cw.active() || c.popups[10] != nil {
 			t.Fatal("captured workspace or popup kept after the session")
 		}
-		if v, ok := c.configures.sent[1]; !ok || v.Demand == domain.RenderCaptureOnly || v.Demand.Displayed() || v.Width <= 0 {
+		if v, ok := c.configures.sent[1]; !ok || !v.Demand.Suspended() || v.Width <= 0 {
 			t.Fatalf("window after the session %+v (sent %v)", v, ok)
 		}
 
@@ -264,7 +264,7 @@ func TestCapturedWorkspaceInOverviewKeepsRealSize(t *testing.T) {
 		before := map[WindowID]ports.ConfigureWindow{}
 		for _, p := range ws.Layout() {
 			v, ok := c.configures.sent[p.ID]
-			if !ok || v.Width <= 0 || !v.Demand.Displayed() || v.Demand == domain.RenderCaptureOnly {
+			if !ok || v.Width <= 0 || !v.Demand.Displayed() {
 				t.Fatalf("window %d before the overview %+v (sent %v)", p.ID, v, ok)
 			}
 			before[p.ID] = v
@@ -283,11 +283,11 @@ func TestCapturedWorkspaceInOverviewKeepsRealSize(t *testing.T) {
 				t.Fatalf("window %d has no configure in the overview", p.ID)
 			}
 			// A preview keeps the client's real size and its physical state; it
-			// is on screen, so it is not Captured.
+			// is on screen, so it is displayed, not capture-only.
 			if v.Width != before[p.ID].Width || v.Height != before[p.ID].Height || v.Width != c.clientRect(p).W || v.Height != c.clientRect(p).H {
 				t.Fatalf("window %d configured %dx%d in the overview, real %dx%d", p.ID, v.Width, v.Height, c.clientRect(p).W, c.clientRect(p).H)
 			}
-			if !v.Demand.Displayed() || v.Demand == domain.RenderCaptureOnly || v.Activated != before[p.ID].Activated {
+			if !v.Demand.Displayed() || v.Activated != before[p.ID].Activated {
 				t.Fatalf("window %d shown as a preview but %+v, was %+v", p.ID, v, before[p.ID])
 			}
 		}

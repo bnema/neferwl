@@ -23,7 +23,8 @@ func TestRenderDemandDecision(t *testing.T) {
 		{name: "hidden", want: domain.RenderSuspended},
 		{name: "hidden but captured", capture: true, want: domain.RenderCaptureOnly},
 		{name: "output off", off: true, shown: true, want: domain.RenderSuspended},
-		{name: "output off but captured", off: true, shown: true, capture: true, want: domain.RenderCaptureOnly},
+		// A capture of an output that is off fails: nobody needs the frames.
+		{name: "output off and captured", off: true, shown: true, capture: true, want: domain.RenderSuspended},
 		{name: "locked", protected: true, shown: true, want: domain.RenderSuspended},
 		{name: "locked and captured", protected: true, shown: true, capture: true, want: domain.RenderSuspended},
 	}
@@ -146,17 +147,91 @@ func TestWindowMappedUnderLockIsSuspendedFromItsFirstConfigure(t *testing.T) {
 	})
 }
 
-func TestLockKeepsRefusedStateRequestAnswer(t *testing.T) {
+func TestLockAnswersRefusedStateRequestAtUnlock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, commands, state := lockRig(t)
 		demandConfigures(c, commands)
 		*state = domain.SecurityState{Generation: 1, Protected: true}
-		c.syncSecurity()
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		v, ok := demandConfigures(c, commands)[1]
+		require.True(t, ok, "window 1 not suspended")
+		require.Equal(t, domain.RenderSuspended, v.Demand)
+
+		// A request refused once the lock has settled waits for unlock.
 		require.True(t, c.blockProtected(ports.WindowFullscreenRequest{ID: 1, Fullscreen: true}))
 		require.NoError(t, c.publish(context.Background()))
 		<-c.ch.Scenes
-		require.Equal(t, domain.RenderSuspended, demandConfigures(c, commands)[1].Demand)
-		require.True(t, c.configures.answer[1], "the refused request is answered after unlock")
+		require.Empty(t, demandConfigures(c, commands))
+		require.True(t, c.configures.answer[1])
+
+		*state = domain.SecurityState{Generation: 2}
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		v, ok = demandConfigures(c, commands)[1]
+		require.True(t, ok, "the refused request is answered at unlock")
+		require.False(t, v.Fullscreen)
+		require.False(t, c.configures.answer[1])
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		require.NotContains(t, demandConfigures(c, commands), WindowID(1), "answered once")
+	})
+}
+
+func TestLockDeactivatesWindowsOutsideAnyLayout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, commands, state := lockRig(t)
+		demandConfigures(c, commands)
+		// A configured window no layout holds any more, last seen activated.
+		const id = WindowID(77)
+		c.configures.sent[id] = ports.ConfigureWindow{ID: id, Width: 10, Height: 10, Activated: true, Output: "A", Demand: domain.RenderSuspended}
+		*state = domain.SecurityState{Generation: 1, Protected: true}
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		v, ok := demandConfigures(c, commands)[id]
+		require.True(t, ok)
+		require.False(t, v.Activated)
+		require.Equal(t, domain.RenderSuspended, v.Demand)
+		require.Equal(t, 10, v.Width, "keeps its size")
+	})
+}
+
+func TestNoOutputSuspendsWindowsAndLockConfiguresNewOnes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, commands, state := lockRig(t)
+		demandConfigures(c, commands)
+		c.removeScreen("A")
+		require.Empty(t, c.screens[0].name(), "only the placeholder is left")
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		for id, v := range demandConfigures(c, commands) {
+			require.Equal(t, domain.RenderSuspended, v.Demand, "window %d with no output", id)
+		}
+
+		*state = domain.SecurityState{Generation: 1, Protected: true}
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		demandConfigures(c, commands)
+		const id = WindowID(99)
+		c.mapLineage(ports.WindowMapped{ID: id})
+		c.screens[0].mon.AddWindow(id)
+		c.screens[0].arrange()
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		v, ok := demandConfigures(c, commands)[id]
+		require.True(t, ok, "mapped under the lock with no output: still configured")
+		require.Equal(t, domain.RenderSuspended, v.Demand)
+	})
+}
+
+func TestEpochChangeResendsPlacements(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, commands, state := lockRig(t)
+		demandConfigures(c, commands)
+		c.placed[1] = Rect{X: 5, Y: 5}
+		*state = domain.SecurityState{Generation: 1}
+		c.syncSecurity()
+		require.Empty(t, c.placed, "placements queued under the old epoch are sent again")
 	})
 }
 
@@ -183,15 +258,20 @@ func TestOutputOffSuspendsItsWindows(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, commands, _ := lockRig(t)
 		desktop := demandConfigures(c, commands)
+		displayed := 0
 		c.screens[0].off = true
 		require.NoError(t, c.publish(context.Background()))
 		<-c.ch.Scenes
 		off := demandConfigures(c, commands)
 		for id, before := range desktop {
 			if before.Demand.Displayed() {
-				require.Equal(t, domain.RenderSuspended, off[id].Demand, "window %d", id)
+				displayed++
+				v, ok := off[id]
+				require.True(t, ok, "window %d not configured at power-off", id)
+				require.Equal(t, domain.RenderSuspended, v.Demand, "window %d", id)
 			}
 		}
+		require.Positive(t, displayed)
 		c.screens[0].off = false
 		require.NoError(t, c.publish(context.Background()))
 		<-c.ch.Scenes

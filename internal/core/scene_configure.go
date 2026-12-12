@@ -27,7 +27,7 @@ func (c *Core) configureScene(ctx context.Context, i int, sc *screen, capture *c
 		}
 		focused := p.Focused && i == c.focusScreen
 		// A window a keep-focus output holds stays activated for its client.
-		t := configureTarget{output: sc.name(), view: view, focused: focused || p.ID == c.x11.held, captured: capture != nil && capture.window == p.ID, off: sc.off}
+		t := configureTarget{output: sc.name(), view: view, focused: focused || p.ID == c.x11.held, captured: capture != nil && capture.window == p.ID, off: sc.off || sc.name() == ""}
 		if !p.Hidden && p.Preview == 0 {
 			// Only a sized configure needs the client size.
 			t.client, t.imposed = c.clientRect(ps), ps.Imposed

@@ -30,8 +30,10 @@ func (c *Core) syncSecurity() bool {
 		return false
 	}
 	c.security = state
-	// The display drops configures queued under the old epoch.
+	// The display drops configures and placements queued under the old
+	// epoch: send them again.
 	c.configures.epochChanged()
+	clear(c.placed)
 	clear(c.virtualButtons)
 	c.osd.shown, c.osd.pinned = false, false
 	c.helpHide()
@@ -258,17 +260,11 @@ func (c *Core) publishProtected(ctx context.Context) error {
 // (epochChanged).
 func (c *Core) suspendWindows(ctx context.Context) error {
 	for _, sc := range c.screens {
-		if sc.name() == "" {
-			continue
-		}
 		view := sc.mon.viewport()
 		// layoutBuf is scratch here: the protected scene keeps no layout.
 		sc.layoutBuf = sc.mon.layoutInto(sc.layoutBuf)
 		for _, p := range sc.layoutBuf {
-			if p.Leaving {
-				continue
-			}
-			t := configureTarget{output: sc.name(), view: view, off: sc.off}
+			t := configureTarget{output: sc.name(), view: view, off: sc.off || sc.name() == ""}
 			if !p.Hidden && p.Preview == 0 {
 				t.client, t.imposed = c.clientRect(p), p.Imposed
 			}

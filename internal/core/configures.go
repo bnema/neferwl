@@ -30,14 +30,15 @@ type configureTarget struct {
 }
 
 // renderDemand is the one decision of who needs a window's frames. shown is
-// the geometric truth (viewport.shows); protected (session locked) and off
-// (output powered off) hide everything the layout shows; captured means a
-// capture session draws the window.
+// the geometric truth (viewport.shows); captured means a capture session
+// draws the window. protected (session locked) and off (no powered-on output:
+// turned off, or the placeholder of no output) leave nobody to draw it: a
+// capture of an output that is off fails too.
 func renderDemand(protected, off, shown, captured bool) domain.RenderDemand {
 	switch {
-	case protected:
+	case protected || off:
 		return domain.RenderSuspended
-	case shown && !off:
+	case shown:
 		return domain.RenderDisplayed
 	case captured:
 		return domain.RenderCaptureOnly
@@ -80,8 +81,9 @@ func (s *configures) epochChanged() {
 // its place in the layout, so it keeps its size at unlock, but nothing draws
 // it. A pending state request is not answered here: it waits for unlock,
 // so record the configure with markSuspended.
+// It marks nothing seen: the protected publish never prunes, and the next
+// normal publish records its own layout.
 func (s *configures) nextProtected(p Placement, t configureTarget) (ports.ConfigureWindow, bool) {
-	s.seen[p.ID] = true
 	old, ok := s.sent[p.ID]
 	v, shown := build(p, t, old, ok)
 	v.Activated = false
@@ -91,18 +93,18 @@ func (s *configures) nextProtected(p Placement, t configureTarget) (ports.Config
 }
 
 // suspendAll returns, in window order, the configures that suspend every
-// configured window not known to be suspended already: a locked session
-// draws no window. Each keeps its last size and state; only Demand changes.
-// The caller stamps, sends and records each with markSuspended.
-// It allocates nothing when every window is already suspended, as on every
-// protected publish after the first.
+// configured window not known to be suspended and deactivated already: a
+// locked session draws no window and holds the keyboard. Each keeps its last
+// size and state otherwise. The caller stamps, sends and records each with
+// markSuspended. It allocates nothing when every window is already
+// suspended, as on every protected publish after the first.
 func (s *configures) suspendAll() []ports.ConfigureWindow {
 	var out []ports.ConfigureWindow
 	for id, v := range s.sent {
-		if v.Demand.Suspended() && !s.resend[id] {
+		if v.Demand.Suspended() && !v.Activated && !s.resend[id] {
 			continue
 		}
-		v.Demand = renderDemand(true, false, false, false)
+		v.Demand, v.Activated = renderDemand(true, false, false, false), false
 		out = append(out, v)
 	}
 	slices.SortFunc(out, func(a, b ports.ConfigureWindow) int { return cmp.Compare(a.ID, b.ID) })
@@ -212,7 +214,6 @@ func build(p Placement, t configureTarget, old ports.ConfigureWindow, ok bool) (
 		}
 		v.Imposed = v.Floating && t.imposed && v.Width > 0 && v.Height > 0
 	}
-	v.Demand = domain.RenderSuspended
 	return v, shown
 }
 

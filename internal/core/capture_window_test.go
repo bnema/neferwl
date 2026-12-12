@@ -10,7 +10,7 @@ import (
 
 // A window session renders the window alone, at its client size, from the
 // first frame and whatever workspace is shown; once the window leaves the
-// screen it is configured Captured, and the session ends when it goes.
+// screen it is configured capture-only, and the session ends when it goes.
 func TestCaptureWindowSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := captureCore(t)
@@ -123,7 +123,7 @@ func TestCaptureWindowHiddenReflow(t *testing.T) {
 		for {
 			v := r.configureOf(t, 1)
 			if v.Width == after.Rect.W && v.Height == after.Rect.H {
-				if v.Demand.Displayed() || v.Demand != domain.RenderCaptureOnly {
+				if v.Demand != domain.RenderCaptureOnly {
 					t.Fatalf("reflowed hidden window %+v", v)
 				}
 				return

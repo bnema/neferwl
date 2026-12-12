@@ -20,7 +20,7 @@ func (r *captureRig) configureOf(t *testing.T, id domain.WindowID) ports.Configu
 
 // A session keeps capturing a workspace that leaves the screen: the state
 // stays active, the scene carries a sibling CaptureScene, and the window is
-// configured Captured (sized, physically invisible) until the session stops.
+// configured capture-only (sized, physically invisible) until the session stops.
 func TestCaptureSessionSurvivesWorkspaceSwitch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := captureCore(t)
@@ -39,9 +39,9 @@ func TestCaptureSessionSurvivesWorkspaceSwitch(t *testing.T) {
 		if on.CaptureScene != nil {
 			t.Fatalf("a workspace on screen needs no capture scene: %+v", on.CaptureScene)
 		}
-		// The window is shown and not Captured until its workspace leaves.
+		// The window is displayed until its workspace leaves.
 		for len(r.commands) > 0 {
-			if v, ok := (<-r.commands).(ports.ConfigureWindow); ok && v.ID == 1 && (!v.Demand.Displayed() || v.Demand == domain.RenderCaptureOnly) {
+			if v, ok := (<-r.commands).(ports.ConfigureWindow); ok && v.ID == 1 && !v.Demand.Displayed() {
 				t.Fatalf("shown window %+v", v)
 			}
 		}
@@ -70,7 +70,7 @@ func TestCaptureSessionSurvivesWorkspaceSwitch(t *testing.T) {
 			}
 		}
 		hid := r.configureOf(t, 1)
-		if hid.Demand.Displayed() || hid.Activated || hid.Demand != domain.RenderCaptureOnly || hid.Width <= 0 {
+		if hid.Demand != domain.RenderCaptureOnly || hid.Activated || hid.Width <= 0 {
 			t.Fatalf("captured hidden window %+v", hid)
 		}
 
@@ -83,7 +83,7 @@ func TestCaptureSessionSurvivesWorkspaceSwitch(t *testing.T) {
 			}
 		}
 		end := r.configureOf(t, 1)
-		if end.Demand == domain.RenderCaptureOnly || end.Demand.Displayed() || end.Width != hid.Width {
+		if !end.Demand.Suspended() || end.Width != hid.Width {
 			t.Fatalf("released window %+v", end)
 		}
 
