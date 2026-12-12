@@ -185,10 +185,15 @@ func TestIndexedSeparatorsMatchScan(t *testing.T) {
 			bounds: image.Rect(0, 0, r.width, r.height), draws: dst[:0],
 			active: parseColor(scene.Border.Active), inactive: parseColor(scene.Border.Inactive)}
 		w.separators(0)
+		if w.sepHeads != nil {
+			t.Fatal("Window 0 built a separator index")
+		}
 		// Query the same owners even when scene.Windows is shortened to force scanning.
 		for _, win := range s.Windows {
 			w.separators(win.ID)
 		}
+		// Query shared lines again to compare indexed and linear Window 0 draws.
+		w.separators(0)
 		return w.draws, w.sepHeads != nil
 	}
 	check := func(indexed bool) []draw {

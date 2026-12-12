@@ -668,10 +668,11 @@ func (w *sceneWalk) indexRings() {
 
 // separators draws a window's border lines in scene order.
 func (w *sceneWalk) separators(id domain.WindowID) {
-	if len(w.s.Windows) >= minIndexedWindows && len(w.s.Separators) >= minIndexedSeparators {
-		if w.sepHeads == nil {
-			w.indexSeparators()
-		}
+	// Shared tile lines alone do not justify building an index (e.g. rounded scenes).
+	if w.sepHeads == nil && id != 0 && len(w.s.Windows) >= minIndexedWindows && len(w.s.Separators) >= minIndexedSeparators {
+		w.indexSeparators()
+	}
+	if w.sepHeads != nil {
 		for i := w.sepHeads[id]; i != 0; i = w.r.scratchSepNext[i-1] {
 			w.separator(w.s.Separators[i-1])
 		}
