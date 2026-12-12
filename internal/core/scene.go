@@ -12,6 +12,9 @@ func (c *Core) sceneFor(ctx context.Context, i int, sc *screen, only *screen, ca
 	if err := c.configureScene(ctx, i, sc, capture); err != nil {
 		return domain.Scene{}, err
 	}
+	if only != nil && only != sc {
+		return c.reuseVisualScene(i, sc, only, capture), nil
+	}
 	return c.visualScene(i, sc, only, capture), nil
 }
 
