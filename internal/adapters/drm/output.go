@@ -855,7 +855,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 				if ctx.Err() != nil {
 					return nil
 				}
-				if !o.commitFailed(err, &session.enabled) {
+				if !o.enableFailed(err, &session.enabled) {
 					return err
 				}
 				// A lock screen refused for lack of DRM master after a VT
