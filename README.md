@@ -19,6 +19,7 @@ https://github.com/user-attachments/assets/1ff42ce5-47b3-4cf8-a3a7-5fc5abde4af1
 
 - **Performance:** allocation-free hot paths, no wasted CPU passes and no cgo. About 56 MB of RAM and 36 MB of VRAM on an empty desktop, more with wallpapers, bars and open windows; see [Memory](docs/performance.md#memory).
 - **Games:** direct scanout, VRR, tearing, explicit sync and [HDR](docs/config.md#hdr) give games the whole GPU instead of spending it on composition; see [Performance](docs/performance.md).
+- **Hidden windows idle at 1 fps:** a window you cannot see drops to one frame per second, whether it is on another workspace, stashed, behind a fullscreen app, under the lock screen or on a screen that is off. A game left in the background stops burning GPU and battery. Games with vsync off are not slowed down. See [Display and games](#display-and-games).
 - **A screen without a screen:** one config line gives the GPU a permanent virtual display, with or without a monitor plugged in. Boot a box straight into Steam Big Picture and stream it to your TV with Sunshine and Moonlight, in HDR, or add a TV screen next to your monitors so someone plays while you keep working; see [Couch gaming](#headless-server-and-couch-gaming).
 - **Built for scripts and AI agents:** start a throwaway headless session in one command, then drive it with actions, input and screenshots. Every command waits for its result, so no sleeps; see [Agents and automation](#agents-and-automation).
 - **Private captures:** only allowed programs can capture the screen, and a red indicator that no app can hide shows while they do. Record a single window or a whole workspace, even one that is off screen; see [Screen capture](#screen-capture).
@@ -153,7 +154,7 @@ See [Configuration](docs/config.md) for all keys, actions, bindings and automati
 - Eligible fullscreen buffers use direct scanout; VRR and tearing are on by default for supported fullscreen use (`render.vrr`, `render.tearing`). Tearing requires direct scanout and a client request.
 - Explicit sync carries client fences to the GPU and KMS, enabled by default with no flag. HDR10 on capable displays includes configurable SDR brightness.
 - Separate workspaces and fractional scale per output; workspaces move when a monitor is unplugged and return when it reconnects.
-- Hidden apps get frame callbacks once per second and the suspended state, whether on another workspace, in a hidden stash, off screen or under fullscreen. Captured windows keep their output's refresh rate.
+- Hidden apps get frame callbacks once per second and the suspended state, whether on another workspace, in a hidden stash, off screen, under fullscreen, under the lock screen or on a powered-off output. Captured windows keep their output's refresh rate, except under the lock or on a powered-off output.
 - SDR expansion brightens SDR games on HDR screens, automatically for fullscreen games or per app with window rules. See [SDR expansion settings](docs/config.md#sdr-expansion-settings).
 
 ### X11 apps
