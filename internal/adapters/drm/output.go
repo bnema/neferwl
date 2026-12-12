@@ -754,26 +754,9 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 	defer func() { o.frame.pendingFrame.closeFences(o.log) }() // Also release transferred fences on shutdown.
 	defer o.closeCopier()
 	o.setupCursor(r)
-	// The seat sends its state first; while switched away (e.g. a monitor
-	// plugged in on another VT) the modeset waits for the enable.
-	enabled := true
-	select {
-	case enabled = <-active:
-	default:
-	}
-	// Output images, from the best to the linear fallback (ADR 014).
-	// While switched away they are made on the first enable.
-	if enabled {
-		if err := o.showImages(r, imagesDriver, nil); err != nil {
-			// Protected preparation and a memory-refused modeset keep the
-			// output registered; the loop retries with capped backoff.
-			if !o.protected && !o.nomemModeset || !o.commitFailed(err, &enabled) {
-				return err
-			}
-		}
-		if !o.protected && !o.frame.pendingCommit() {
-			o.probeAsync(r)
-		}
+	var session outputSession
+	if err := session.start(o, r, active); err != nil {
+		return err
 	}
 	table := surfaces.New()
 	drawn := table.Map()
@@ -857,61 +840,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 	reacquireTimer := time.NewTimer(time.Hour)
 	reacquireTimer.Stop()
 	defer reacquireTimer.Stop()
-	var reacquire masterRetry
-	// refuse records an enable refused for lack of DRM master.
-	refuseMaster := func(err error) {
-		if reacquire.refused(err, enabled, time.Now()) {
-			o.log.Warn().Err(err).Str("connector", o.conn.name).Int("attempts", masterRetryLimit).Msg("DRM master not back; output stays off until the next seat change")
-		}
-	}
-	// setActive applies a seat change. skip reports that the loop must
-	// go on without touching the frame state (refused or protected).
-	setActive := func(on bool) (skip bool, err error) {
-		o.observeSecurity()
-		if o.protected {
-			o.invalidateSecurity()
-			enabled = on
-			if on && o.fbs[0] == 0 {
-				if err := o.showImages(r, imagesDriver, nil); err != nil {
-					if !o.commitFailed(err, &enabled) {
-						return true, err
-					}
-					refuseMaster(err)
-					return true, nil
-				}
-			}
-			// With images, the protected modeset runs at the top of the
-			// loop (prepareSecurity): it ends or reschedules the retry.
-			return true, nil
-		}
-		// Modeset on every enable: a fast disable+enable can coalesce to one true.
-		if on {
-			enabled = true // this enable may supersede a previous master loss
-			var err error
-			if o.fbs[0] == 0 {
-				err = o.showImages(r, imagesDriver, nil)
-			} else {
-				err = o.modeset()
-			}
-			if err != nil {
-				if !o.commitFailed(err, &enabled) {
-					return true, err
-				}
-				refuseMaster(err)
-				return true, nil // epoch retry or wait disabled for master reacquisition
-			}
-			reacquire.done()
-			o.observeSecurity()
-			if o.protected {
-				return true, nil
-			}
-			o.probeAsync(r)
-			commit.dirty = commit.haveScene
-		}
-		enabled = on
-		o.log.Info().Bool("enabled", on).Msg("output")
-		return false, nil
-	}
+
 	for {
 		if o.observeSecurity() || commit.haveScene && !o.sceneCurrent(commit.scene) {
 			commit.scene, commit.haveScene, commit.dirty = domain.Scene{}, false, false
@@ -921,23 +850,23 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 		if o.protected && requests.Len() > 0 {
 			requests.FailPending(capture.ErrSessionProtected)
 		}
-		if o.protected && enabled && !o.frame.pendingCommit() && !o.securityPrepared && !o.protectBackoffActive() {
+		if o.protected && session.enabled && !o.frame.pendingCommit() && !o.securityPrepared && !o.protectBackoffActive() {
 			if err := o.prepareSecurity(ctx, r); err != nil {
 				if ctx.Err() != nil {
 					return nil
 				}
-				if !o.commitFailed(err, &enabled) {
+				if !o.commitFailed(err, &session.enabled) {
 					return err
 				}
 				// A lock screen refused for lack of DRM master after a VT
 				// switch is retried like an ordinary enable.
-				refuseMaster(err)
+				session.refuseMaster(o, err)
 			} else {
-				reacquire.done()
+				session.reacquire.done()
 			}
 			// Recheck immediately: a takeover during the clear needs its own
 			// transaction, not another scene or wake to make progress.
-			if enabled && !o.frame.pendingCommit() && !o.securityPrepared && !o.protectBackoffActive() {
+			if session.enabled && !o.frame.pendingCommit() && !o.securityPrepared && !o.protectBackoffActive() {
 				continue
 			}
 		}
@@ -975,7 +904,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 		} else {
 			retryTimer.Stop()
 		}
-		vrrOff, cursorDue, stateDue, gapDue := o.armPacing(enabled, commit.dirty, vrrTimer, cursorTimer, stateTimer, gapTimer)
+		vrrOff, cursorDue, stateDue, gapDue := o.armPacing(session.enabled, commit.dirty, vrrTimer, cursorTimer, stateTimer, gapTimer)
 		if table.Retiring() {
 			if retireDue == nil {
 				retireTimer.Reset(surfaces.SeenRetire)
@@ -1007,7 +936,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 		}
 		// A refused protected commit is retried after a bounded backoff.
 		var protectDue <-chan time.Time
-		if o.protected && enabled && !o.securityPrepared && o.protectBackoffActive() {
+		if o.protected && session.enabled && !o.securityPrepared && o.protectBackoffActive() {
 			protectTimer.Reset(max(0, time.Until(o.protectNotBefore)))
 			protectDue = protectTimer.C
 		} else {
@@ -1015,14 +944,14 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 		}
 		// An enable refused for lack of DRM master is retried on time.
 		var reacquireDue <-chan time.Time
-		if d, ok := reacquire.next(time.Now()); ok {
+		if d, ok := session.reacquire.next(time.Now()); ok {
 			reacquireTimer.Reset(d)
 			reacquireDue = reacquireTimer.C
 		} else {
 			reacquireTimer.Stop()
 		}
 		// A commit whose event never comes must not stop the output.
-		stuck := o.frame.wait(enabled)
+		stuck := o.frame.wait(session.enabled)
 		stateDirty := false
 		select {
 		case peak := <-o.expansionPeak:
@@ -1051,7 +980,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 					continue // fresh black transaction at the top of the loop
 				}
 				if err := o.modeset(); err != nil {
-					if !o.commitFailed(err, &enabled) {
+					if !o.commitFailed(err, &session.enabled) {
 						return fmt.Errorf("recovery modeset: %w", err)
 					}
 					continue
@@ -1100,7 +1029,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 			activity()
 			o.observeSecurity()
 			var refuse error
-			if o.protected || !enabled || o.off || o.wantOff {
+			if o.protected || !session.enabled || o.off || o.wantOff {
 				refuse = capture.ErrOutputOff
 			}
 			// MinSeq presentation fencing is headless-only for now.
@@ -1111,18 +1040,13 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 			continue
 		case ack := <-o.seatDisable:
 			activity()
-			o.bypassForSeatDisable()
-			// The seat is about to be disabled: no frame may select the
-			// pipeline again before the next enable (a modeset), not even a
-			// retried one.
-			reacquire.done()
-			enabled = false
+			session.disable(o)
 			ack <- struct{}{}
 			continue
 		case on := <-active:
 			activity()
-			reacquire.done()
-			skip, err := setActive(on)
+			session.reacquire.done()
+			skip, err := session.setActive(o, &commit, on)
 			if err != nil {
 				return err
 			}
@@ -1134,8 +1058,8 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 			activity()
 			// The seat reported active before the kernel gave DRM master
 			// back: the enable modeset was refused. Try it again.
-			reacquire.fire()
-			skip, err := setActive(true)
+			session.reacquire.fire()
+			skip, err := session.setActive(o, &commit, true)
 			if err != nil {
 				return err
 			}
@@ -1230,7 +1154,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 			}
 			ev.Msg("stats")
 		}
-		if err := o.commitOutput(ctx, &commit, seen, &enabled, stateDirty); err != nil {
+		if err := o.commitOutput(ctx, &commit, seen, &session.enabled, stateDirty); err != nil {
 			return err
 		}
 	}
