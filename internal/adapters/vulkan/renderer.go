@@ -112,6 +112,10 @@ type Renderer struct {
 	scratchDraws  []draw
 	scratchCovers []image.Rectangle
 	scratchRings  map[domain.WindowID]bool
+
+	scratchSepHeads map[domain.WindowID]int
+	scratchSepNext  []int
+
 	damage        damageRegion
 	damageSeen    map[domain.WindowID]bool
 	damageDrawn   map[domain.WindowID]heldWindow

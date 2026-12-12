@@ -45,6 +45,7 @@ type sceneWalk struct {
 	tileBounds image.Rectangle
 	draws      []draw
 	rings      map[domain.WindowID]bool
+	sepHeads   map[domain.WindowID]int
 }
 
 // draws walks the scene into quads in paint order.
@@ -615,13 +616,16 @@ func (w *sceneWalk) tileSeparators() {
 	w.bounds = b
 }
 
+const (
+	minIndexedWindows    = 64
+	minIndexedSeparators = 256
+)
+
 // ringColor is the border color of the window id's lines: the inactive one,
 // or the active one when any of its lines is active; "" without lines.
 func (w *sceneWalk) ringColor(id domain.WindowID) string {
 	// Small scenes are cheaper to scan. Build the index only if a large
 	// scene actually asks for a ring color, and only once per walk.
-	const minIndexedWindows = 64
-	const minIndexedSeparators = 256
 	if len(w.s.Windows) >= minIndexedWindows && len(w.s.Separators) >= minIndexedSeparators {
 		if w.rings == nil {
 			w.indexRings()
@@ -662,20 +666,56 @@ func (w *sceneWalk) indexRings() {
 	w.r.scratchRings, w.rings = rings, rings
 }
 
-// separators draws a window's border lines in order, active lines over
-// inactive ones.
+// separators draws a window's border lines in scene order.
 func (w *sceneWalk) separators(id domain.WindowID) {
+	if len(w.s.Windows) >= minIndexedWindows && len(w.s.Separators) >= minIndexedSeparators {
+		if w.sepHeads == nil {
+			w.indexSeparators()
+		}
+		for i := w.sepHeads[id]; i != 0; i = w.r.scratchSepNext[i-1] {
+			w.separator(w.s.Separators[i-1])
+		}
+		return
+	}
 	for _, sep := range w.s.Separators {
-		if sep.Window != id {
-			continue
+		if sep.Window == id {
+			w.separator(sep)
 		}
-		col, color := w.s.Border.Inactive, w.inactive
-		if sep.Active {
-			col, color = w.s.Border.Active, w.active
-		}
-		if col != "" {
-			w.fill(w.physRect(sep.Rect.X, sep.Rect.Y, sep.Rect.W, sep.Rect.H), color)
-		}
+	}
+}
+
+// Prepend in reverse to preserve the input order for each window, including
+// Window 0. Links are one-based so zero means the end of a chain.
+func (w *sceneWalk) indexSeparators() {
+	heads := w.r.scratchSepHeads
+	if heads == nil {
+		heads = make(map[domain.WindowID]int, len(w.s.Windows))
+	} else {
+		clear(heads)
+	}
+	n := len(w.s.Separators)
+	next := w.r.scratchSepNext
+	if cap(next) < n {
+		next = make([]int, n)
+	} else {
+		next = next[:n]
+	}
+	for i := n - 1; i >= 0; i-- {
+		id := w.s.Separators[i].Window
+		next[i] = heads[id]
+		heads[id] = i + 1
+	}
+	w.r.scratchSepHeads, w.r.scratchSepNext = heads, next
+	w.sepHeads = heads
+}
+
+func (w *sceneWalk) separator(sep domain.Separator) {
+	col, color := w.s.Border.Inactive, w.inactive
+	if sep.Active {
+		col, color = w.s.Border.Active, w.active
+	}
+	if col != "" {
+		w.fill(w.physRect(sep.Rect.X, sep.Rect.Y, sep.Rect.W, sep.Rect.H), color)
 	}
 }
 

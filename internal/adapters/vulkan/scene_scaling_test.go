@@ -2,6 +2,7 @@ package vulkan
 
 import (
 	"image"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -164,4 +165,56 @@ func TestRingColorChangingScenes(t *testing.T) {
 	s.Border.Active = "" // An active line still wins over an inactive one.
 	s.Separators = append(make([]domain.Separator, 256-len(seps)), seps...)
 	check(true, [4]string{"", inactive, "", ""})
+}
+
+func TestIndexedSeparatorsMatchScan(t *testing.T) {
+	r, s, _ := scalingScene(8, 8, 0)
+	// Interleave owners, mix active and inactive lines within each owner,
+	// and include shared tile lines (Window 0) in the same list.
+	original := slices.Clone(s.Separators)
+	for i := range s.Separators {
+		sep := original[(i*37)%len(original)]
+		sep.Active = i%3 == 0
+		if i%17 == 0 {
+			sep.Window = 0
+		}
+		s.Separators[i] = sep
+	}
+	paint := func(scene domain.Scene, dst []draw) ([]draw, bool) {
+		w := sceneWalk{r: r, s: scene, scale: 1, alpha: 0.75,
+			bounds: image.Rect(0, 0, r.width, r.height), draws: dst[:0],
+			active: parseColor(scene.Border.Active), inactive: parseColor(scene.Border.Inactive)}
+		w.separators(0)
+		// Query the same owners even when scene.Windows is shortened to force scanning.
+		for _, win := range s.Windows {
+			w.separators(win.ID)
+		}
+		return w.draws, w.sepHeads != nil
+	}
+	check := func(indexed bool) []draw {
+		t.Helper()
+		scan := s
+		scan.Windows = scan.Windows[:63]
+		want, _ := paint(scan, nil)
+		got, usedIndex := paint(s, nil)
+		if usedIndex != indexed || !slices.Equal(got, want) {
+			t.Fatalf("index used: %t (want %t); equal draws: %t (got %d, want %d)", usedIndex, indexed, slices.Equal(got, want), len(got), len(want))
+		}
+		return got
+	}
+	check(true)
+	// Remove an owner entirely, change colors, and reuse the renderer.
+	for i := range s.Separators {
+		if s.Separators[i].Window == 1 {
+			s.Separators[i].Window = 0
+		}
+	}
+	s.Border.Active = ""
+	s.Separators = s.Separators[:255]
+	check(false)
+	s.Separators = s.Separators[:256]
+	dst := check(true)
+	if allocs := testing.AllocsPerRun(100, func() { paint(s, dst) }); allocs != 0 {
+		t.Fatalf("got %g steady-state allocations per walk, want zero", allocs)
+	}
 }
