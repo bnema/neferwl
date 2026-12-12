@@ -206,13 +206,24 @@ func sameState(a, b domain.State) bool {
 // []), and Window is its own copy.
 func cloneState(st domain.State) domain.State {
 	out := domain.State{Output: st.Output, Mode: st.Mode, Help: st.Help, StashScope: st.StashScope, Outputs: append([]domain.OutputState{}, st.Outputs...), Windows: append([]domain.WindowState{}, st.Windows...)}
+	tileCount := 0
+	for _, w := range st.Workspaces {
+		for _, col := range w.Columns {
+			tileCount += len(col.Windows)
+		}
+	}
+	tiles := make([]domain.TileState, tileCount)
 	out.Workspaces = make([]domain.WorkspaceState, len(st.Workspaces))
 	for i, w := range st.Workspaces {
 		out.Workspaces[i] = w
 		out.Workspaces[i].Stash = append([]domain.WindowID{}, w.Stash...)
 		out.Workspaces[i].Columns = make([]domain.ColumnState, len(w.Columns))
 		for j, col := range w.Columns {
-			out.Workspaces[i].Columns[j] = domain.ColumnState{Rect: col.Rect, Windows: append([]domain.TileState{}, col.Windows...), Tabbed: col.Tabbed, Active: col.Active}
+			n := len(col.Windows)
+			// Cap each view so appending cannot overwrite another column.
+			copy(tiles[:n], col.Windows)
+			col.Windows, tiles = tiles[:n:n], tiles[n:]
+			out.Workspaces[i].Columns[j] = col
 		}
 	}
 	if st.Window != nil {
