@@ -12,12 +12,15 @@ import (
 	"github.com/stretchr/testify/mock"
 )
 
+// testSystemClock keeps clock mock bookkeeping out of benchmarks.
+func testSystemClock() ports.Clock { return systemclock.System{} }
+
 func testClock(t testing.TB) *portsmocks.MockClock {
 	t.Helper()
 	clock := portsmocks.NewMockClock(t)
 	clock.EXPECT().Now().RunAndReturn(time.Now).Maybe()
 	clock.EXPECT().NewTimer(mock.Anything).RunAndReturn(func(d time.Duration) ports.Timer {
-		real := (systemclock.System{}).NewTimer(d)
+		real := testSystemClock().NewTimer(d)
 		timer := portsmocks.NewMockTimer(t)
 		timer.EXPECT().C().Return(real.C()).Maybe()
 		timer.EXPECT().Stop().RunAndReturn(real.Stop).Maybe()

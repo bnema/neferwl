@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/bnema/neferwl/internal/adapters/overlaydraw"
 	"github.com/bnema/neferwl/internal/domain"
 )
 
@@ -14,52 +15,112 @@ func BenchmarkSceneScaling(b *testing.B) {
 	for _, grid := range []struct{ cols, rows int }{{1, 1}, {4, 2}, {8, 4}, {8, 8}, {16, 8}} {
 		n := grid.cols * grid.rows
 		b.Run("windows="+strconv.Itoa(n), func(b *testing.B) {
-			const width, height, gap, border, radius = 3840, 2160, 8, 2, 8
-			r := &Renderer{width: width, height: height}
-			s := domain.Scene{
-				OutputWidth: width, OutputHeight: height, Scale: 1, Background: "#20242a",
-				Border:     domain.Border{Width: border, Radius: radius, Active: "#88aaff", Inactive: "#555b66"},
-				Windows:    make([]domain.SceneWindow, 0, n),
-				Separators: make([]domain.Separator, 0, 4*n),
-			}
-			contents := make(map[domain.WindowID]domain.SurfaceContent, n)
-			solid := &domain.SolidColor{R: 0.25, G: 0.3, B: 0.4, A: 1}
-			cellW, cellH := (width-gap)/grid.cols, (height-gap)/grid.rows
-			for i := range n {
-				id := domain.WindowID(i + 1)
-				x, y := gap+i%grid.cols*cellW, gap+i/grid.cols*cellH
-				w, h := cellW-gap, cellH-gap
-				focused := i == n-1
-				s.Windows = append(s.Windows, domain.SceneWindow{
-					ID: id, Rect: domain.Rect{X: x, Y: y, W: w, H: h}, Radius: radius,
-					Inset: domain.SideAll, Focused: focused,
-				})
-				// Gapped tiles own a separator strip on each inset edge.
-				for _, rect := range [...]domain.Rect{
-					{X: x, Y: y, W: border, H: h},
-					{X: x + w - border, Y: y, W: border, H: h},
-					{X: x, Y: y, W: w, H: border},
-					{X: x, Y: y + h - border, W: w, H: border},
-				} {
-					s.Separators = append(s.Separators, domain.Separator{Rect: rect, Window: id, Active: focused})
-				}
-				contents[id] = domain.SurfaceContent{
-					ID: id, Width: 1, Height: 1, LogicalW: w - 2*border, LogicalH: h - 2*border,
-					Solid: solid, Opaque: true,
-				}
-			}
-			dmg := newDamage(&target{}, s, image.Rect(0, 0, width, height))
-			if got := len(r.draws(s, contents, dmg)); got != 3*n {
-				b.Fatalf("got %d draws, want %d (ring, body and content per window)", got, 3*n)
-			}
-			b.ReportAllocs()
-			var draws int
-			for b.Loop() {
-				draws = len(r.draws(s, contents, dmg))
-			}
-			b.ReportMetric(float64(draws), "draws/op")
+			r, s, contents := scalingScene(grid.cols, grid.rows, 8)
+			benchmarkScalingDraws(b, r, s, contents, 3*n)
 		})
 	}
+}
+
+// BenchmarkDecorationScaling measures square borders with and without one
+// attached compositor label per window, using the CPU draw walk only.
+func BenchmarkDecorationScaling(b *testing.B) {
+	for _, grid := range []struct{ cols, rows int }{{4, 2}, {8, 4}, {8, 8}, {16, 8}} {
+		n := grid.cols * grid.rows
+		b.Run("windows="+strconv.Itoa(n), func(b *testing.B) {
+			b.Run("square", func(b *testing.B) {
+				r, s, contents := scalingScene(grid.cols, grid.rows, 0)
+				benchmarkScalingDraws(b, r, s, contents, 6*n)
+			})
+			b.Run("square+overlay", func(b *testing.B) {
+				r, s, contents := scalingScene(grid.cols, grid.rows, 0)
+				addScalingOverlays(r, &s)
+				benchmarkScalingDraws(b, r, s, contents, 7*n)
+			})
+		})
+	}
+}
+
+func benchmarkScalingDraws(b *testing.B, r *Renderer, s domain.Scene, contents map[domain.WindowID]domain.SurfaceContent, want int) {
+	b.Helper()
+	dmg := newDamage(&target{}, s, image.Rect(0, 0, r.width, r.height))
+	draws := r.draws(s, contents, dmg)
+	if len(draws) != want {
+		b.Fatalf("got %d draws, want %d", len(draws), want)
+	}
+	overlays := 0
+	for _, d := range draws {
+		if d.shm != nil {
+			overlays++
+		}
+	}
+	if overlays != len(s.Overlays) {
+		b.Fatalf("got %d SHM draws, want %d overlay draws", overlays, len(s.Overlays))
+	}
+	b.ReportAllocs()
+	var n int
+	for b.Loop() {
+		n = len(r.draws(s, contents, dmg))
+	}
+	if n != want {
+		b.Fatalf("got %d draws after timing, want %d", n, want)
+	}
+	b.ReportMetric(float64(n), "draws/op")
+}
+
+func addScalingOverlays(r *Renderer, s *domain.Scene) {
+	s.Overlays = make([]domain.Overlay, 0, len(s.Windows))
+	r.shm = make(map[shmKey]*shmSurface, len(s.Windows))
+	bg, fg := overlaydraw.Colors(s.Border.Active, "", "")
+	style := overlaydraw.Style{FontPx: overlaydraw.FontPixels(0, 0, 0, 0, s.Scale, 0), Background: bg, Foreground: fg}
+	const text = "f"
+	_, w, h := r.overlayRaster.Label(text, 0, s.Scale, style)
+	for _, win := range s.Windows {
+		o := domain.Overlay{ID: uint64(win.ID), Seq: 1, Window: win.ID, Kind: domain.OverlayLabel, Anchor: domain.AnchorTopCenter, Text: text}
+		s.Overlays = append(s.Overlays, o)
+		// Model a previously uploaded label so the real overlay walk emits
+		// its quad without allocating or copying a Vulkan buffer.
+		key := shmKey{overlay: o.ID, scale: s.Scale, style: style}
+		r.shm[key] = &shmSurface{bufs: [2]*shmCopy{{valid: true, holds: shmState{w: w, h: h, seq: o.Seq}}}}
+	}
+}
+
+func scalingScene(cols, rows, radius int) (*Renderer, domain.Scene, map[domain.WindowID]domain.SurfaceContent) {
+	const width, height, gap, border = 3840, 2160, 8, 2
+	n := cols * rows
+	r := &Renderer{width: width, height: height}
+	s := domain.Scene{
+		OutputWidth: width, OutputHeight: height, Scale: 1, Background: "#20242a",
+		Border:     domain.Border{Width: border, Radius: radius, Active: "#88aaff", Inactive: "#555b66"},
+		Windows:    make([]domain.SceneWindow, 0, n),
+		Separators: make([]domain.Separator, 0, 4*n),
+	}
+	contents := make(map[domain.WindowID]domain.SurfaceContent, n)
+	solid := &domain.SolidColor{R: 0.25, G: 0.3, B: 0.4, A: 1}
+	cellW, cellH := (width-gap)/cols, (height-gap)/rows
+	for i := range n {
+		id := domain.WindowID(i + 1)
+		x, y := gap+i%cols*cellW, gap+i/cols*cellH
+		w, h := cellW-gap, cellH-gap
+		focused := i == n-1
+		s.Windows = append(s.Windows, domain.SceneWindow{
+			ID: id, Rect: domain.Rect{X: x, Y: y, W: w, H: h}, Radius: radius,
+			Inset: domain.SideAll, Focused: focused,
+		})
+		// Gapped tiles own a separator strip on each inset edge.
+		for _, rect := range [...]domain.Rect{
+			{X: x, Y: y, W: border, H: h},
+			{X: x + w - border, Y: y, W: border, H: h},
+			{X: x, Y: y, W: w, H: border},
+			{X: x, Y: y + h - border, W: w, H: border},
+		} {
+			s.Separators = append(s.Separators, domain.Separator{Rect: rect, Window: id, Active: focused})
+		}
+		contents[id] = domain.SurfaceContent{
+			ID: id, Width: 1, Height: 1, LogicalW: w - 2*border, LogicalH: h - 2*border,
+			Solid: solid, Opaque: true,
+		}
+	}
+	return r, s, contents
 }
 
 func TestRingColorChangingScenes(t *testing.T) {
