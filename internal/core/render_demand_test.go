@@ -52,6 +52,24 @@ func demandConfigures(c *Core, commands chan ports.ClientCommand) map[WindowID]p
 	return got
 }
 
+// configureCommands drains the configures c sent for id, in order, keeping
+// duplicates.
+func configureCommands(c *Core, commands chan ports.ClientCommand, id WindowID) []ports.ConfigureWindow {
+	var got []ports.ConfigureWindow
+	add := func(cmd ports.ClientCommand) {
+		if v, ok := unwrapSecurity(cmd).(ports.ConfigureWindow); ok && v.ID == id {
+			got = append(got, v)
+		}
+	}
+	for len(commands) > 0 {
+		add(<-commands)
+	}
+	for _, cmd := range takeAll(&c.out) {
+		add(cmd)
+	}
+	return got
+}
+
 // lockRig is a published one-output desktop whose session security state the
 // test switches through *state.
 func lockRig(t *testing.T) (*Core, chan ports.ClientCommand, *domain.SecurityState) {
@@ -164,13 +182,22 @@ func TestLockAnswersRefusedStateRequestAtUnlock(t *testing.T) {
 		<-c.ch.Scenes
 		require.Empty(t, demandConfigures(c, commands))
 		require.True(t, c.configures.answer[1])
+		// A configure sent under the lock (the output resized) does not
+		// answer it: the answer goes with unlock.
+		c.addScreen(domain.OutputInfo{Name: "A", Width: 280, Height: 200})
+		c.screens[0].arrange()
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		_, resized := demandConfigures(c, commands)[1]
+		require.True(t, resized, "window 1 resized under the lock")
+		require.True(t, c.configures.answer[1])
 
 		*state = domain.SecurityState{Generation: 2}
 		require.NoError(t, c.publish(context.Background()))
 		<-c.ch.Scenes
-		v, ok = demandConfigures(c, commands)[1]
-		require.True(t, ok, "the refused request is answered at unlock")
-		require.False(t, v.Fullscreen)
+		sent := configureCommands(c, commands, 1)
+		require.Len(t, sent, 1, "the refused request is answered once at unlock")
+		require.False(t, sent[0].Fullscreen)
 		require.False(t, c.configures.answer[1])
 		require.NoError(t, c.publish(context.Background()))
 		<-c.ch.Scenes
@@ -199,14 +226,22 @@ func TestLockDeactivatesWindowsOutsideAnyLayout(t *testing.T) {
 func TestNoOutputSuspendsWindowsAndLockConfiguresNewOnes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, commands, state := lockRig(t)
-		demandConfigures(c, commands)
+		desktop := demandConfigures(c, commands)
 		c.removeScreen("A")
 		require.Empty(t, c.screens[0].name(), "only the placeholder is left")
 		require.NoError(t, c.publish(context.Background()))
 		<-c.ch.Scenes
-		for id, v := range demandConfigures(c, commands) {
-			require.Equal(t, domain.RenderSuspended, v.Demand, "window %d with no output", id)
+		gone := demandConfigures(c, commands)
+		displayed := 0
+		for id, before := range desktop {
+			if before.Demand.Displayed() {
+				displayed++
+				v, ok := gone[id]
+				require.True(t, ok, "window %d not configured when its output left", id)
+				require.Equal(t, domain.RenderSuspended, v.Demand, "window %d with no output", id)
+			}
 		}
+		require.Positive(t, displayed)
 
 		*state = domain.SecurityState{Generation: 1, Protected: true}
 		require.NoError(t, c.publish(context.Background()))
@@ -224,14 +259,40 @@ func TestNoOutputSuspendsWindowsAndLockConfiguresNewOnes(t *testing.T) {
 	})
 }
 
+// placeCommands drains the PlaceWindow commands c sent for id.
+func placeCommands(c *Core, commands chan ports.ClientCommand, id WindowID) int {
+	n := 0
+	count := func(cmd ports.ClientCommand) {
+		if v, ok := unwrapSecurity(cmd).(ports.PlaceWindow); ok && v.ID == id {
+			n++
+		}
+	}
+	for len(commands) > 0 {
+		count(<-commands)
+	}
+	for _, cmd := range takeAll(&c.out) {
+		count(cmd)
+	}
+	return n
+}
+
 func TestEpochChangeResendsPlacements(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, commands, state := lockRig(t)
-		demandConfigures(c, commands)
-		c.placed[1] = Rect{X: 5, Y: 5}
+		// Window 1 is an X11 window: core places it.
+		rec := c.windows.at(1)
+		rec.client.ID, rec.client.Positioned = 1, true
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		require.Equal(t, 1, placeCommands(c, commands, 1))
+
 		*state = domain.SecurityState{Generation: 1}
-		c.syncSecurity()
-		require.Empty(t, c.placed, "placements queued under the old epoch are sent again")
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		require.Equal(t, 1, placeCommands(c, commands, 1), "the unchanged placement is sent again under the new epoch")
+		require.NoError(t, c.publish(context.Background()))
+		<-c.ch.Scenes
+		require.Zero(t, placeCommands(c, commands, 1), "once")
 	})
 }
 
