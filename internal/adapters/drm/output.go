@@ -240,11 +240,6 @@ type Output struct {
 // Ready reports the result of the first modeset exactly once.
 func (o *Output) Ready() <-chan error { return o.ready }
 
-// CursorLoader returns the image of a cursor at an output scale, already
-// rotated by the output transform t (the cursor plane is not rotated by the
-// hardware), at most limit pixels on a side; an empty image hides the cursor.
-type CursorLoader func(c domain.CursorChange, scale float64, t domain.BufferTransform, limit int) (domain.CursorImage, error)
-
 // newOutput reads the CRTC's planes and properties for a connector on crtc.
 func newOutput(card *Card, c connector, mode modeInfo, crtc uint32) (*Output, error) {
 	log := card.log
@@ -343,27 +338,6 @@ func (o *Output) owned() []*plane {
 	}
 	return out
 }
-
-// cursorSize is the cursor plane side: the smaller of the driver's width
-// and height caps, 64 when it does not say.
-func cursorSize(fd int) int {
-	size := 0
-	for _, c := range []uint64{capCursorW, capCursorH} {
-		v := getCap{capability: c}
-		if ioctl(fd, ioctlGetCap, unsafe.Pointer(&v)) == nil && v.value >= 16 && v.value <= domain.MaxCursorSize {
-			if size == 0 || int(v.value) < size {
-				size = int(v.value)
-			}
-		}
-	}
-	if size == 0 {
-		size = 64
-	}
-	return size
-}
-
-// Cursor is the hardware cursor, or nil when the CRTC has no cursor plane.
-func (o *Output) Cursor() *Cursor { return o.cursor }
 
 // Ping returns once Run handled a probe, or once ctx ends: the watchdog
 // uses it to detect a stuck output loop.
@@ -604,53 +578,6 @@ func (o *Output) modeBlobFor(mode modeInfo) (uint32, error) {
 	return blob, nil
 }
 
-// testCursor asks KMS whether the cursor plane takes the cursor images.
-// Refused dumb images are replaced by the renderer's; when those are refused
-// too, or there are none, the hardware cursor goes off. It reports whether
-// the cursor changed (new images or off).
-func (o *Output) testCursor() (changed bool) {
-	c := o.cursor
-	if c == nil || c.off || c.fbs[0] == 0 {
-		return false
-	}
-	for {
-		req := &atomicReq{}
-		c.props(req, o.crtc, cursorState{on: true, fb: c.fbs[0]})
-		err := o.k.commit(req, atomicTestOnly, 0)
-		if !refused(err) {
-			return changed
-		}
-		// Dumb images refused: the renderer's get one try.
-		if c.alloc != allocDumb {
-			o.cursorOff(err)
-			return true
-		}
-		ok, ferr := c.useFallback(o.cursorNits())
-		if !ok || ferr != nil {
-			o.cursorOff(errors.Join(err, ferr))
-			return true
-		}
-		changed = true
-		o.log.Warn().Err(err).Str("connector", o.conn.name).Str("alloc", allocVulkan).Int("size", c.size).Msg("cursor plane refused dumb images; hardware cursor uses renderer images")
-	}
-}
-
-// cursorNits is the SDR white the cursor images are converted for on an HDR
-// output (0: SDR).
-func (o *Output) cursorNits() float64 {
-	if !o.hdr.on {
-		return 0
-	}
-	return float64(o.hdr.settings.SDRBrightness)
-}
-
-// cursorOff stops using the cursor plane for the rest of the output's life.
-func (o *Output) cursorOff(err error) {
-	o.cursor.off = true
-	o.cursor.last = laterImage{}
-	o.log.Warn().Err(err).Str("connector", o.conn.name).Msg("cursor plane refused; hardware cursor off")
-}
-
 // modesetBaseReq sets the CRTC and connector without attaching any plane.
 func (o *Output) modesetBaseReq(blob uint32, active bool) *atomicReq {
 	req := &atomicReq{}
@@ -864,13 +791,6 @@ func (o *Output) frameTest(fb uint32, fence *os.File, vrr bool, cur cursorState,
 	return o.k.commit(req, atomicTestOnly, 0) == nil
 }
 
-// cursorRefused reports, after a commit carrying the cursor failed with
-// EINVAL, whether the cursor plane was the cause; then the cursor is off or
-// on other images, and the commit can be retried.
-func (o *Output) cursorRefused() bool {
-	return o.testCursor()
-}
-
 // commitState commits a cursor or VRR change without a new frame.
 func (o *Output) commitState(vrr bool) error {
 	o.observeSecurity()
@@ -954,18 +874,6 @@ func (o *Output) commitState(vrr bool) error {
 	o.commitRecovered()
 	o.frame.begin(pendingFrame{}, time.Now())
 	return nil
-}
-
-// cursorMinInterval bounds how long a held cursor move waits for a frame.
-const cursorMinInterval = time.Second / 24
-
-// cursorWaits reports whether a cursor move rides on the next frame
-// instead of its own commit. Under VRR a cursor-only commit refreshes the
-// panel at its slowest rate, which delays the game's next frame by up to
-// one such refresh. A game that stops drawing still gets the cursor at
-// cursorMinInterval.
-func (o *Output) cursorWaits(now time.Time) bool {
-	return o.vrrOn && o.vrrGame && now.Sub(o.lastFrame) < cursorMinInterval
 }
 
 func boolValue(b bool) uint64 {
@@ -1162,19 +1070,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 	defer r.Close()
 	defer func() { o.frame.pendingFrame.closeFences(o.log) }() // Also release transferred fences on shutdown.
 	defer o.closeCopier()
-	if o.cursor != nil {
-		dumbErr, err := o.cursor.setup(o.k, r)
-		switch {
-		case err != nil:
-			o.cursor.off = true
-			o.cursor.last = laterImage{}
-			o.log.Warn().Err(errors.Join(dumbErr, err)).Str("connector", o.conn.name).Msg("no hardware cursor images; hardware cursor off")
-		case dumbErr != nil:
-			o.log.Warn().Err(dumbErr).Str("connector", o.conn.name).Str("alloc", o.cursor.alloc).Int("size", o.cursor.size).Msg("hardware cursor")
-		default:
-			o.log.Info().Str("connector", o.conn.name).Str("alloc", o.cursor.alloc).Int("size", o.cursor.size).Msg("hardware cursor")
-		}
-	}
+	o.setupCursor(r)
 	// The seat sends its state first; while switched away (e.g. a monitor
 	// plugged in on another VT) the modeset waits for the enable.
 	enabled := true
@@ -1203,9 +1099,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 	haveScene, dirty := false, false
 	// gate holds a frame back until the contents of a route change arrived.
 	var gate surfaces.RouteGate
-	var want domain.CursorChange
-	cursorScale := -1.0 // not loaded yet
-	var cursorTransform domain.BufferTransform
+	cursorInput := cursorUpdates{load: loadCursor, scale: -1} // not loaded yet
 	frame := 0
 	lastStatsFrame, lastStatsFlips := -1, -1
 	var requests capture.Requests
@@ -1343,10 +1237,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 		if o.observeSecurity() || haveScene && !o.sceneCurrent(scene) {
 			scene, haveScene, dirty = domain.Scene{}, false, false
 			o.wantedAt = 0
-			want, cursorScale, cursorTransform = domain.CursorChange{}, -1, 0
-			if o.cursor != nil {
-				o.cursor.image, o.cursor.later = false, nil
-			}
+			cursorInput.reset(o)
 		}
 		if o.protected && requests.Len() > 0 {
 			requests.FailPending(capture.ErrSessionProtected)
@@ -1580,12 +1471,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 				continue // stale event from before a modeset
 			}
 			stateDirty = true
-			if o.cursor != nil && !o.protected {
-				// An image that waited for a free slot loads now.
-				if _, err := o.cursor.flushLater(o.cursorNits()); err != nil {
-					o.log.Warn().Err(err).Msg("cursor")
-				}
-			}
+			o.flushCursor()
 		case s := <-scenes:
 			activity()
 			o.observeSecurity()
@@ -1602,9 +1488,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 					o.invalidateSecurity()
 				}
 			}
-			if !o.protected && o.cursor != nil && loadCursor != nil && (s.Scale != cursorScale || s.Transform != cursorTransform) {
-				cursorScale, cursorTransform = s.Scale, s.Transform
-				o.setCursor(loadCursor, want, s.Scale, s.Transform)
+			if cursorInput.scene(o, s) {
 				stateDirty = true
 			}
 			scene, haveScene, dirty = s, true, true
@@ -1618,10 +1502,7 @@ func (o *Output) Run(ctx context.Context, loadCursor CursorLoader, active <-chan
 			if o.protected {
 				continue
 			}
-			want = c
-			// Before the first scene the scale is unknown: loaded then.
-			if o.cursor != nil && loadCursor != nil && cursorScale > 0 {
-				o.setCursor(loadCursor, want, cursorScale, cursorTransform)
+			if cursorInput.change(o, c) {
 				stateDirty = true
 			}
 		case b := <-contents:
@@ -1900,28 +1781,6 @@ func (o *Output) completed(ev flipEvent, seen map[domain.WindowID]uint64) bool {
 // wakeCore tells core the next frame of a running animation is due. A frame
 // core has not read yet is enough, so the owner never waits.
 func (o *Output) wakeCore(seq uint64) { corewake.Send(o.Frames, o.conn.name, seq) }
-
-// setCursor loads a cursor for scale and output transform t into the cursor
-// images.
-func (o *Output) setCursor(load CursorLoader, c domain.CursorChange, scale float64, t domain.BufferTransform) {
-	o.observeSecurity()
-	if o.protected || o.cursor.off {
-		return
-	}
-	img, err := load(c, scale, t, o.cursor.Limit())
-	if err == nil {
-		err = o.cursor.setImage(img.Pixels, img.W, img.H, img.HotX, img.HotY, o.cursorNits())
-	}
-	if err != nil {
-		o.log.Warn().Err(err).Float64("scale", scale).Int("transform", int(t)).Msg("cursor")
-		return
-	}
-	if c.Image != nil {
-		// Client cursors (games) reload on every change: too many to log.
-		return
-	}
-	o.log.Debug().Float64("scale", scale).Int("transform", int(t)).Str("shape", c.Shape).Int("w", img.W).Int("h", img.H).Msg("cursor image")
-}
 
 // refused reports a modeset error meaning KMS rejects the images.
 func refused(err error) bool {
