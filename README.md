@@ -16,12 +16,11 @@ A Vulkan-based tiling Wayland compositor written in Go without cgo.
 ## Installation
 
 Use a Vulkan driver for your GPU. The packages install the runtime libraries.
-The default terminal (`foot`) and launcher (`fuzzel`) are optional packages.
 
 **Arch Linux (AUR)**
 
 ```sh
-paru -S neferwl-bin foot fuzzel
+paru -S neferwl-bin
 ```
 
 Use `neferwl-git` instead of `neferwl-bin` to build from `main`.
@@ -32,9 +31,12 @@ Download the `.deb` for your architecture and `checksums.txt` from
 [Releases](https://git.bnema.dev/neferwl/releases). In a directory containing only those two files, run:
 
 ```sh
-sha256sum -c --ignore-missing checksums.txt && sudo apt install ./*.deb foot fuzzel
+sha256sum -c --ignore-missing checksums.txt && sudo apt install ./*.deb
 ```
 
+**Optional packages (Arch and Ubuntu)**
+
+Install `foot` for the default terminal and `fuzzel` for the application launcher.
 For X11 applications, install `xwayland` on Ubuntu or `xorg-xwayland` on Arch.
 For portal integration on Ubuntu, install `xdg-desktop-portal-gtk` and `xdg-desktop-portal-gnome`.
 
