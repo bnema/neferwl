@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=NeferWL
-Comment=A Wayland compositor that spends its frames on your apps, not on itself
+Comment=A Vulkan-based tiling Wayland compositor written in Go without cgo
 Exec=neferwl-session
 Type=Application
 DesktopNames=neferwl

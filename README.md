@@ -1,14 +1,13 @@
 # NeferWL
 
-NeferWL is a tiling Wayland compositor for Linux, written in Go without cgo.
-It uses Vulkan for composition and DRM/KMS for display output.
+A Vulkan-based tiling Wayland compositor written in Go without cgo.
 
 ## Features
 
-- **Hidden windows idle at 1 fps.** NeferWL sends one frame callback per second to windows on inactive workspaces or in a closed stash. A [live capture](docs/performance.md#window-visibility) keeps an off-screen window at its output’s cadence.
 - Column-based tiling, tabbed groups, floating windows and per-output layouts.
 - Live workspace overview and a stash for windows set aside from the layout.
 - Direct scanout, variable refresh rate (VRR), explicit sync and HDR.
+- [Hidden windows](docs/performance.md#window-visibility) idle at 1 FPS unless captured.
 - [X11 applications via Xwayland and desktop integration](docs/desktop.md).
 - [Screen, workspace and window capture](docs/capture.md) with an executable allowlist.
 - [Virtual outputs and headless sessions](docs/server.md).

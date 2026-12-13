@@ -60,7 +60,7 @@ nfpms:
     vendor: bnema
     homepage: https://git.bnema.dev/neferwl
     maintainer: "bnema <b@bnema.dev>"
-    description: A Wayland compositor that spends its frames on your apps, not on itself
+    description: A Vulkan-based tiling Wayland compositor written in Go without cgo
     license: AGPL-3.0-only
     section: x11
     bindir: /usr/bin
@@ -192,7 +192,7 @@ aurs:
     homepage: https://git.bnema.dev/neferwl
     # Public URL: github_urls.download is the CI-only relay address.
     url_template: 'https://git.bnema.dev/neferwl/releases/download/{{ .Tag }}/{{ .ArtifactName }}'
-    description: A Wayland compositor that spends its frames on your apps, not on itself
+    description: A Vulkan-based tiling Wayland compositor written in Go without cgo
     maintainers:
       - "bnema <b at bnema dot dev>"
     license: AGPL-3.0-only

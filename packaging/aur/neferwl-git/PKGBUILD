@@ -4,7 +4,7 @@
 pkgname=neferwl-git
 pkgver=0.1.0.r78.ge0b15ca
 pkgrel=1
-pkgdesc='A Wayland compositor that spends its frames on your apps, not on itself (git version)'
+pkgdesc='A Vulkan-based tiling Wayland compositor written in Go without cgo (git version)'
 arch=('x86_64' 'aarch64')
 url='https://git.bnema.dev/neferwl'
 license=('AGPL-3.0-only')

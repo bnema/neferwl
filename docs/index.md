@@ -1,6 +1,6 @@
 # NeferWL documentation
 
-NeferWL is a small Wayland compositor in Go. Start with Configuration to set up your keyboard, outputs and workflows, then use the guides below for desktop integration, screen capture, performance and headless use.
+NeferWL is a Vulkan-based tiling Wayland compositor written in Go without cgo.
 
 - [Configuration](config.md): keys, actions, default bindings, layouts and HDR.
 - [Desktop integration](desktop.md): sessions, clipboard, input methods, X11 apps, session locking and scripting.
