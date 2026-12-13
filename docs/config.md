@@ -177,7 +177,7 @@ output.<name> = preferred
 output.<name>.scale = 1
 output.<name>.transform = normal
 output.<name>.primary = off
-output.<name>.offset = 0
+# output.<name>.offset = 0  # requires a placement relation
 output.<name>.hdr = off
 output.<name>.sdr-brightness = 203
 output.<name>.keep-focus = off
@@ -212,6 +212,8 @@ Rules place an app's windows when they first open. A window a rule opens on anot
 ```ini
 rule.games.app-id = steam_app_\d+
 rule.games.workspace = 3
+workspace.chat.column.1 = 1, foot
+bind.cmd+c = workspace chat
 rule.chat.app-id = discord|org\.telegram\..*
 rule.chat.workspace = chat
 rule.chat.width = 1
@@ -525,6 +527,8 @@ Show the mode with a notification, and in waybar with a `custom` module (the sta
 
 ```ini
 bind.cmd+shift+r = mode resize; spawn notify-send resize
+mode.resize.bind.h = set-column-width -1
+mode.resize.bind.return = mode default
 ```
 
 ```json
@@ -676,6 +680,7 @@ A workspace edge with no workspace past it has no zone: before the first workspa
 drop.window.center = none
 drop.DP-1.edge.right = stash
 workspace.web.drop.edge.left = float
+bind.cmd+w = workspace web
 ```
 
 ### Overview

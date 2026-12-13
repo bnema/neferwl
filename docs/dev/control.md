@@ -1,7 +1,7 @@
 # Control protocol
 
 Wire reference for the headless control socket. For sessions, targeting and CLI
-usage, see [Scripting and agents](../control.md).
+usage, see [Session control](../control.md).
 
 ## Connection
 

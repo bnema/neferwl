@@ -1,14 +1,22 @@
 # Performance
 
-NeferWL keeps a Go heap of a few megabytes and uses almost no CPU while the screen does not change.
-
-- Only changed areas are redrawn. Windows nobody sees get one frame callback per second.
-- Windows are composed as instanced draws, so a frame makes a few Vulkan calls whatever the number of windows.
-- Fullscreen windows go straight to the display (direct scanout), with tearing for games. See `render.direct-scanout` and `render.tearing` in [Configuration](config.md#keys).
-- A fullscreen window hides the layer-shell `top` layer (bars, notifications). The `overlay` layer (lockers, screenshot selectors, OSDs) stays visible and interactive above it; the output is composed while an overlay surface is mapped, then returns to direct scanout.
-- A full frame at 2560×1600 takes about 0.16 ms on an RX 9070 XT and 3 ms on a Radeon 680M. Measure yours with `go test ./internal/adapters/vulkan -bench ComposeFullTarget` (`NEFERWL_RENDER_DEVICE=/dev/dri/renderDN` picks the GPU).
-- An output on a non-render GPU costs nothing extra in direct mode and one GPU blit per frame in gpu-copy mode. See [GPUs](config.md#gpus).
+- Damage tracking limits redraws to changed regions.
+- Direct scanout lets an eligible fullscreen buffer bypass Vulkan composition. A visible overlay can require composition. See `render.direct-scanout` and `render.tearing` in [Configuration](config.md#keys).
+- To measure composition time, run `go test ./internal/adapters/vulkan -bench ComposeFullTarget`. Set `NEFERWL_RENDER_DEVICE` to select a render node.
+- In `gpu-copy` mode, an output on another GPU needs a blit per frame. See [GPUs](config.md#gpus).
 - NeferWL runs with `GOGC=100` and a 256 MiB soft memory limit. `GOGC` and `GOMEMLIMIT` from the environment override them.
+
+## Window visibility
+
+Core assigns each window a [render demand](../internal/domain/render_demand.go):
+
+| State | When | Frame callbacks |
+| --- | --- | --- |
+| Displayed | A powered output shows at least part of the window. | Normal output cadence |
+| Capture-only | A capture needs the window but it is off screen. | Normal output cadence |
+| Suspended | Neither a display nor a capture needs the window. | At most once per second |
+
+For example, switching workspaces suspends a hidden window unless a capture still needs it. Locking the session or powering off the window's output suspends it even during capture. The limit applies to Wayland frame callbacks, not to clients that render without waiting for them.
 
 ## Memory
 

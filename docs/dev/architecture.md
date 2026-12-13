@@ -1,6 +1,6 @@
 # Architecture
 
-Most Wayland compositors are written in C (wlroots, Sway, Mutter), C++ (KWin, Hyprland, gamescope) or Rust (niri, COSMIC). The usual objection to Go is the garbage collector. It is a fair one, so here is how NeferWL deals with it, and why Go turns out to fit a compositor well.
+Core owns window state. Adapters handle input, client connections and output. [App wiring](../../internal/app/wiring.go) connects them through typed channels.
 
 ### Package boundaries
 
@@ -13,11 +13,9 @@ Most Wayland compositors are written in C (wlroots, Sway, Mutter), C++ (KWin, Hy
 
 `make check` runs hexcheck with warnings treated as failures and checks adapter sharing against the shared-library allowlist in `domainpolicy_test.go`. The root parser-based policy test enforces pure-package imports, root-core side-effect restrictions and seals on exported non-interface ports types.
 
-### A compositor is a concurrency problem
+### Goroutines and channels
 
-A compositor sits in the middle of many independent streams that never stop: keyboard and pointer events, client requests and buffer commits, one vblank and page-flip cycle per monitor, frame fences from the GPU, presentation feedback, screen captures, config reloads, hotplug, idle and lock state. None of them should wait on another. A slow client must not delay a flip, and rendering must not delay input.
-
-Go has this built in. Goroutines are cheap, channels carry messages between them, and the runtime spreads them over every CPU core. NeferWL follows one idiom everywhere: **each piece of state has one owner goroutine, and others talk to it over channels.**
+Input, client commits and page flips arrive independently. Each piece of state has one owner goroutine. Other goroutines send messages to that owner.
 
 - **Input** runs on its own thread, reads libinput and sends events to core.
 - **Core** owns windows, workspaces and focus. It turns input and client events into layouts and scenes.
@@ -25,15 +23,15 @@ Go has this built in. Goroutines are cheap, channels carry messages between them
 - **Each output** owns its DRM state, renders its scenes with Vulkan, commits frames and reports flips and presentation times.
 - **Capture, config, idle, sessions and leases** each run in their own goroutine.
 
-About 35 channels connect them, all created in one place, so the full data flow is easy to read. There is no mutex on window state, no lock ordering to get wrong, and the race detector checks every test. When CAP_SYS_NICE is granted, the input and output goroutines lock their OS thread and request real-time scheduling, so a busy CPU cannot delay a cursor move or a flip.
+Window state has no mutex. With `CAP_SYS_NICE`, input and output goroutines can request real-time scheduling on their OS threads.
 
-### Keeping the garbage collector out of the way
+### Memory and rendering
 
-- **The hot path does not allocate.** Frame callbacks, presentation reports, DRM flips, Vulkan submissions and surface updates reuse memory owned by the goroutine that handles them. `make check` runs allocation guards that fail the build when one of these paths starts allocating.
-- **The GC has almost nothing to collect.** Client buffers live in shared and GPU memory, not on the Go heap, so the live heap is a few megabytes: under 2 MB of live objects on an idle compositor. See [Performance](../performance.md#memory).
+- **Memory reuse.** Frame callbacks, presentation reports, DRM flips, Vulkan submissions and surface updates reuse memory owned by the goroutine that handles them. `make check` runs allocation guards that fail the build when one of these paths starts allocating.
+- **Go heap.** Client buffers live in shared and GPU memory, not on the Go heap, so the live heap is a few megabytes: under 2 MB of live objects on an idle compositor. See [Performance](../performance.md#memory).
 - **No cgo.** NeferWL builds with `CGO_ENABLED=0`. libwayland, Vulkan, libinput and GBM are loaded at runtime through [purego](https://github.com/ebitengine/purego) with fixed-arity calls on hot paths: no reflection or allocation at the boundary. This includes libinput's event getters; its setup and device-configuration calls still use `RegisterLibFunc`.
 - **Work only when something changes.** Damage tracking redraws only what changed, surfaces hidden behind opaque ones are skipped, and an idle output does nothing.
-- **Tuned on real hardware.** Under VRR, cursor moves ride on the game's next frame instead of forcing their own refresh, and game frames keep a short gap after each flip so the panel does not fall back to its slowest rate.
+- **VRR.** Under VRR, cursor moves ride on the game's next frame instead of forcing their own refresh, and game frames keep a short gap after each flip so the panel does not fall back to its slowest rate.
 
 ### Content routing
 

@@ -1,11 +1,8 @@
-# Scripting and agents
+# Session control
 
-Every headless NeferWL session has a control socket. Scripts, tests and AI
-agents use it to run actions, inject input, read state and take screenshots,
-and each command waits for its result, so no fixed sleeps are needed. Use it on
-a throwaway session to test a config or an app away from your desktop, or on
-the long-running [server](server.md). The `neferwl` CLI wraps the socket; the
-wire protocol is in [docs/dev/control.md](dev/control.md).
+The `neferwl` CLI connects to a headless session's [control socket](dev/control.md)
+to query state, run actions, send input and capture frames. Commands can target
+a temporary session or a [persistent server](server.md).
 
 ## Sessions
 

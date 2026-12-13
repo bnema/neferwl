@@ -87,7 +87,7 @@ Logs are in `$XDG_STATE_HOME/neferwl/sessions/<id>/latest.log`. A session ID is 
 - **Remote desktop**: [wayvnc](#wayvnc) gives a VNC view with keyboard and
   pointer.
 - **Scripts and agents**: actions, input, state and captures through the
-  control socket; see [Scripting and agents](control.md).
+  control socket; see [Session control](control.md).
 
 ```sh
 neferwl -s server state | jq '.windows[] | {id, app_id}'

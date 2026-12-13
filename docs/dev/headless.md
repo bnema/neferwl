@@ -2,7 +2,7 @@
 
 Test user-facing changes on an isolated headless session before merging. The
 session has its own Wayland display, control socket and logs, so the desktop
-stays untouched. [Scripting and agents](../control.md) documents every control
+stays untouched. [Session control](../control.md) documents every control
 command; this page covers testing NeferWL itself.
 
 ## End-to-end recipe

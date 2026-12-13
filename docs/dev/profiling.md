@@ -4,7 +4,9 @@ Run these from another TTY or over SSH:
 
 ```sh
 # CPU, Go and C frames
-perf record -g -p (pgrep -f bin/neferwl) -- sleep 8
+pgrep -ax neferwl
+# Set PID to the compositor process ID from the list above.
+perf record -g -p "$PID" -- sleep 8
 perf report --children --percent-limit 1
 
 # Allocations
