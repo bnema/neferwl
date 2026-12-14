@@ -96,9 +96,23 @@ func (l *Launcher) Run(ctx context.Context, reqs <-chan domain.SpawnRequest) err
 				continue
 			}
 			// Children have independent sessions and can outlive Run; reaping continues until process exit.
-			go func() { l.log.Debug().Err(cmd.Wait()).Str("binary", req.Argv[0]).Msg("child exited") }()
+			go l.logExit(req.Argv[0], cmd)
 		}
 	}
+}
+
+// logExit reaps a child and warns when it exits with a failure status, so a
+// failing bind command (spawn of a client whose server is gone) shows up in
+// the log. Clean exits and deaths by signal, such as session teardown, stay
+// at debug level.
+func (l *Launcher) logExit(binary string, cmd *exec.Cmd) {
+	err := cmd.Wait()
+	state := cmd.ProcessState
+	if state != nil && state.Exited() && state.ExitCode() != 0 {
+		l.log.Warn().Str("binary", binary).Int("exit_code", state.ExitCode()).Msg("child exited with failure")
+		return
+	}
+	l.log.Debug().Err(err).Str("binary", binary).Msg("child exited")
 }
 
 func (l *Launcher) admitted(req domain.SpawnRequest) bool {

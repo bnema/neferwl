@@ -1,14 +1,18 @@
 package launcher
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
 )
@@ -102,5 +106,35 @@ func TestChildPath(t *testing.T) {
 		_ = discardedErr
 	case <-time.After(time.Second):
 		t.Fatal("launcher hung")
+	}
+}
+
+// A failing child is a warning (a bind whose command fails must be visible
+// at the default level); a clean exit or a death by signal stays at debug.
+func TestLogExit(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, level string
+		code                int
+	}{
+		{name: "failure", script: "exit 3", level: "warn", code: 3},
+		{name: "success", script: "exit 0", level: "debug"},
+		{name: "signal", script: "kill -TERM $$", level: "debug"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			log := zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &out}).WithField("component", "launcher")
+			cmd := exec.Command("/bin/sh", "-c", tc.script)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			(&Launcher{log: log}).logExit("sh", cmd)
+			got := out.String()
+			if !strings.Contains(got, `"level":"`+tc.level+`"`) || !strings.Contains(got, `"binary":"sh"`) || !strings.Contains(got, `"component":"launcher"`) {
+				t.Fatalf("log: %s", got)
+			}
+			if tc.code != 0 && !strings.Contains(got, `"exit_code":3`) {
+				t.Fatalf("exit code missing: %s", got)
+			}
+		})
 	}
 }
