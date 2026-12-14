@@ -43,8 +43,12 @@ func (w *sceneWalk) positionHint() {
 }
 
 // positionHintCell is the (column, row) of the white's source dot (end 0)
-// or target dot (end 1).
+// or target dot (end 1). A drop pouring Across stays in its column, between
+// two of its bands.
 func positionHintCell(h domain.PositionHint, end int) (int, int) {
+	if h.Across && !h.Vertical {
+		return int(h.ActiveCol) + int(h.PourFrom), int(h.PourRows[end])
+	}
 	n := int(h.PourFrom) + end*int(h.PourDir)
 	if h.Vertical {
 		return int(h.ActiveCol), int(h.ActiveRow) + n

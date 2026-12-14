@@ -35,6 +35,11 @@ type PositionHint struct {
 	// workspaces are columns (not Vertical): each column's own focused
 	// band, as ActiveRow is the active column's.
 	PourRows [2]uint8
+	// Across pours the drop between two bands of one workspace instead:
+	// in column ActiveCol+PourFrom, from row PourRows[0] into row
+	// PourRows[1] (PourRows[0]+PourDir), Pour of the way. Only when the
+	// workspaces are columns (not Vertical).
+	Across bool
 }
 
 // PositionHintDrop is the shape of the white Pour of the way from a dot to

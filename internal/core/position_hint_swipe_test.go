@@ -89,6 +89,120 @@ func TestPositionHintKeySwitchPours(t *testing.T) {
 	})
 }
 
+// cascadeBands maps two windows in two bands of one cascade workspace;
+// the second band, below, is focused.
+func cascadeBands(t *testing.T, animations bool) *swipeRig {
+	t.Helper()
+	r := startSwipe(t, func(c *domain.Config) {
+		c.Focus.PositionHint = true
+		c.Layout.Overflow, c.Layout.MaxColumns = "cascade", 1
+		c.Animations.On = animations
+	})
+	r.mapWindow(t, 1)
+	r.mapWindow(t, 2)
+	return r
+}
+
+// A band change in cascade pours the white between the bands' dots of the
+// workspace's column, up then down, over several frames: a visible drop,
+// not a jump.
+func TestPositionHintBandChangePours(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := cascadeBands(t, true)
+		for _, step := range []struct {
+			sym        string
+			from, to   uint8
+			dir        int8
+			wantResult uint8
+		}{{"Up", 1, 0, -1, 0}, {"Down", 0, 1, 1, 1}} {
+			r.key(t, step.sym, domain.ModAlt)
+			pouring, frames := 0, 0
+			var last domain.PositionHint
+			prev := float32(-1)
+			for ; frames < 120; frames++ {
+				set, ok := r.clk.flip(t, r.frames, r.scenes, 8*time.Millisecond, wide.Name)
+				if !ok {
+					break
+				}
+				last = set[0].PositionHint
+				if h := last; h.PourDir != 0 {
+					if !h.Across || h.Vertical || h.PourFrom != 0 || h.PourDir != step.dir || h.PourRows != [2]uint8{step.from, step.to} {
+						t.Fatalf("%s: the drop does not pour from band %d into band %d: %+v", step.sym, step.from, step.to, h)
+					}
+					if h.Opacity != 1 {
+						t.Fatalf("%s: the white faded while pouring: %+v", step.sym, h)
+					}
+					if h.Pour < prev {
+						t.Fatalf("%s: the pour went back: %v after %v", step.sym, h.Pour, prev)
+					}
+					prev = h.Pour
+					pouring++
+				}
+			}
+			if frames == 120 {
+				t.Fatalf("%s: the white never settled", step.sym)
+			}
+			if pouring < 10 {
+				t.Fatalf("%s: the drop shows for %d frames of 8ms", step.sym, pouring)
+			}
+			if !last.Shown() || last.Across || last.PourDir != 0 || last.ActiveRow != step.wantResult {
+				t.Fatalf("%s: the white did not land on band %d: %+v", step.sym, step.wantResult, last)
+			}
+		}
+	})
+}
+
+// A band swipe in cascade pours the white under the fingers: it shows as
+// soon as they move the bands, and lands on the band they reach.
+func TestPositionHintFollowsBandSwipe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := cascadeBands(t, true)
+		r.begin()
+		h := r.move(t, 0, -30).PositionHint
+		if !h.Shown() || !h.Across || h.PourRows != [2]uint8{1, 0} || h.PourDir != -1 || h.Pour <= 0 {
+			t.Fatalf("the white does not pour up with the fingers: %+v", h)
+		}
+		prev := h.Pour
+		for range 8 {
+			h = r.move(t, 0, -30).PositionHint
+			if h.Opacity != 1 {
+				t.Fatalf("the white faded while pouring: %+v", h)
+			}
+			if h.PourDir != 0 && h.Pour < prev {
+				t.Fatalf("the pour went back while the fingers went on: %v after %v", h.Pour, prev)
+			}
+			prev = h.Pour
+		}
+		r.end(t, false)
+		var last domain.PositionHint
+		frames := 0
+		for ; frames < 120; frames++ {
+			set, ok := r.clk.flip(t, r.frames, r.scenes, 8*time.Millisecond, wide.Name)
+			if !ok {
+				break
+			}
+			last = set[0].PositionHint
+		}
+		if frames == 120 {
+			t.Fatal("the white never settled")
+		}
+		if !last.Shown() || last.Across || last.PourDir != 0 || last.ActiveRow != 0 {
+			t.Fatalf("the white did not land on the first band: %+v", last)
+		}
+	})
+}
+
+// With animations off a band change moves the white at once.
+func TestPositionHintBandNoPourWithoutAnimations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := cascadeBands(t, false)
+		h := r.key(t, "Up", domain.ModAlt)[0].PositionHint
+		if !h.Shown() || h.Across || h.PourDir != 0 || h.ActiveRow != 0 {
+			t.Fatalf("the white is not on the first band's dot: %+v", h)
+		}
+	})
+}
+
 // With animations off a workspace switch moves the white at once.
 func TestPositionHintNoPourWithoutAnimations(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
