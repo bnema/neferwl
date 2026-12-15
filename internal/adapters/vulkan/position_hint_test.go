@@ -148,21 +148,25 @@ func TestPositionHintDropDraw(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		vertical  bool
+		across    bool
 		from, dir int8
 		rows      [2]uint8
 		scale     float64
 	}{
-		{"right", false, 0, 1, [2]uint8{}, 1},
-		{"left", false, 0, -1, [2]uint8{}, 1},
-		{"down", true, 0, 1, [2]uint8{}, 1},
-		{"scaled", false, 0, 1, [2]uint8{}, 2},
-		{"fractional scale", false, 0, 1, [2]uint8{}, 1.25},
+		{"right", false, false, 0, 1, [2]uint8{}, 1},
+		{"left", false, false, 0, -1, [2]uint8{}, 1},
+		{"down", true, false, 0, 1, [2]uint8{}, 1},
+		{"scaled", false, false, 0, 1, [2]uint8{}, 2},
+		{"fractional scale", false, false, 0, 1, [2]uint8{}, 1.25},
 		// After a switch the active dot is already the target.
-		{"into the active from the left", false, -1, 1, [2]uint8{}, 1},
-		{"into the active from the right", false, 1, -1, [2]uint8{}, 1},
-		{"into the active from above", true, -1, 1, [2]uint8{}, 1},
+		{"into the active from the left", false, false, -1, 1, [2]uint8{}, 1},
+		{"into the active from the right", false, false, 1, -1, [2]uint8{}, 1},
+		{"into the active from above", true, false, -1, 1, [2]uint8{}, 1},
 		// Each column's white sits on its own focused band.
-		{"from a band into another", false, -1, 1, [2]uint8{1, 0}, 1},
+		{"from a band into another", false, false, -1, 1, [2]uint8{1, 0}, 1},
+		// A band change pours within the active column, up or down.
+		{"band up", false, true, 0, -1, [2]uint8{1, 0}, 1},
+		{"band down", false, true, 0, 1, [2]uint8{0, 1}, 1.25},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &Renderer{width: int(640 * tc.scale), height: int(480 * tc.scale)}
@@ -171,7 +175,7 @@ func TestPositionHintDropDraw(t *testing.T) {
 			if tc.vertical {
 				h = domain.PositionHint{Opacity: 1, Vertical: true, Columns: 1, Counts: [16]uint8{3}, ActiveRow: 1}
 			}
-			h.Pour, h.PourFrom, h.PourDir = 0.5, tc.from, tc.dir
+			h.Pour, h.PourFrom, h.PourDir, h.Across = 0.5, tc.from, tc.dir, tc.across
 			s := domain.Scene{OutputWidth: 640, OutputHeight: 480, Scale: tc.scale, PositionHint: h}
 			draws := r.draws(s, nil, newDamage(&target{}, s, image.Rect(0, 0, r.width, r.height)))
 			dots := 6
@@ -185,6 +189,10 @@ func TestPositionHintDropDraw(t *testing.T) {
 			require.Equal(t, [4]float32{1, 1, 1, 1}, dr.pc.color, "opaque white")
 			ax, ay := hintCenter(h, 640, 480, int(h.ActiveCol)+int(tc.from), int(tc.rows[0]))
 			bx, by := hintCenter(h, 640, 480, int(h.ActiveCol)+int(tc.from+tc.dir), int(tc.rows[1]))
+			if tc.across {
+				bx, by = hintCenter(h, 640, 480, int(h.ActiveCol)+int(tc.from), int(tc.rows[1]))
+				require.Equal(t, ax, bx, "a band pour stays in its column")
+			}
 			if tc.vertical {
 				ax, ay = hintCenter(h, 640, 480, 0, int(h.ActiveRow)+int(tc.from))
 				bx, by = hintCenter(h, 640, 480, 0, int(h.ActiveRow)+int(tc.from+tc.dir))

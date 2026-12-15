@@ -45,6 +45,15 @@ type positionHintState struct {
 	// gap keeps its source: the drop flows back into it.
 	pourFrom int
 	pourDir  int
+	// band is the same across the bands of a workspace whose bands are
+	// rows of the hint (cascade): bandGlide is the white's row, in bands,
+	// chasing the columns' view; bandFrom and bandDir its pour, as
+	// pourFrom and pourDir. bandWS is the workspace it measures in: another
+	// one resets it.
+	bandGlide motion.Chase
+	bandWS    *Workspace
+	bandFrom  int
+	bandDir   int
 }
 
 // hide drops the hint's sample. Its white forgets its place: shown again,
@@ -52,6 +61,8 @@ type positionHintState struct {
 func (h *positionHintState) hide() {
 	h.live, h.sample, h.placed = false, domain.PositionHint{}, false
 	h.glide.Reset(0)
+	h.bandGlide.Reset(0)
+	h.bandWS, h.bandDir = nil, 0
 }
 
 type positionHintTimer struct {
@@ -101,8 +112,10 @@ func (c *Core) updatePositionHints(only *screen) {
 		// the fingers move the view, and holds while the slide's spring
 		// lands it. Only the screen being stepped moves it (below), like
 		// the slide itself.
-		sliding := c.animOn() && sc.mon.shown == nil && sc.mon.switchView.Busy() || h.glide.On
-		if changed || sliding && (h.live || c.swipingWorkspaces(sc)) {
+		// A band slide in cascade does the same with the columns' view.
+		bands := c.swipingBands(sc)
+		sliding := c.animOn() && sc.mon.shown == nil && sc.mon.switchView.Busy() || h.glide.On || h.bandGlide.On || bands
+		if changed || sliding && (h.live || c.swipingWorkspaces(sc) || bands) {
 			h.start, h.live, h.fading = c.now(), true, false
 		}
 		if !h.live {
@@ -177,6 +190,55 @@ func (c *Core) glidePositionHint(sc *screen, active, first, total int) {
 	if !h.sample.Vertical {
 		h.sample.PourRows = [2]uint8{positionHintRow(m, h.sample, h.pourFrom, first), positionHintRow(m, h.sample, h.pourFrom+h.pourDir, first)}
 	}
+	c.glidePositionHintBand(sc, active-first, h.pourDir != 0 || h.glide.On)
+}
+
+// glidePositionHintBand pours the white between the bands of the current
+// workspace when they are rows of the hint (cascade: the workspaces are
+// columns, the bands stack along the columns' view). Its row glides toward
+// where the columns' view shows the bands, like the workspace pour follows
+// the workspace slide: a band change pours the drop from the band it left
+// into the focused one, down or up, and a band swipe pours it under the
+// fingers. col is the active column of the sample. A workspace pour
+// (across) owns the white: the band glide rests on the focused band then.
+func (c *Core) glidePositionHintBand(sc *screen, col int, across bool) {
+	h := &sc.positionHint
+	w := sc.mon.Current()
+	content, _ := w.Engine().Axes()
+	if h.sample.Vertical || content != layout.Vertical || col < 0 || col >= len(h.sample.Counts) {
+		h.bandGlide.Reset(0)
+		h.bandWS, h.bandDir = nil, 0
+		return
+	}
+	rows := max(1, int(h.sample.Counts[col]))
+	target := float64(h.sample.ActiveRow)
+	follow := c.animOn() && !across && w.Slidable() && w.Usable.H > 0
+	if follow {
+		target = w.ColumnsPosition() / float64(w.Usable.H)
+	}
+	target = clampFloat(target, 0, float64(rows-1))
+	if h.bandWS != w || !follow {
+		h.bandFrom, h.bandDir = int(math.Round(target)), 0
+	}
+	// The fingers move the white themselves: no spring between them.
+	if h.bandWS != w || !follow || c.swipingBands(sc) {
+		h.bandGlide.Reset(target)
+	}
+	h.bandWS = w
+	h.bandGlide.Step(target, c.now(), positionHintGlide, c.cfg.Animations.Slowdown)
+	if !follow {
+		return
+	}
+	pos := clampFloat(h.bandGlide.Pos, 0, float64(rows-1))
+	h.bandFrom, h.bandDir = pourStep(pos, h.bandFrom)
+	if h.bandDir == 0 && h.bandFrom == int(h.sample.ActiveRow) {
+		// Resting on the focused band: the plain white.
+		return
+	}
+	h.sample.Across = true
+	h.sample.Pour = float32(math.Abs(pos - float64(h.bandFrom)))
+	h.sample.PourFrom, h.sample.PourDir = 0, int8(h.bandDir)
+	h.sample.PourRows = [2]uint8{uint8(h.bandFrom), uint8(h.bandFrom + h.bandDir)}
 }
 
 // positionHintRow is the row of dot i (full list) in a hint whose
@@ -204,20 +266,25 @@ const pourEpsilon = 1e-3
 // while pos turns back, and becomes the gap's near end when pos jumped
 // past it.
 func (h *positionHintState) pour(pos float64) {
+	h.pourFrom, h.pourDir = pourStep(pos, h.pourFrom)
+}
+
+// pourStep is the source and direction of a white at pos that poured from
+// from, as pour describes.
+func pourStep(pos float64, from int) (int, int) {
 	if r := math.Round(pos); math.Abs(pos-r) < pourEpsilon {
-		h.pourFrom, h.pourDir = int(r), 0
-		return
+		return int(r), 0
 	}
 	lo := int(math.Floor(pos))
 	switch {
-	case h.pourFrom == lo:
-		h.pourDir = 1
-	case h.pourFrom == lo+1:
-		h.pourDir = -1
-	case float64(h.pourFrom) < pos:
-		h.pourFrom, h.pourDir = lo, 1
+	case from == lo:
+		return from, 1
+	case from == lo+1:
+		return from, -1
+	case float64(from) < pos:
+		return lo, 1
 	default:
-		h.pourFrom, h.pourDir = lo+1, -1
+		return lo + 1, -1
 	}
 }
 
@@ -229,6 +296,17 @@ func clampFloat(v, lo, hi float64) float64 { return max(lo, min(hi, v)) }
 // behind), so the slide's offset and the old dot indices name other dots.
 func (m *Monitor) switchRenumbered() bool {
 	return m.switchList != nil && indexOf(m.switchList, m.Current()) != m.Active
+}
+
+// swipingBands reports whether fingers slide the bands of sc's current
+// workspace: a column swipe along a vertical content axis (cascade).
+func (c *Core) swipingBands(sc *screen) bool {
+	g := c.swipe
+	if g == nil || g.mode != swipeColumns || g.screen != sc || g.ws != sc.mon.Current() {
+		return false
+	}
+	content, _ := g.ws.Engine().Axes()
+	return content == layout.Vertical
 }
 
 // swipingWorkspaces reports whether fingers slide sc's workspaces.
@@ -288,7 +366,7 @@ func positionHintLayout(m *Monitor) (h domain.PositionHint, active, first, total
 // itself allocates nothing.
 func (c *Core) positionHintAnimating(sc *screen) bool {
 	h := &sc.positionHint
-	return h.live && (h.fading || h.glide.On)
+	return h.live && (h.fading || h.glide.On || h.bandGlide.On)
 }
 
 // One timer wakes at the earliest hold boundary. Fade frames use the existing
