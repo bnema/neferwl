@@ -155,8 +155,12 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	s.p = newPipes(s.plan.PersistScales, opts.Config.Hint.Enable)
 	if s.plan.Control {
 		s.p.control = make(chan ports.ControlRequest, 32)
-		s.p.runtimeOutputs = make(chan ports.OutputRuntimeRequest, 32)
-		s.p.continuous = make(chan ports.ContinuousCaptureRequest, 8)
+		// Only the headless backend reads these two: on DRM they stay nil
+		// and core refuses the ops as bad-request.
+		if !s.plan.KMS {
+			s.p.runtimeOutputs = make(chan ports.OutputRuntimeRequest, 32)
+			s.p.continuous = make(chan ports.ContinuousCaptureRequest, 8)
+		}
 	}
 	// core() carries channels only; the gate, clock and terminal flag are
 	// explicit core.Options.

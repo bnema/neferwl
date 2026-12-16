@@ -16,6 +16,11 @@ func (c *Core) controlOutput(ctx context.Context, r ports.ControlOutput) error {
 		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrForbidden})
 		return nil
 	}
+	// No backend takes runtime outputs (a DRM desktop): refuse at once.
+	if c.ch.RuntimeOutputs == nil {
+		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrBadRequest})
+		return nil
+	}
 	if c.waitsFull() {
 		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrBusy})
 		return nil

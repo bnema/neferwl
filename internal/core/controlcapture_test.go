@@ -115,3 +115,20 @@ func TestStoppedCaptureDir(t *testing.T) {
 		}
 	}
 }
+
+// A backend that takes no continuous plans (DRM) leaves the channel nil: the
+// request is refused at once, never waiting on an acknowledgement.
+func TestControlCaptureNilChannel(t *testing.T) {
+	var cfg domain.Config
+	cfg.Keyboard.CmdKey = "super"
+	cfg.Layout.MaxColumns = 2
+	c := newSizedCore(t, cfg)
+	c.addScreen(domain.OutputInfo{Name: "A", Width: 100, Height: 80})
+	reply := make(chan ports.ContinuousCaptureResult, 1)
+	if err := c.control(context.Background(), ports.ControlCapture{Dir: t.TempDir(), Caps: domain.CapCapture, Reply: reply}); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-reply; res.Err != ports.ControlErrBadRequest {
+		t.Fatalf("reply = %+v", res)
+	}
+}

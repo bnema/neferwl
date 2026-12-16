@@ -124,3 +124,21 @@ func TestControlOutputRemoveReplaced(t *testing.T) {
 		}
 	})
 }
+
+// A DRM desktop has no runtime outputs: the channel is nil and the request
+// is refused at once, with no wait and no state in the reply.
+func TestControlOutputNilChannel(t *testing.T) {
+	var cfg domain.Config
+	cfg.Keyboard.CmdKey = "super"
+	cfg.Layout.MaxColumns = 2
+	c := newSizedCore(t, cfg)
+	c.addScreen(domain.OutputInfo{Name: "A", Width: 100, Height: 80})
+	reply := make(chan ports.ControlReply, 1)
+	if err := c.control(context.Background(), ports.ControlOutput{Name: "X", Caps: domain.CapAdmin, Reply: reply}); err != nil {
+		t.Fatal(err)
+	}
+	r := <-reply
+	if r.Err != ports.ControlErrBadRequest || len(r.State.Outputs) != 0 || len(c.outputWaits) != 0 {
+		t.Fatalf("reply = %+v waits = %d", r, len(c.outputWaits))
+	}
+}
