@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
 	"github.com/bnema/neferwl/internal/adapters/workspaceid"
+	"github.com/bnema/neferwl/internal/adapters/xkb"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
@@ -410,7 +412,15 @@ func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 		}
 		return r.grants[p.Exe]
 	})
-	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{Grants: grants, resolver: resolver})
+	// Listen owns the keymap and closes it with the server.
+	km, err := xkb.New(xkb.RMLVO{Layout: "us"})
+	if err != nil {
+		if strings.Contains(err.Error(), "libxkbcommon.so.0") {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{Grants: grants, resolver: resolver, Keymap: km})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,5 +704,98 @@ func TestNilGrantsGiveCapsAll(t *testing.T) {
 	}
 	if line, err = reader.ReadBytes('\n'); err != nil || !json.Valid(line) {
 		t.Fatalf("%s %v", line, err)
+	}
+}
+
+// replyKeys runs line and returns the keys of the reply, answered by core with
+// a state, a diff and late windows, as a real reply is.
+func (r *grantsRig) replyKeys(line string) map[string]json.RawMessage {
+	r.t.Helper()
+	go func() {
+		m := <-r.out
+		full := ports.ControlReply{Done: domain.WaitCommitted, State: domain.State{Windows: []domain.WindowState{{ID: 7, AppID: "secret-app"}}}, Diff: domain.StateDiff{Mapped: []domain.WindowID{7}}, Late: []domain.WindowID{7}}
+		switch q := m.(type) {
+		case ports.ControlDo:
+			q.Reply <- full
+		case ports.ControlInject:
+			q.Admission <- ports.ControlAdmission{}
+			q.Reply <- full
+		case ports.ControlQuery:
+			q.Reply <- full
+		case ports.ControlOutput:
+			q.Reply <- full
+		}
+	}()
+	return r.exchange(line)
+}
+
+func TestGrantsReplyWithoutReadCarriesNoState(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		caps domain.Caps
+		line string
+	}{
+		{"do with act", domain.CapAct, `{"id":1,"op":"do","action":"none"}`},
+		{"inject with input", domain.CapInput, `{"id":1,"op":"inject","kind":"key","combo":"a"}`},
+		{"output with admin", domain.CapAdmin, `{"id":1,"op":"output-rm","name":"X"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newGrantsRig(t, nil)
+			r.setExe(exeReader)
+			r.grant(exeReader, tc.caps)
+			got := r.replyKeys(tc.line)
+			if string(got["ok"]) != "true" || string(got["done"]) != `"committed"` {
+				t.Fatal(got)
+			}
+			for _, key := range []string{"state", "diff", "late"} {
+				if _, present := got[key]; present {
+					t.Errorf("%s leaked: %s", key, got[key])
+				}
+			}
+		})
+	}
+	t.Run("with read", func(t *testing.T) {
+		r := newGrantsRig(t, nil)
+		r.setExe(exeReader)
+		r.grant(exeReader, domain.CapAct|domain.CapRead)
+		got := r.replyKeys(`{"id":1,"op":"do","action":"none"}`)
+		if !strings.Contains(string(got["state"]), "secret-app") || string(got["late"]) != "[7]" || !strings.Contains(string(got["diff"]), "7") {
+			t.Fatalf("state, diff or late missing: %v", got)
+		}
+	})
+	t.Run("refusals", func(t *testing.T) {
+		r := newGrantsRig(t, nil)
+		r.setExe(exeReader)
+		r.grant(exeReader, domain.CapAct)
+		got := r.exchange(`{"id":1,"op":"query","what":"state"}`)
+		if string(got["error"]) != `"forbidden"` || got["state"] != nil {
+			t.Fatal(got)
+		}
+	})
+}
+
+func TestGrantsUntilNeedsRead(t *testing.T) {
+	r := newGrantsRig(t, nil)
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapAct|domain.CapInput)
+	r.forbidden(`{"id":1,"op":"do","action":"none","until":"window-mapped app_id=foot"}`)
+	r.forbidden(`{"id":2,"op":"inject","kind":"key","combo":"a","until":"focused app_id=foot"}`)
+	// Without until, the same requests pass.
+	got := r.replyKeys(`{"id":3,"op":"do","action":"none"}`)
+	if string(got["ok"]) != "true" {
+		t.Fatal(got)
+	}
+	// With read, until is allowed.
+	r.grant(exeReader, domain.CapAct|domain.CapRead)
+	go func() {
+		m := <-r.out
+		if d, ok := m.(ports.ControlDo); !ok || d.Until == nil {
+			t.Errorf("message = %#v", m)
+			return
+		}
+		m.(ports.ControlDo).Reply <- ports.ControlReply{Done: domain.WaitCommitted}
+	}()
+	if got := r.exchange(`{"id":4,"op":"do","action":"none","until":"window-mapped app_id=foot"}`); string(got["ok"]) != "true" {
+		t.Fatal(got)
 	}
 }

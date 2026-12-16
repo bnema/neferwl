@@ -263,6 +263,28 @@ type reply struct {
 	State  statewire.State   `json:"state"`
 	Late   []domain.WindowID `json:"late"`
 	Error  string            `json:"error,omitempty"`
+
+	// noState drops state, diff and late from the wire: the peer holds no
+	// CapRead, and these fields are a read of the window list.
+	noState bool
+}
+
+// MarshalJSON leaves state, diff and late out of a reply to a peer without
+// CapRead; every other reply keeps its exact shape.
+func (r reply) MarshalJSON() ([]byte, error) {
+	if !r.noState {
+		type plain reply
+		return json.Marshal(plain(r))
+	}
+	return json.Marshal(struct {
+		Dir    string          `json:"dir,omitempty"`
+		Shots  []Shot          `json:"shots,omitempty"`
+		Detail string          `json:"detail,omitempty"`
+		ID     json.RawMessage `json:"id"`
+		OK     bool            `json:"ok"`
+		Done   string          `json:"done"`
+		Error  string          `json:"error,omitempty"`
+	}{r.Dir, r.Shots, r.Detail, r.ID, r.OK, r.Done, r.Error})
 }
 
 type command struct {
@@ -334,6 +356,7 @@ func (s *Server) serve(ctx context.Context, conn *net.UnixConn, out chan<- ports
 			finish = s.trackQuit()
 		}
 		response := s.dispatch(ctx, req, caps, out, &announced)
+		response.noState = caps&domain.CapRead == 0
 		if ctx.Err() != nil {
 			finish()
 			return
@@ -371,6 +394,11 @@ func (s *Server) dispatch(ctx context.Context, req request, caps domain.Caps, ou
 	response := reply{ID: req.ID, Error: ports.ControlErrBadRequest}
 	// A peer without every cap its op needs is refused before anything reaches core.
 	if caps == 0 || caps&opCaps(req) != opCaps(req) {
+		response.Error = ports.ControlErrForbidden
+		return response
+	}
+	// An until predicate reads window state: it needs the read cap too.
+	if req.Until != nil && caps&domain.CapRead == 0 {
 		response.Error = ports.ControlErrForbidden
 		return response
 	}
