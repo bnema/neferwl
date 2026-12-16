@@ -271,6 +271,11 @@ packages:
           dir: internal/adapters/control
           pkgname: control
           filename: peer_resolver_mock_test.go
+      capsSource:
+        config:
+          dir: internal/adapters/control
+          pkgname: control
+          filename: caps_source_mock_test.go
 
   github.com/bnema/neferwl/internal/adapters/controlallow:
     interfaces:
