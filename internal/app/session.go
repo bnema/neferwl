@@ -15,6 +15,7 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/adapters/config"
 	"github.com/bnema/neferwl/internal/adapters/control"
+	"github.com/bnema/neferwl/internal/adapters/controlallow"
 	"github.com/bnema/neferwl/internal/adapters/directseat"
 	"github.com/bnema/neferwl/internal/adapters/drm"
 	"github.com/bnema/neferwl/internal/adapters/drm/supervisor"
@@ -50,9 +51,11 @@ import (
 type session struct {
 	controlDone chan domain.CaptureDone
 	registry    *sessiondir.Dir
-	opts        Options
-	plan        core.BackendPlan
-	log         zerowrap.Logger
+	// grants is the desktop allowlist; nil for headless sessions.
+	grants *controlallow.Store
+	opts   Options
+	plan   core.BackendPlan
+	log    zerowrap.Logger
 
 	clock    ports.Clock
 	security *sessionsecurity.Gate
@@ -103,11 +106,6 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	overrides := opts.PlanOverrides
 	overrides.SizedHeads = len(opts.Sizes) > 0
 	s = &session{opts: opts, plan: core.PlanBackend(opts.Backend, opts.Profile, overrides), log: logging.For(ctx, "app"), clock: clock.System{}, security: &sessionsecurity.Gate{}}
-	// The desktop control socket is not wired yet (grants, kind, registry id):
-	// until it is, a DRM session serves no control, as before the plan said so.
-	if s.plan.ControlKind == domain.KindDesktop {
-		s.plan.Control = false
-	}
 	defer func() {
 		if err != nil {
 			s.abort()
@@ -115,16 +113,19 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 		}
 	}()
 	if s.plan.Control {
-		id := opts.SessionID
-		if id == "" {
-			id = sessiondir.NewID()
-		}
-		s.registry, err = sessiondir.Create(os.Getenv("XDG_RUNTIME_DIR"), id)
-		if err != nil {
+		if s.registry, err = createRegistry(s.plan, os.Getenv("XDG_RUNTIME_DIR"), opts.SessionID, s.log); err != nil {
 			return s, err
 		}
-		if err = os.MkdirAll(filepath.Join(s.registry.Path(), "shots"), 0700); err != nil {
-			return s, err
+		if s.registry == nil {
+			// A desktop that cannot register serves no control at all.
+			s.plan.Control = false
+		} else {
+			if err = os.MkdirAll(filepath.Join(s.registry.Path(), "shots"), 0700); err != nil {
+				return s, err
+			}
+			if s.plan.ControlKind == domain.KindDesktop {
+				s.grants = controlallow.NewStore(controlallow.DefaultPath, logging.For(ctx, "controlallow"))
+			}
 		}
 	}
 	log := s.log
@@ -159,7 +160,7 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	}
 	// core() carries channels only; the gate, clock and terminal flag are
 	// explicit core.Options.
-	if s.core, err = core.New(opts.Config, s.p.core(), core.Options{Security: s.security, Clock: s.clock, Tokens: launcher.Tokens{}, Terminal: s.plan.AutoTerminal, HintDisabled: hintDisabledNote(ctx), PlaceVirtuals: !s.plan.IsolateVirtuals}); err != nil {
+	if s.core, err = core.New(opts.Config, s.p.core(), core.Options{Security: s.security, Clock: s.clock, Tokens: launcher.Tokens{}, Terminal: s.plan.AutoTerminal, SessionKind: s.plan.ControlKind, HintDisabled: hintDisabledNote(ctx), PlaceVirtuals: !s.plan.IsolateVirtuals}); err != nil {
 		return s, err
 	}
 	if s.km, err = xkb.New(xkb.RMLVO{Layout: opts.Config.Keyboard.Layout, Variant: opts.Config.Keyboard.Variant, Options: opts.Config.Keyboard.Options}); err != nil {
@@ -337,6 +338,17 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 	if s.control != nil {
 		workers.Add(1)
 		go func() { defer workers.Done(); done <- s.control.Run(ctx, p.control) }()
+		if s.grants != nil {
+			// The allowlist reloads while the session runs. A watch that cannot
+			// be set up leaves the loaded policy in force (restart to apply).
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				if err := s.grants.Run(ctx); err != nil {
+					s.log.Warn().Err(err).Msg("control allowlist reload disabled")
+				}
+			}()
+		}
 	}
 	go func() {
 		defer workers.Done()
@@ -590,7 +602,19 @@ func (s *session) openControl() (string, error) {
 		return "", mapErr
 	}
 	s.controlDone = make(chan domain.CaptureDone, ports.MaxCaptureInflight)
-	if listener, err := control.Listen(path, s.wsIDs, control.Options{FramesDir: filepath.Join(s.registry.Path(), "shots", "frames"), Shooter: control.NewShooter(s.p.captures, s.controlDone, filepath.Join(s.registry.Path(), "shots")), Keymap: controlMap, Keymaps: s.p.controlKeymaps, Security: s.security}); err != nil {
+	var grants ports.ControlGrants
+	if s.grants != nil {
+		grants = s.grants
+	}
+	copts, err := controlOptionsFor(s.plan, grants, control.Options{FramesDir: filepath.Join(s.registry.Path(), "shots", "frames"), Keymap: controlMap, Keymaps: s.p.controlKeymaps, Security: s.security})
+	if err != nil {
+		controlMap.Close()
+		s.controlDone = nil
+		s.log.Warn().Err(err).Msg("control socket disabled")
+		return "", nil
+	}
+	copts.Shooter = control.NewShooter(s.p.captures, s.controlDone, filepath.Join(s.registry.Path(), "shots"))
+	if listener, err := control.Listen(path, s.wsIDs, copts); err != nil {
 		controlMap.Close()
 		s.controlDone = nil
 		s.log.Warn().Err(err).Msg("control socket disabled")
@@ -619,7 +643,7 @@ func (s *session) announceReady(opts Options, controlPath string) {
 	if s.registry != nil {
 		id = s.registry.Meta().ID
 		s.childEnv = append(s.childEnv, "NEFERWL_SESSION="+id)
-		if err := s.registry.WriteMeta(sessiondir.Meta{ID: id, Wayland: s.server.SocketName(), Display: display, Control: controlPath, State: s.statePath, Profile: opts.Profile.String(), PID: os.Getpid(), Created: time.Now()}); err != nil {
+		if err := s.registry.WriteMeta(sessiondir.Meta{ID: id, Wayland: s.server.SocketName(), Display: display, Control: controlPath, State: s.statePath, Profile: opts.Profile.String(), Kind: metaKind(s.plan), PID: os.Getpid(), Created: time.Now()}); err != nil {
 			s.log.Warn().Err(err).Msg("session metadata failed")
 		}
 	}

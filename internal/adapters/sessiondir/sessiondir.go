@@ -16,6 +16,9 @@ import (
 	"github.com/bnema/neferwl/internal/domain"
 )
 
+// ErrLive is wrapped by Create when a live process holds the session id.
+var ErrLive = errors.New("session is live")
+
 type Meta struct {
 	ID      string `json:"id"`
 	Wayland string `json:"wayland"`
@@ -140,7 +143,7 @@ func Create(runtimeDir, id string) (dir *Dir, err error) {
 		return nil, err
 	}
 	if live {
-		return nil, fmt.Errorf("session %q is live", id)
+		return nil, fmt.Errorf("session %q is live: %w", id, ErrLive)
 	}
 	// Keep the locked inode in place while clearing stale contents.
 	entries, err := os.ReadDir(path)
