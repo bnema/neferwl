@@ -26,11 +26,14 @@ type pipes struct {
 	spawn    chan domain.SpawnRequest
 
 	// Capacity 1: each holds the latest value its sender published.
-	scenes         chan []domain.Scene
-	renderScenes   chan []domain.Scene
-	layouts        chan domain.Layout
-	constraints    chan domain.PointerConstraint
-	states         chan domain.State
+	scenes       chan []domain.Scene
+	renderScenes chan []domain.Scene
+	layouts      chan domain.Layout
+	constraints  chan domain.PointerConstraint
+	states       chan domain.State
+	// events is made only when the session serves control (see session): it
+	// feeds subscriptions, latest first.
+	events         chan domain.StateEvent
 	workspaces     chan domain.Workspaces
 	cursorChanges  chan domain.CursorChange
 	keymaps        chan *xkb.Keymap
@@ -171,6 +174,7 @@ func (p *pipes) core() core.Channels {
 		Layouts:        p.layouts,
 		Constraints:    p.constraints,
 		State:          p.states,
+		Events:         p.events,
 		Workspaces:     p.workspaces,
 		ConfigErrors:   p.configErrors,
 		Scales:         p.scales,

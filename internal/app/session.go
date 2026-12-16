@@ -158,6 +158,9 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	log.Info().Int("formats", len(s.dmabuf.Formats)).Msg("dmabuf")
 	s.p = newPipes(s.plan.PersistScales, opts.Config.Hint.Enable)
 	if s.plan.Control {
+		s.p.events = make(chan domain.StateEvent, 1)
+	}
+	if s.plan.Control {
 		s.p.control = make(chan ports.ControlRequest, 32)
 		// Only the headless backend reads these two: on DRM they stay nil
 		// and core refuses the ops as bad-request.
@@ -618,7 +621,7 @@ func (s *session) openControl() (string, error) {
 	if s.grants != nil {
 		grants = s.grants
 	}
-	copts, err := controlOptionsFor(s.plan, grants, control.Options{FramesDir: filepath.Join(s.registry.Path(), "shots", "frames"), Keymap: controlMap, Keymaps: s.p.controlKeymaps, Security: s.security})
+	copts, err := controlOptionsFor(s.plan, grants, control.Options{FramesDir: filepath.Join(s.registry.Path(), "shots", "frames"), Keymap: controlMap, Keymaps: s.p.controlKeymaps, Security: s.security, Events: s.p.events})
 	if err != nil {
 		controlMap.Close()
 		s.controlDone = nil

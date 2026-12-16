@@ -175,3 +175,172 @@ func TestHeadlessControlEndToEnd(t *testing.T) {
 		t.Fatalf("socket remains: %v", err)
 	}
 }
+
+// A subscriber sees the changes of a headless session as a chain of lines,
+// and the reply of each do carries the rev of the state it describes.
+//
+//testpolicy:realtime Real headless GPU workers and control socket streams use bounded I/O waits.
+func TestHeadlessSubscribe(t *testing.T) {
+	runtime := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	cfg := config.Defaults()
+	cfg.Terminal.Command = []string{os.Args[0], spawnClientArg}
+	scenes := make(chan []domain.Scene, 4096)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: cfg, Sizes: [][2]int{{640, 480}}, testScenes: scenes})
+	}()
+	exited := false
+	t.Cleanup(func() {
+		cancel()
+		if !exited {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("Run: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("Run did not stop")
+			}
+		}
+	})
+	select {
+	case <-scenes:
+	case err := <-done:
+		exited = true
+		if err != nil && strings.Contains(strings.ToLower(err.Error()), "vulkan") {
+			t.Skipf("Vulkan unavailable: %v", err)
+		}
+		t.Fatalf("app exited: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("initial scene missing")
+	}
+	paths, err := filepath.Glob(filepath.Join(runtime, "neferwl", "sessions", "*", "control.sock"))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("control paths: %v %v", paths, err)
+	}
+	dial := func() (net.Conn, *json.Decoder, *json.Encoder) {
+		t.Helper()
+		conn, err := net.Dial("unix", paths[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		return conn, json.NewDecoder(conn), json.NewEncoder(conn)
+	}
+	_, sdec, senc := dial()
+	if err := senc.Encode(map[string]any{"id": 1, "op": "subscribe"}); err != nil {
+		t.Fatal(err)
+	}
+	var ack map[string]json.RawMessage
+	if err := sdec.Decode(&ack); err != nil || string(ack["ok"]) != "true" {
+		t.Fatalf("ack %v %v", ack, err)
+	}
+	type line struct {
+		Event   string          `json:"event"`
+		Rev     uint64          `json:"rev"`
+		Prev    uint64          `json:"prev"`
+		Reset   bool            `json:"reset"`
+		Changed []string        `json:"changed"`
+		State   statewire.State `json:"state"`
+	}
+	var last line
+	next := func() line {
+		t.Helper()
+		var l line
+		if err := sdec.Decode(&l); err != nil {
+			t.Fatal(err)
+		}
+		if l.Event != "state" {
+			t.Fatalf("event %q", l.Event)
+		}
+		if last.Rev == 0 {
+			if !l.Reset {
+				t.Fatalf("first line is not a reset: %+v", l)
+			}
+		} else if l.Reset || l.Prev != last.Rev || l.Rev <= l.Prev {
+			t.Fatalf("chain broken: previous rev %d, line rev %d prev %d reset %v", last.Rev, l.Rev, l.Prev, l.Reset)
+		}
+		last = l
+		return l
+	}
+	first := next()
+	if len(first.State.Outputs) != 1 {
+		t.Fatalf("first state: %+v", first.State)
+	}
+
+	_, ddec, denc := dial()
+	do := func(id int, action string) uint64 {
+		t.Helper()
+		if err := denc.Encode(map[string]any{"id": id, "op": "do", "action": action}); err != nil {
+			t.Fatal(err)
+		}
+		var reply struct {
+			OK  bool   `json:"ok"`
+			Rev uint64 `json:"rev"`
+		}
+		if err := ddec.Decode(&reply); err != nil || !reply.OK || reply.Rev == 0 {
+			t.Fatalf("do %s: %+v %v", action, reply, err)
+		}
+		return reply.Rev
+	}
+	// reach reads the stream until the reply's rev is shown or passed.
+	var changed []string
+	var window *statewire.Window
+	reach := func(rev uint64) {
+		t.Helper()
+		for last.Rev < rev {
+			l := next()
+			changed = append(changed, l.Changed...)
+			for i := range l.State.Windows {
+				if len(l.State.Windows[i].Marks) > 0 || window == nil {
+					window = &l.State.Windows[i]
+				}
+			}
+		}
+	}
+	reach(do(10, "spawn-terminal"))
+	if window == nil {
+		// The window maps after the spawn replies: follow the stream to it.
+		for window == nil {
+			l := next()
+			if len(l.State.Windows) > 0 {
+				window = &l.State.Windows[0]
+			}
+		}
+	}
+	reach(do(11, "mark agent"))
+	changed = nil
+	reach(do(12, "move-window-to-workspace 2"))
+	moved := false
+	for _, name := range changed {
+		moved = moved || name == "workspace"
+	}
+	if !moved {
+		t.Fatalf("no line named a workspace change: %v", changed)
+	}
+	var seen *statewire.Window
+	for i := range last.State.Windows {
+		if last.State.Windows[i].ID == window.ID {
+			seen = &last.State.Windows[i]
+		}
+	}
+	if seen == nil || seen.Workspace != 2 {
+		t.Fatalf("window after the move: %+v", seen)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		exited = true
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown blocked")
+	}
+}
