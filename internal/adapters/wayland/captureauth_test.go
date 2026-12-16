@@ -15,6 +15,7 @@ import (
 
 	source "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
 
+	"bnema.dev/purego-libwayland/server"
 	"bnema.dev/zerowrap"
 	ext "github.com/bnema/go-wayland-bindings/server/extimagecopycapture"
 	"github.com/bnema/neferwl/internal/adapters/captureallow"
@@ -498,4 +499,85 @@ func TestCaptureAllowlistListedPathOtherFileRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Frames reuse the verdict of the client's latest full check: replacing the
+// listed file on disk does not change them (no stat per frame), a new full
+// check refuses, and a new policy (a reload) makes the next frame check again.
+func TestCaptureFrameReusesVerdict(t *testing.T) {
+	for name, reload := range map[string]bool{"file replaced": false, "policy reloaded": true} {
+		t.Run(name, func(t *testing.T) { frameVerdict(t, reload) })
+	}
+}
+
+func frameVerdict(t *testing.T, reload bool) {
+	{
+		grim := listedExe(t, "grim")
+		peer := newMockpeerExe(t)
+		pidfd := devNull(t)
+		peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
+		peer.EXPECT().Exe(pidfd).Return(grim, 4242, nil)
+		h, _ := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
+		a := h.client(t)
+		req, ok := h.accepted(t, a.captureWlr(t))
+		if !ok {
+			t.Fatal("listed executable refused")
+		}
+		h.complete(t, req, 0)
+		// The file is replaced by another inode at the listed path.
+		other := grim.Path + ".new"
+		if err := os.WriteFile(other, []byte("new"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(other, grim.Path); err != nil {
+			t.Fatal(err)
+		}
+		h.s.display.Do(func() {
+			var c server.Client
+			for c = range h.s.peers {
+			}
+			for range 5 {
+				if !h.s.mayCaptureFrame(c) {
+					t.Error("frame refused: the session's verdict must be reused")
+				}
+			}
+			if reload {
+				h.s.captureAllow = allowStore(t, grim.Path+"\n")
+				if h.s.mayCaptureFrame(c) {
+					t.Error("frame allowed after a policy change: must be checked again")
+				}
+				return
+			}
+			if h.s.mayCapture(c) {
+				t.Error("full check allowed a replaced file")
+			}
+			if h.s.mayCaptureFrame(c) {
+				t.Error("frame allowed after a failed check")
+			}
+		})
+	}
+}
+
+// A frame decision allocates nothing.
+func TestCaptureFrameAllocations(t *testing.T) {
+	grim := listedExe(t, "grim")
+	peer := newMockpeerExe(t)
+	pidfd := devNull(t)
+	peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
+	peer.EXPECT().Exe(pidfd).Return(grim, 4242, nil)
+	h, _ := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
+	a := h.client(t)
+	req, ok := h.accepted(t, a.captureWlr(t))
+	if !ok {
+		t.Fatal("listed executable refused")
+	}
+	h.complete(t, req, 0)
+	h.s.display.Do(func() {
+		var c server.Client
+		for c = range h.s.peers {
+		}
+		if n := testing.AllocsPerRun(100, func() { _ = h.s.mayCaptureFrame(c) }); n != 0 {
+			t.Errorf("%v allocs per frame decision", n)
+		}
+	})
 }
