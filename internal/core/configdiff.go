@@ -9,6 +9,8 @@ import (
 type ConfigReloadPlan struct {
 	RestartOnly                                           []string
 	KeyboardLayoutChanged, RepeatChanged, HintRestartOnly bool
+	// ControlRestartOnly: control.desktop changed; it applies after restart.
+	ControlRestartOnly bool
 	Sanitized                                             domain.Config
 }
 
@@ -22,6 +24,8 @@ func DiffConfigReload(cur, next domain.Config) ConfigReloadPlan {
 	p.HintRestartOnly = !slices.Equal(h.Sources, hint.Sources) || h.Enable != hint.Enable || h.Detector != hint.Detector || h.Model != hint.Model || h.Threshold != hint.Threshold
 	p.Sanitized.Hint.Enable, p.Sanitized.Hint.Detector, p.Sanitized.Hint.Model, p.Sanitized.Hint.Threshold = hint.Enable, hint.Detector, hint.Model, hint.Threshold
 	p.Sanitized.Hint.Sources = slices.Clone(hint.Sources)
+	p.ControlRestartOnly = next.Control.Desktop != cur.Control.Desktop
+	p.Sanitized.Control.Desktop = cur.Control.Desktop
 	kb, nk := cur.Keyboard, next.Keyboard
 	p.KeyboardLayoutChanged = nk.Layout != kb.Layout || nk.Variant != kb.Variant || nk.Options != kb.Options
 	p.RepeatChanged = nk.RepeatRate != kb.RepeatRate || nk.RepeatDelay != kb.RepeatDelay

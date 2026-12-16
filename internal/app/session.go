@@ -112,6 +112,10 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 			s = nil
 		}
 	}()
+	if s.plan.Control && !controlEnabled(s.plan, opts.Config) {
+		s.plan.Control = false
+		s.log.Info().Msg("desktop control disabled (set control.desktop = on to enable)")
+	}
 	if s.plan.Control {
 		if s.registry, err = createRegistry(s.plan, os.Getenv("XDG_RUNTIME_DIR"), opts.SessionID, s.log); err != nil {
 			return s, err

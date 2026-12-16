@@ -1520,3 +1520,15 @@ func TestParseFont(t *testing.T) {
 		t.Fatalf("default font %q", c.Font)
 	}
 }
+
+func TestControlDesktop(t *testing.T) {
+	if c, _ := parseString(t, ""); c.Control.Desktop {
+		t.Fatal("control.desktop is off by default")
+	}
+	if c, w := parseString(t, "control.desktop = on"); !c.Control.Desktop || len(w) != 0 {
+		t.Fatalf("on: %v %v", c.Control.Desktop, w)
+	}
+	if c, w := parseString(t, "control.desktop = yes"); c.Control.Desktop || len(w) == 0 {
+		t.Fatalf("invalid: %v %v", c.Control.Desktop, w)
+	}
+}

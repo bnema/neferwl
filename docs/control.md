@@ -198,7 +198,10 @@ management.
 ## The desktop session
 
 On a DRM session, NeferWL serves a control socket registered as the session
-`desktop`. Reach it only by name:
+`desktop`, only when you set `control.desktop = on` in your config. It is off
+by default, read at startup only: a config reload never starts or stops the
+socket, so restart NeferWL after changing it. Without it, `neferwl -s desktop`
+fails with an error naming `control.desktop`. Reach the socket only by name:
 
 ```sh
 neferwl -s desktop state
@@ -214,7 +217,10 @@ NEFERWL_SESSION=desktop neferwl do focus-workspace-next
 - If another desktop session is live, this one serves no control socket.
 
 Unlike a headless session, the desktop gives a client only the rights the
-allowlist grants its program.
+allowlist grants its program. Two locks guard it: your opt-in
+(`control.desktop`) and the root-owned [allowlist](#the-allowlist). The config
+file is writable by your user, so the opt-in is a switch, not a security
+boundary; the allowlist is what limits programs.
 
 ### The allowlist
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/bnema/neferwl/internal/adapters/sessiondir"
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 func addTargetFlag(fs *flag.FlagSet) *string { return fs.String("s", "", "Target session ID.") }
@@ -39,6 +40,9 @@ func resolveControl(flagS string, env func(string) string, list func() ([]sessio
 			if s.ID == id && s.Control != "" {
 				return s.Control, nil
 			}
+		}
+		if id == domain.DesktopSessionID {
+			return fail(`session "desktop" has no control socket; the desktop control socket is off unless control.desktop = on is set in the config (restart required)`)
 		}
 		return fail(fmt.Sprintf("session %q has no control socket", id))
 	}

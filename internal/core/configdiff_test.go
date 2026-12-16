@@ -35,3 +35,16 @@ func TestDiffConfigReload(t *testing.T) {
 		t.Fatalf("keep-focus must apply live: %+v", live)
 	}
 }
+
+func TestDiffConfigReloadControlDesktop(t *testing.T) {
+	cur := domain.Config{}
+	next := cur
+	next.Control.Desktop = true
+	p := DiffConfigReload(cur, next)
+	if !p.ControlRestartOnly || p.Sanitized.Control.Desktop {
+		t.Fatalf("control.desktop must keep the startup value: %+v", p)
+	}
+	if DiffConfigReload(cur, cur).ControlRestartOnly {
+		t.Fatal("unchanged")
+	}
+}

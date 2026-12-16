@@ -74,6 +74,7 @@ See [examples/config](../examples/config) for every key with its default.
 | `osd.enable` | `on` | Show the [window info overlay](#window-info-overlay): hold `cmd` to show it, double-tap `cmd` to keep it shown or hide it |
 | `help.enable` | `on` | Turn on the [shortcut sheet](#shortcut-sheet) and its default bind `cmd+shift+question` |
 | `help.anchor` | `bottom-right` | Where the [shortcut sheet](#shortcut-sheet) sits: `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right` or `center` |
+| `control.desktop` | `off` | Serve the [desktop control socket](control.md#the-desktop-session) on a DRM session (restart required); headless sessions ignore it |
 | `hint.enable` | `off` | Turn on [hint mode](#hint-mode) (restart required) |
 | `hint.sources` | `atspi, ocr` | Ordered distinct sources: `atspi`, `ocr`, `detector` (restart required); empty resets the default |
 | `hint.targets` | `clickable` | `links` filters AT-SPI targets to links; reload applies to the next scan |

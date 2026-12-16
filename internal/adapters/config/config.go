@@ -1077,6 +1077,12 @@ func set(c *domain.Config, key, v string) error {
 			return err
 		}
 		c.Focus.Flash = b
+	case "control.desktop":
+		b, err := onOff(v)
+		if err != nil {
+			return err
+		}
+		c.Control.Desktop = b
 	case "hint.enable":
 		b, err := onOff(v)
 		if err != nil {

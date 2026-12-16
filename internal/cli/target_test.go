@@ -150,3 +150,14 @@ func TestResolveControlDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestResolveControlDesktopHint(t *testing.T) {
+	list := func() ([]sessiondir.Meta, error) { return []sessiondir.Meta{{ID: "a", Control: "/a"}}, nil }
+	_, err := resolveControl("desktop", func(string) string { return "" }, list)
+	if err == nil || !strings.Contains(err.Error(), "control.desktop") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err = resolveControl("other", func(string) string { return "" }, list); err == nil || strings.Contains(err.Error(), "control.desktop") {
+		t.Fatalf("err = %v", err)
+	}
+}

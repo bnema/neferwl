@@ -210,3 +210,28 @@ func TestCreateRegistryReservesDesktopID(t *testing.T) {
 	}
 	_ = dir.Close()
 }
+
+func TestControlEnabled(t *testing.T) {
+	drm := core.PlanBackend(domain.BackendDRM, domain.ProfileEphemeral, core.PlanOverrides{})
+	headless := core.PlanBackend(domain.BackendHeadless, domain.ProfileEphemeral, core.PlanOverrides{})
+	var on, off domain.Config
+	on.Control.Desktop = true
+	for _, tc := range []struct {
+		name string
+		plan core.BackendPlan
+		cfg  domain.Config
+		want bool
+	}{
+		{"drm off", drm, off, false},
+		{"drm on", drm, on, true},
+		{"headless off", headless, off, true},
+		{"headless on", headless, on, true},
+	} {
+		if got := controlEnabled(tc.plan, tc.cfg); got != tc.want {
+			t.Errorf("%s: controlEnabled = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if !drm.Control || drm.ControlKind != domain.KindDesktop {
+		t.Fatalf("the plan stays a desktop with control: %+v", drm)
+	}
+}

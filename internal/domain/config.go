@@ -223,6 +223,11 @@ type Config struct {
 		// key, whatever the layout puts "?" on.
 		DefaultBind string
 	}
+	// Control configures the control socket. Desktop opens the DRM
+	// desktop session's socket (control.desktop); it is off by default and
+	// read at startup only: a reload keeps the startup value. Headless
+	// sessions ignore it.
+	Control struct{ Desktop bool }
 	// Hint configures keyboard hint mode (action hint).
 	Hint struct {
 		// Enable turns hint mode on (hint.enable). It is
@@ -439,7 +444,7 @@ func (c Config) Equal(o Config) bool {
 	// Compare scalar groups and the scalar parts of collection-bearing groups.
 	return c.Keyboard == o.Keyboard && c.Terminal.AutoOpen == o.Terminal.AutoOpen &&
 		c.Xwayland == o.Xwayland && c.Background == o.Background && c.Font == o.Font && c.FontGen == o.FontGen && c.Floating == o.Floating &&
-		c.Stash == o.Stash && c.Border == o.Border && c.Layout.Gaps == o.Layout.Gaps &&
+		c.Stash == o.Stash && c.Control == o.Control && c.Border == o.Border && c.Layout.Gaps == o.Layout.Gaps &&
 		c.Layout.LayoutRules == o.Layout.LayoutRules && c.InputDevicesConfig == o.InputDevicesConfig &&
 		c.Cursor == o.Cursor && c.Animations == o.Animations && c.Navigation == o.Navigation && c.Focus == o.Focus && c.OSD == o.OSD && c.Help == o.Help &&
 		hintConfigScalars(c) == hintConfigScalars(o) && c.Render == o.Render &&

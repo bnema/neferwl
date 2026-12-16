@@ -35,6 +35,16 @@ func controlOptionsFor(plan core.BackendPlan, grants ports.ControlGrants, base c
 	return base, nil
 }
 
+// controlEnabled reports whether the session serves a control socket. A DRM
+// desktop needs the user's opt-in (control.desktop); every other session
+// always has control when its plan does.
+func controlEnabled(plan core.BackendPlan, cfg domain.Config) bool {
+	if plan.ControlKind == domain.KindDesktop {
+		return plan.Control && cfg.Control.Desktop
+	}
+	return plan.Control
+}
+
 // createRegistry registers the session in runtimeDir. A desktop registers
 // under DesktopSessionID whatever id was asked, and a desktop that cannot
 // (a live process holds the id: a second DRM instance) is logged and returns

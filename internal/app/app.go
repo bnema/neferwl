@@ -111,6 +111,9 @@ func relayConfig(ctx context.Context, cur domain.Config, in <-chan domain.Config
 		if plan.HintRestartOnly {
 			log.Info().Bool("running", cur.Hint.Enable).Msg("hint.sources, hint.enable, hint.detector, hint.model and hint.threshold apply after restart")
 		}
+		if plan.ControlRestartOnly {
+			log.Info().Bool("running", cur.Control.Desktop).Msg("control.desktop applies after restart")
+		}
 		ev.Config = plan.Sanitized
 		next := ev.Config.Keyboard
 		layoutChanged, repeatChanged := plan.KeyboardLayoutChanged, plan.RepeatChanged
