@@ -67,7 +67,8 @@ func sessionRemove(ctx context.Context, env Env, args []string) (err error) {
 	if err == nil {
 		reply, callErr := c.call(ctx, map[string]any{"op": "do", "action": "quit", "wait": "committed"})
 		connCloseErr = c.conn.Close()
-		if callErr != nil && !errors.Is(callErr, io.EOF) {
+		if callErr != nil && !errors.Is(callErr, io.EOF) &&
+			!errors.Is(callErr, syscall.ECONNRESET) && !errors.Is(callErr, syscall.EPIPE) {
 			return errors.Join(callErr, connCloseErr)
 		}
 		if callErr == nil {

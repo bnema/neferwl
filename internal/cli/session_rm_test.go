@@ -19,6 +19,12 @@ import (
 )
 
 func TestSessionRemove(t *testing.T) {
+	t.Run("reply", func(t *testing.T) { testSessionRemove(t, false) })
+	t.Run("reset", func(t *testing.T) { testSessionRemove(t, true) })
+}
+
+func testSessionRemove(t *testing.T, reset bool) {
+	t.Helper()
 	runtime := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	d, err := sessiondir.Create(runtime, "remove")
@@ -43,6 +49,16 @@ func TestSessionRemove(t *testing.T) {
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		if reset {
+			// Closing with unread request bytes resets the Unix stream.
+			var first [1]byte
+			if _, err := conn.Read(first[:]); err != nil {
+				result <- err
+				return
+			}
+			result <- d.Close()
+			return
+		}
 		var req map[string]any
 		if err := json.NewDecoder(conn).Decode(&req); err != nil {
 			result <- err
