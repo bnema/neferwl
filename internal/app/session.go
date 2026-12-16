@@ -226,8 +226,7 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 
 	statePath, serr := statefile.Path(runtimeDir, s.server.SocketName())
 	if s.registry != nil {
-		statePath = filepath.Join(s.registry.Path(), "state.json")
-		serr = nil
+		statePath, serr = stateFilePath(s.plan, s.registry.Path(), statePath, serr)
 	}
 	if serr != nil {
 		log.Warn().Err(serr).Msg("state file disabled")
@@ -621,7 +620,7 @@ func (s *session) openControl() (string, error) {
 	} else {
 		s.p.routeControlCaptures()
 		s.control = listener
-		s.childEnv = append(s.childEnv, "NEFERWL_CONTROL="+path)
+		s.childEnv = append(s.childEnv, childControlEnv(s.plan, path, "")...)
 	}
 	if s.control == nil {
 		return "", nil
@@ -642,7 +641,7 @@ func (s *session) announceReady(opts Options, controlPath string) {
 	}
 	if s.registry != nil {
 		id = s.registry.Meta().ID
-		s.childEnv = append(s.childEnv, "NEFERWL_SESSION="+id)
+		s.childEnv = append(s.childEnv, childControlEnv(s.plan, "", id)...)
 		if err := s.registry.WriteMeta(sessiondir.Meta{ID: id, Wayland: s.server.SocketName(), Display: display, Control: controlPath, State: s.statePath, Profile: opts.Profile.String(), Kind: metaKind(s.plan), PID: os.Getpid(), Created: time.Now()}); err != nil {
 			s.log.Warn().Err(err).Msg("session metadata failed")
 		}

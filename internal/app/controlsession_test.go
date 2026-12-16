@@ -166,3 +166,50 @@ func TestCreateRegistryHeadlessUnchanged(t *testing.T) {
 		t.Fatal("desktop meta kind")
 	}
 }
+
+// The desktop keeps its state file and hands its children no control target:
+// `neferwl state` from a desktop child must read the state file as before.
+func TestDesktopStateAndChildEnv(t *testing.T) {
+	desktop := core.PlanBackend(domain.BackendDRM, domain.ProfileEphemeral, core.PlanOverrides{})
+	eph := core.PlanBackend(domain.BackendHeadless, domain.ProfileEphemeral, core.PlanOverrides{})
+	pers := core.PlanBackend(domain.BackendHeadless, domain.ProfilePersistent, core.PlanOverrides{})
+	failed := errors.New("no runtime dir")
+	for _, tc := range []struct {
+		name     string
+		plan     core.BackendPlan
+		registry string
+		wantPath string
+		wantErr  error
+		wantEnv  []string
+	}{
+		{"desktop", desktop, "/run/user/1/neferwl/sessions/desktop", "/run/user/1/neferwl/wayland-0.json", nil, nil},
+		{"desktop, default path failed", desktop, "/run/user/1/neferwl/sessions/desktop", "", failed, nil},
+		{"headless ephemeral", eph, "/run/user/1/neferwl/sessions/a", "/run/user/1/neferwl/sessions/a/state.json", nil, []string{"NEFERWL_CONTROL=/c.sock", "NEFERWL_SESSION=a"}},
+		{"headless persistent", pers, "/run/user/1/neferwl/sessions/b", "/run/user/1/neferwl/sessions/b/state.json", nil, []string{"NEFERWL_CONTROL=/c.sock", "NEFERWL_SESSION=a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := "/run/user/1/neferwl/wayland-0.json"
+			var defErr error
+			if tc.wantErr != nil {
+				def, defErr = "", tc.wantErr
+			}
+			got, err := stateFilePath(tc.plan, tc.registry, def, defErr)
+			if got != tc.wantPath || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("state = %q, %v; want %q, %v", got, err, tc.wantPath, tc.wantErr)
+			}
+			env := append(childControlEnv(tc.plan, "/c.sock", ""), childControlEnv(tc.plan, "", "a")...)
+			if strings.Join(env, " ") != strings.Join(tc.wantEnv, " ") {
+				t.Fatalf("env = %v, want %v", env, tc.wantEnv)
+			}
+			for _, e := range env {
+				if tc.plan.ControlKind == domain.KindDesktop {
+					t.Fatalf("desktop child env has %s", e)
+				}
+			}
+		})
+	}
+	// Without a registry the default path is used, whatever the plan.
+	if got, err := stateFilePath(eph, "", "/d.json", nil); err != nil || got != "/d.json" {
+		t.Fatal(got, err)
+	}
+}

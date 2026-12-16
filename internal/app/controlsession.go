@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"path/filepath"
 
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/control"
@@ -62,4 +63,32 @@ func metaKind(plan core.BackendPlan) string {
 		return domain.KindDesktop.String()
 	}
 	return ""
+}
+
+// stateFilePath is where the session writes its state file. A headless
+// session keeps it in its registry directory; the desktop keeps the path
+// statefile.Path gives (def, defErr), as it did before it was registered, for
+// the scripts and bars that read it.
+func stateFilePath(plan core.BackendPlan, registryPath, def string, defErr error) (string, error) {
+	if registryPath != "" && plan.ControlKind != domain.KindDesktop {
+		return filepath.Join(registryPath, "state.json"), nil
+	}
+	return def, defErr
+}
+
+// childControlEnv is what the session adds to its children's environment so
+// that `neferwl` finds it. The desktop adds nothing: its children reach it only
+// by `-s desktop`, never by inheriting a target they may not be granted.
+func childControlEnv(plan core.BackendPlan, controlPath, sessionID string) []string {
+	if plan.ControlKind == domain.KindDesktop {
+		return nil
+	}
+	var env []string
+	if controlPath != "" {
+		env = append(env, "NEFERWL_CONTROL="+controlPath)
+	}
+	if sessionID != "" {
+		env = append(env, "NEFERWL_SESSION="+sessionID)
+	}
+	return env
 }
