@@ -36,18 +36,28 @@ func (linuxPeerResolver) Exe(pidfd *os.File) (peerexe.ExeFile, int, error) {
 }
 
 // connPeer is the identity of one connection's peer. Its pidfd is opened once
-// and pins the process; the executable is read again for every request, so a
-// peer that has since run execve is judged as the program it became.
+// and pins the process, and the executable (path, device, inode) is recorded
+// at accept. The executable is resolved again for every request, and the peer
+// holds caps only while it is still the program it was at accept: a peer that
+// has since run execve (or whose identity cannot be read) holds nothing. A
+// process that connects as an unlisted program, hands the socket to a child
+// and execs into a listed one therefore gains nothing: the identity is the
+// accept-time one, and caps only ever go down. The grants themselves are asked
+// again for every request, so a policy reload still applies.
 type connPeer struct {
 	resolver peerResolver
 	grants   ports.ControlGrants
 	pid      int
 	pidfd    *os.File
 	pidfdErr error
+	// accepted is the executable at accept; acceptedErr is why it is unknown.
+	accepted    peerexe.ExeFile
+	acceptedErr error
 }
 
-// newConnPeer opens the pidfd of conn's peer. It returns nil without grants:
-// every request then holds domain.CapsAll, as in a headless session.
+// newConnPeer opens the pidfd of conn's peer and pins its executable. It
+// returns nil without grants: every request then holds domain.CapsAll, as in a
+// headless session.
 func newConnPeer(conn *net.UnixConn, grants ports.ControlGrants, resolver peerResolver, pid int) *connPeer {
 	if grants == nil {
 		return nil
@@ -64,6 +74,14 @@ func newConnPeer(conn *net.UnixConn, grants ports.ControlGrants, resolver peerRe
 	} else if fdErr != nil {
 		p.pidfd, p.pidfdErr = nil, fdErr
 	}
+	if p.pidfdErr != nil {
+		return p
+	}
+	var apid int
+	p.accepted, apid, p.acceptedErr = resolver.Exe(p.pidfd)
+	if apid > 0 {
+		p.pid = apid
+	}
 	return p
 }
 
@@ -73,27 +91,26 @@ func (p *connPeer) close() {
 	}
 }
 
-// caps is what the peer may do right now: the grants are asked again for every
-// request, so a policy reload applies to open connections. A peer that cannot
-// be identified is judged by the grants with its error, and holds nothing.
+// caps is what the peer may do right now. The executable is resolved again and
+// must equal the one pinned at accept; when it differs, or either resolution
+// failed, the peer holds nothing. Otherwise the grants decide, asked again for
+// every request so a policy reload or a revocation applies to open
+// connections.
 func (p *connPeer) caps() domain.Caps {
 	if p == nil {
 		return domain.CapsAll
 	}
-	peer := ports.ControlPeer{PID: p.pid}
-	if p.pidfdErr != nil {
-		peer.ExeErr = p.pidfdErr
-		return p.grants.Caps(peer)
+	if p.pidfdErr != nil || p.acceptedErr != nil {
+		return 0
 	}
 	exe, pid, err := p.resolver.Exe(p.pidfd)
-	if pid > 0 {
-		peer.PID = pid
+	if err != nil || exe != p.accepted {
+		return 0
 	}
-	peer.ExeErr = err
-	if err == nil {
-		peer.Exe, peer.Dev, peer.Ino = exe.Path, exe.Dev, exe.Ino
+	if pid <= 0 {
+		pid = p.pid
 	}
-	return p.grants.Caps(peer)
+	return p.grants.Caps(ports.ControlPeer{PID: pid, Exe: exe.Path, Dev: exe.Dev, Ino: exe.Ino})
 }
 
 // peerCred returns the credentials SO_PEERCRED reports for conn.

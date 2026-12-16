@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -371,17 +370,22 @@ func TestQuitReplyBeforeShutdown(t *testing.T) {
 type grantsRig struct {
 	t      *testing.T
 	out    chan ports.ControlRequest
+	addr   string
 	conn   net.Conn
 	reader *bufio.Reader
 
 	mu     sync.Mutex
 	exe    string
+	ino    uint64
 	exeErr error
 	grants map[string]domain.Caps
 	seen   []ports.ControlPeer
 }
 
 func (r *grantsRig) setExe(exe string) { r.mu.Lock(); r.exe = exe; r.mu.Unlock() }
+
+// setIno changes the inode of the file the peer runs, whatever its path says.
+func (r *grantsRig) setIno(ino uint64) { r.mu.Lock(); r.ino = ino; r.mu.Unlock() }
 func (r *grantsRig) grant(exe string, caps domain.Caps) {
 	r.mu.Lock()
 	r.grants[exe] = caps
@@ -390,7 +394,7 @@ func (r *grantsRig) grant(exe string, caps domain.Caps) {
 
 func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 	t.Helper()
-	r := &grantsRig{t: t, out: make(chan ports.ControlRequest), grants: map[string]domain.Caps{}}
+	r := &grantsRig{t: t, out: make(chan ports.ControlRequest), grants: map[string]domain.Caps{}, ino: 9}
 	resolver := newMockpeerResolver(t)
 	if pidfdErr != nil {
 		resolver.EXPECT().Pidfd(mock.Anything).Return(nil, pidfdErr).Once()
@@ -399,7 +403,7 @@ func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 		resolver.EXPECT().Exe(mock.Anything).RunAndReturn(func(*os.File) (peerexe.ExeFile, int, error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			return peerexe.ExeFile{Path: r.exe, Dev: 7, Ino: 9}, 4242, r.exeErr
+			return peerexe.ExeFile{Path: r.exe, Dev: 7, Ino: r.ino}, 4242, r.exeErr
 		})
 	}
 	grants := portsmocks.NewMockControlGrants(t)
@@ -411,7 +415,7 @@ func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 			return 0
 		}
 		return r.grants[p.Exe]
-	})
+	}).Maybe() // never asked about a peer that is unidentified or no longer the pinned one
 	// Listen owns the keymap and closes it with the server.
 	km, err := xkb.New(xkb.RMLVO{Layout: "us"})
 	if err != nil {
@@ -427,27 +431,41 @@ func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.Run(ctx, r.out) }()
-	r.conn, err = net.Dial("unix", s.listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	r.addr = s.listener.Addr().String()
 	t.Cleanup(func() {
-		_ = r.conn.Close()
+		if r.conn != nil {
+			_ = r.conn.Close()
+		}
 		cancel()
 		if err := <-done; err != nil {
 			t.Errorf("run: %v", err)
 		}
 		_ = s.Close()
 	})
-	if err := r.conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	r.reader = bufio.NewReader(r.conn)
 	return r
+}
+
+// connect dials on the first request, not in newGrantsRig: the server pins the
+// peer's executable when it accepts, so tests set it before connecting.
+func (r *grantsRig) connect() {
+	r.t.Helper()
+	if r.conn != nil {
+		return
+	}
+	conn, err := net.Dial("unix", r.addr)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.conn = conn
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		r.t.Fatal(err)
+	}
+	r.reader = bufio.NewReader(conn)
 }
 
 func (r *grantsRig) exchange(line string) map[string]json.RawMessage {
 	r.t.Helper()
+	r.connect()
 	if _, err := r.conn.Write([]byte(line + "\n")); err != nil {
 		r.t.Fatal(err)
 	}
@@ -549,25 +567,51 @@ func TestGrantsActPeerCannotCapture(t *testing.T) {
 	r.forbidden(`{"id":3,"op":"inject","kind":"key","combo":"a"}`)
 }
 
-func TestGrantsExecveIsJudgedByNewExe(t *testing.T) {
-	r := newGrantsRig(t, nil)
-	r.setExe(exeReader)
-	r.grant(exeReader, domain.CapRead|domain.CapInput)
-	r.grant(exeOther, domain.CapRead)
-	if caps, _ := r.hello(); !reflect.DeepEqual(caps, []string{"read", "input"}) {
-		t.Fatalf("caps = %v", caps)
-	}
-	// The same connection, the same process, another program.
-	r.setExe(exeOther)
-	if caps, _ := r.hello(); !reflect.DeepEqual(caps, []string{"read"}) {
-		t.Fatalf("after execve caps = %v", caps)
-	}
-	r.forbidden(`{"id":2,"op":"inject","kind":"key","combo":"a"}`)
-	// An unlisted program holds nothing.
-	r.setExe("/usr/bin/unlisted")
-	if caps, commands := r.hello(); len(caps) != 0 || len(commands) != 0 {
-		t.Fatalf("caps %v commands %v", caps, commands)
-	}
+// The executable is pinned at accept: a peer that connects as an unlisted
+// program and later runs a listed one (execve, or a child sharing the socket
+// of a parent that exec'ed) does not borrow the caps of the program it became.
+func TestGrantsPeerIsPinnedAtAccept(t *testing.T) {
+	t.Run("unlisted at accept, admin later", func(t *testing.T) {
+		r := newGrantsRig(t, nil)
+		r.setExe("/usr/bin/unlisted")
+		r.grant(exeReader, domain.CapsAll)
+		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
+		r.setExe(exeReader)
+		r.forbidden(`{"id":2,"op":"query","what":"state"}`)
+		r.forbidden(`{"id":3,"op":"inject","kind":"key","combo":"a"}`)
+		if caps, commands := r.hello(); len(caps) != 0 || len(commands) != 0 {
+			t.Fatalf("caps %v commands %v", caps, commands)
+		}
+	})
+	t.Run("listed at accept, another program later", func(t *testing.T) {
+		r := newGrantsRig(t, nil)
+		r.setExe(exeReader)
+		r.grant(exeReader, domain.CapRead|domain.CapInput)
+		r.grant(exeOther, domain.CapRead)
+		if caps, _ := r.hello(); !reflect.DeepEqual(caps, []string{"read", "input"}) {
+			t.Fatalf("caps = %v", caps)
+		}
+		r.setExe(exeOther)
+		r.forbidden(`{"id":2,"op":"query","what":"state"}`)
+		if caps, _ := r.hello(); len(caps) != 0 {
+			t.Fatalf("after execve caps = %v", caps)
+		}
+		// Back to the pinned program: the caps return, nothing was granted anew.
+		r.setExe(exeReader)
+		if caps, _ := r.hello(); !reflect.DeepEqual(caps, []string{"read", "input"}) {
+			t.Fatalf("caps = %v", caps)
+		}
+	})
+	t.Run("same path, another file", func(t *testing.T) {
+		r := newGrantsRig(t, nil)
+		r.setExe(exeReader)
+		r.grant(exeReader, domain.CapRead)
+		if caps, _ := r.hello(); !reflect.DeepEqual(caps, []string{"read"}) {
+			t.Fatalf("caps = %v", caps)
+		}
+		r.setIno(10)
+		r.forbidden(`{"id":2,"op":"query","what":"state"}`)
+	})
 }
 
 func TestGrantsRevokedOnOpenConnection(t *testing.T) {
@@ -626,23 +670,36 @@ func TestGrantsUnidentifiedPeerHoldsNothing(t *testing.T) {
 		r := newGrantsRig(t, nil)
 		r.setExe(exeReader)
 		r.grant(exeReader, domain.CapsAll)
+		// Resolved at accept, the executable was already deleted.
 		r.mu.Lock()
 		r.exeErr = peerexe.ErrExeDeleted
 		r.mu.Unlock()
 		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if got := r.seen[len(r.seen)-1]; got.Exe != "" || !errors.Is(got.ExeErr, peerexe.ErrExeDeleted) {
-			t.Fatalf("peer = %+v", got)
+		if len(r.seen) != 0 {
+			t.Fatalf("grants asked about an unidentified peer: %+v", r.seen)
 		}
+	})
+	t.Run("exe error after accept", func(t *testing.T) {
+		r := newGrantsRig(t, nil)
+		r.setExe(exeReader)
+		r.grant(exeReader, domain.CapsAll)
+		if caps, _ := r.hello(); len(caps) == 0 {
+			t.Fatal("no caps at accept")
+		}
+		r.mu.Lock()
+		r.exeErr = peerexe.ErrExeDeleted
+		r.mu.Unlock()
+		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
 	})
 	t.Run("no pidfd", func(t *testing.T) {
 		r := newGrantsRig(t, peerexe.ErrNoPidfd)
 		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if got := r.seen[0]; got.Exe != "" || !errors.Is(got.ExeErr, peerexe.ErrNoPidfd) || got.PID == 0 {
-			t.Fatalf("peer = %+v", got)
+		if len(r.seen) != 0 {
+			t.Fatalf("grants asked about an unidentified peer: %+v", r.seen)
 		}
 	})
 }
