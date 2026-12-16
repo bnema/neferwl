@@ -7,9 +7,9 @@ import (
 )
 
 func TestPlanBackend(t *testing.T) {
-	drm := BackendPlan{KMS: true, RequireRenderNode: true, FixedHeads: HeadsConnectors, IsolateVirtuals: true, Input: InputLibinputLibseat, SessionDBus: SessionDBusAlways, LogindPowerKeys: true, PersistScales: true, AutoTerminal: true}
-	ephemeral := BackendPlan{FixedHeads: HeadsSized, IsolateVirtuals: true, SessionDBus: SessionDBusFlagOnly, AutoTerminal: true, Control: true}
-	persistent := BackendPlan{RequireRenderNode: true, FixedHeads: HeadsNone, Input: InputLibinputDirect, SessionDBus: SessionDBusAlways, PersistScales: true, Control: true}
+	drm := BackendPlan{KMS: true, RequireRenderNode: true, FixedHeads: HeadsConnectors, IsolateVirtuals: true, Input: InputLibinputLibseat, SessionDBus: SessionDBusAlways, LogindPowerKeys: true, PersistScales: true, AutoTerminal: true, Control: true, ControlKind: domain.KindDesktop}
+	ephemeral := BackendPlan{FixedHeads: HeadsSized, IsolateVirtuals: true, SessionDBus: SessionDBusFlagOnly, AutoTerminal: true, Control: true, ControlKind: domain.KindEphemeral}
+	persistent := BackendPlan{RequireRenderNode: true, FixedHeads: HeadsNone, Input: InputLibinputDirect, SessionDBus: SessionDBusAlways, PersistScales: true, Control: true, ControlKind: domain.KindPersistent}
 	for _, b := range []domain.Backend{domain.BackendDRM, domain.BackendHeadless, "server", "bogus"} {
 		for _, p := range []domain.Profile{domain.ProfileEphemeral, domain.ProfilePersistent} {
 			base := BackendPlan{}
@@ -65,5 +65,34 @@ func TestPlanBackend(t *testing.T) {
 	}
 	if got := PlanBackend(domain.BackendHeadless, domain.Profile(99), PlanOverrides{}); got != (BackendPlan{}) {
 		t.Fatal(got)
+	}
+}
+
+// Only DRM serves a desktop control session; every other plan keeps its kind
+// (headless profiles) or has no control at all.
+func TestPlanBackendControlKind(t *testing.T) {
+	for _, tc := range []struct {
+		b       domain.Backend
+		p       domain.Profile
+		control bool
+		kind    domain.SessionKind
+	}{
+		{domain.BackendDRM, domain.ProfileEphemeral, true, domain.KindDesktop},
+		{domain.BackendDRM, domain.ProfilePersistent, true, domain.KindDesktop},
+		{domain.BackendHeadless, domain.ProfileEphemeral, true, domain.KindEphemeral},
+		{domain.BackendHeadless, domain.ProfilePersistent, true, domain.KindPersistent},
+		{"server", domain.ProfileEphemeral, false, domain.KindEphemeral},
+		{domain.BackendHeadless, domain.Profile(99), false, domain.KindEphemeral},
+	} {
+		got := PlanBackend(tc.b, tc.p, PlanOverrides{})
+		if got.Control != tc.control || got.ControlKind != tc.kind {
+			t.Errorf("%s/%s: control %v kind %v, want %v %v", tc.b, tc.p, got.Control, got.ControlKind, tc.control, tc.kind)
+		}
+		// No override turns a desktop into a headless session or back.
+		dbus, terminal, input := false, false, InputNone
+		got = PlanBackend(tc.b, tc.p, PlanOverrides{SessionDBus: &dbus, AutoTerminal: &terminal, Input: &input, SizedHeads: true})
+		if got.Control != tc.control || got.ControlKind != tc.kind {
+			t.Errorf("%s/%s with overrides: control %v kind %v", tc.b, tc.p, got.Control, got.ControlKind)
+		}
 	}
 }

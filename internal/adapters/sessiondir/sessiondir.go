@@ -12,17 +12,35 @@ import (
 	"sort"
 	"syscall"
 	"time"
+
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 type Meta struct {
-	ID      string    `json:"id"`
-	Wayland string    `json:"wayland"`
-	Display string    `json:"display"`
-	Control string    `json:"control"`
-	State   string    `json:"state"`
-	Profile string    `json:"profile"`
+	ID      string `json:"id"`
+	Wayland string `json:"wayland"`
+	Display string `json:"display"`
+	Control string `json:"control"`
+	State   string `json:"state"`
+	Profile string `json:"profile"`
+	// Kind is "desktop" for the DRM session. It is absent from older metas
+	// and from headless sessions, which are told apart by Profile.
+	Kind    string    `json:"kind,omitempty"`
 	PID     int       `json:"pid"`
 	Created time.Time `json:"created"`
+}
+
+// SessionKind is the kind the meta describes: a desktop when Kind says so,
+// else a headless session by its profile (an old meta has no kind).
+func (m Meta) SessionKind() domain.SessionKind {
+	switch {
+	case m.Kind == domain.KindDesktop.String():
+		return domain.KindDesktop
+	case m.Profile == domain.ProfilePersistent.String():
+		return domain.KindPersistent
+	default:
+		return domain.KindEphemeral
+	}
 }
 
 // Dir holds the lifetime lock. Its methods are called by its owner serially.

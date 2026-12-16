@@ -103,6 +103,11 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	overrides := opts.PlanOverrides
 	overrides.SizedHeads = len(opts.Sizes) > 0
 	s = &session{opts: opts, plan: core.PlanBackend(opts.Backend, opts.Profile, overrides), log: logging.For(ctx, "app"), clock: clock.System{}, security: &sessionsecurity.Gate{}}
+	// The desktop control socket is not wired yet (grants, kind, registry id):
+	// until it is, a DRM session serves no control, as before the plan said so.
+	if s.plan.ControlKind == domain.KindDesktop {
+		s.plan.Control = false
+	}
 	defer func() {
 		if err != nil {
 			s.abort()

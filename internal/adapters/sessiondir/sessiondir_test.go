@@ -1,10 +1,13 @@
 package sessiondir
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 func TestRegistry(t *testing.T) {
@@ -114,5 +117,71 @@ func TestCloseThenRecreate(t *testing.T) {
 	}
 	if err := unlock(registry); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMetaKindRoundTrip(t *testing.T) {
+	runtime := t.TempDir()
+	for _, tc := range []struct {
+		id, kind, profile string
+		want              domain.SessionKind
+		wantKey           bool
+	}{
+		{"desktop", "desktop", "", domain.KindDesktop, true},
+		{"eph", "", "ephemeral", domain.KindEphemeral, false},
+		{"pers", "", "persistent", domain.KindPersistent, false},
+	} {
+		d, err := Create(runtime, tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = d.Close() }()
+		meta := Meta{ID: tc.id, Kind: tc.kind, Profile: tc.profile, PID: os.Getpid(), Created: time.Now().UTC()}
+		if err := d.WriteMeta(meta); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(d.Path(), "meta.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &keys); err != nil {
+			t.Fatal(err)
+		}
+		if _, has := keys["kind"]; has != tc.wantKey {
+			t.Errorf("%s: kind key present = %v, want %v (%s)", tc.id, has, tc.wantKey, raw)
+		}
+	}
+	metas, err := List(runtime)
+	if err != nil || len(metas) != 3 {
+		t.Fatal(metas, err)
+	}
+	for _, m := range metas {
+		want := map[string]domain.SessionKind{"desktop": domain.KindDesktop, "eph": domain.KindEphemeral, "pers": domain.KindPersistent}[m.ID]
+		if m.SessionKind() != want {
+			t.Errorf("%s: kind %v, want %v", m.ID, m.SessionKind(), want)
+		}
+	}
+}
+
+// A meta written before the kind field existed reads as a headless session,
+// and a meta with an unknown kind is never a desktop.
+func TestMetaWithoutKindIsHeadless(t *testing.T) {
+	runtime := t.TempDir()
+	d, err := Create(runtime, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	old := `{"id":"old","wayland":"wayland-old","display":"","control":"/c","state":"/s","profile":"persistent","pid":1,"created":"2026-01-01T00:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(d.Path(), "meta.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metas, err := List(runtime)
+	if err != nil || len(metas) != 1 || metas[0].Kind != "" || metas[0].SessionKind() != domain.KindPersistent {
+		t.Fatalf("%+v %v", metas, err)
+	}
+	if (Meta{Profile: "ephemeral"}).SessionKind() != domain.KindEphemeral || (Meta{}).SessionKind() != domain.KindEphemeral || (Meta{Kind: "bogus", Profile: "ephemeral"}).SessionKind() != domain.KindEphemeral {
+		t.Fatal("headless fallback")
 	}
 }

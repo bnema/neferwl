@@ -44,6 +44,8 @@ type BackendPlan struct {
 	// Control registers the run in the session registry and serves the
 	// control socket with its request, runtime output and capture channels.
 	Control bool
+	// ControlKind is the kind of the control session; meaningful with Control.
+	ControlKind domain.SessionKind
 }
 
 // PlanOverrides holds explicit CLI choices. Nil preserves profile defaults.
@@ -62,7 +64,8 @@ type PlanOverrides struct {
 func PlanBackend(b domain.Backend, p domain.Profile, o PlanOverrides) BackendPlan {
 	if b == domain.BackendDRM {
 		plan := BackendPlan{KMS: true, RequireRenderNode: true, FixedHeads: HeadsConnectors, IsolateVirtuals: true,
-			Input: InputLibinputLibseat, SessionDBus: SessionDBusAlways, LogindPowerKeys: true, PersistScales: true, AutoTerminal: true}
+			Input: InputLibinputLibseat, SessionDBus: SessionDBusAlways, LogindPowerKeys: true, PersistScales: true, AutoTerminal: true,
+			Control: true, ControlKind: domain.KindDesktop}
 		if o.AutoTerminal != nil && !*o.AutoTerminal {
 			plan.AutoTerminal = false
 		}
@@ -74,9 +77,9 @@ func PlanBackend(b domain.Backend, p domain.Profile, o PlanOverrides) BackendPla
 	var plan BackendPlan
 	switch p {
 	case domain.ProfileEphemeral:
-		plan = BackendPlan{FixedHeads: HeadsSized, IsolateVirtuals: true, Input: InputNone, SessionDBus: SessionDBusFlagOnly, AutoTerminal: true, Control: true}
+		plan = BackendPlan{FixedHeads: HeadsSized, IsolateVirtuals: true, Input: InputNone, SessionDBus: SessionDBusFlagOnly, AutoTerminal: true, Control: true, ControlKind: domain.KindEphemeral}
 	case domain.ProfilePersistent:
-		plan = BackendPlan{RequireRenderNode: true, FixedHeads: HeadsNone, Input: InputLibinputDirect, SessionDBus: SessionDBusAlways, PersistScales: true, Control: true}
+		plan = BackendPlan{RequireRenderNode: true, FixedHeads: HeadsNone, Input: InputLibinputDirect, SessionDBus: SessionDBusAlways, PersistScales: true, Control: true, ControlKind: domain.KindPersistent}
 	default:
 		return BackendPlan{}
 	}
