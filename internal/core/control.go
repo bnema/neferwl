@@ -110,6 +110,8 @@ func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
 	before := c.state()
 	baseline := c.sceneSeqs()
 	c.bindCombo, c.bindSource = "", domain.BindSourceControl
+	c.spawnBarred = r.Caps&domain.CapAdmin == 0
+	defer func() { c.spawnBarred = false }()
 	var err error
 	if target != 0 {
 		err = c.runTargeted(ctx, target, Action(segments[0]))

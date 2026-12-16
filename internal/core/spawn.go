@@ -6,10 +6,14 @@ import (
 	"github.com/bnema/neferwl/internal/domain"
 )
 
+// trySpawn refuses while spawnBarred: a control request without admin must
+// start no program, whether through the stash terminal, a slot or an empty
+// workspace terminal. Every launcher handoff of the core passes here.
+//
 // trySpawn is a bounded handoff, not execution admission. The launcher checks
 // Security again before exec: the gate may change after this owner's check.
 func (c *Core) trySpawn(ctx context.Context, req domain.SpawnRequest) bool {
-	if ctx.Err() != nil || c.protectionRequested() {
+	if ctx.Err() != nil || c.spawnBarred || c.protectionRequested() {
 		return false
 	}
 	req.Security = c.security

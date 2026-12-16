@@ -6,6 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/bnema/neferwl/internal/core"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )
@@ -387,4 +388,58 @@ func TestMappedFullscreenOutsideShownStash(t *testing.T) {
 			t.Fatalf("hidden stash: %+v", w)
 		}
 	})
+}
+
+// A control request starts a program only with admin: toggle-stash-visible on
+// an empty stash and a workspace switch that fills slots still run for act.
+func TestControlActionSpawnNeedsAdmin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action string
+		edit   func(*domain.Config)
+		// shows: key presses before the request. The slot started at plug is
+		// pending; only its second show respawns it.
+		shows int
+	}{
+		{"stash terminal", "toggle-stash-visible", nil, 0},
+		{"workspace slots", "workspace dev", func(c *domain.Config) {
+			c.Workspaces = []domain.WorkspaceConfig{{Name: "dev", Slots: []domain.SlotConfig{{Index: 1, Cells: 1, Argv: []string{"code"}}}}}
+			c.Binds["Alt+d"] = "workspace dev"
+		}, 2},
+	} {
+		for _, admin := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: "/act", true: "/admin"}[admin], func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					control := make(chan ports.ControlRequest)
+					r := startRigWithChannels(t, core.Options{}, func(c *domain.Config) {
+						c.Stash.Capture = false
+						if tc.edit != nil {
+							tc.edit(c)
+						}
+					}, func(ch *core.Channels) { ch.Control = control }, left)
+					r.mapWindow(t, 1)
+					for range tc.shows {
+						r.key(t, "d", domain.ModAlt) // show dev, then leave it
+					}
+					synctest.Wait()
+					for len(r.spawn) > 0 {
+						<-r.spawn // spawns of the setup, not of the request
+					}
+					caps := domain.CapAct
+					if admin {
+						caps |= domain.CapAdmin
+					}
+					reply := make(chan ports.ControlReply, 1)
+					control <- ports.ControlDo{Action: tc.action, Caps: caps, Wait: domain.WaitCommitted, Reply: reply}
+					synctest.Wait()
+					if got := <-reply; got.Err != "" {
+						t.Fatalf("reply = %+v", got)
+					}
+					if spawned := len(r.spawn) > 0; spawned != admin {
+						t.Fatalf("spawned = %v with admin = %v", spawned, admin)
+					}
+				})
+			})
+		}
+	}
 }

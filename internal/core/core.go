@@ -198,6 +198,9 @@ type Core struct {
 	// its trace.
 	bindCombo  string
 	bindSource domain.BindSource
+	// spawnBarred is set while a control request without CapAdmin runs: the
+	// action still runs, but no program starts (trySpawn).
+	spawnBarred bool
 	// constrained is the constraint wayland activated; constraint is it
 	// resolved to global coordinates, as last sent to input.
 	constrained ports.PointerConstrained
