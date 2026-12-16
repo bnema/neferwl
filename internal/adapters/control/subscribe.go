@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"strconv"
 	"sync"
 	"time"
@@ -194,8 +195,10 @@ type subscriber struct {
 
 	// Writer state.
 	last       *published // the state line sent last
-	buf        []byte     // reused for every line
-	needReset  bool       // the next state line is a reset
+	buf        []byte     // the header of the last state line, reused
+	parts      [3][]byte  // header, shared state, closing of a state line
+	iov        net.Buffers
+	needReset  bool // the next state line is a reset
 	lockedSent bool
 }
 
@@ -278,10 +281,13 @@ func (s *subscriber) send(p *published, sawLock bool) bool {
 		b = append(b, changedJSON[p.changedSince(s.last.ev.Rev, s.last.ev.State)]...)
 	}
 	b = append(b, `,"state":`...)
-	b = append(b, p.stateJSON()...)
-	b = append(b, "}\n"...)
 	s.buf = b
-	if s.writeLine(b) != nil {
+	// The encoded state is shared by every subscriber: it is written as it
+	// is, not copied into this subscriber's line. WriteTo consumes the
+	// slice, so it is cut from the array again each time.
+	s.parts = [3][]byte{b, p.stateJSON(), stateLineEnd}
+	s.iov = s.parts[:]
+	if s.writeBuffers(&s.iov) != nil {
 		return false
 	}
 	s.last, s.needReset, s.lockedSent = p, false, false
@@ -295,6 +301,19 @@ func (s *subscriber) write(v any) error {
 		return err
 	}
 	return s.writeLine(append(line, '\n'))
+}
+
+// stateLineEnd closes a state line.
+var stateLineEnd = []byte("}\n")
+
+// writeBuffers sends one line made of several parts within the write
+// timeout: one writev on a socket.
+func (s *subscriber) writeBuffers(v *net.Buffers) error {
+	if err := s.w.SetWriteDeadline(time.Now().Add(s.h.timeout)); err != nil {
+		return err
+	}
+	_, err := v.WriteTo(s.w)
+	return err
 }
 
 // writeLine sends one finished line within the write timeout.
