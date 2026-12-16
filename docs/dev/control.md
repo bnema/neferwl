@@ -196,8 +196,9 @@ gets a `reset` line. A client that connects during the lock gets `locked`
 first. Headless sessions keep streaming while locked. The state file is not
 suspended.
 
-A subscriber that does not read for 2 s is closed: every write to a connection
-has a 2 s deadline. A write error closes the connection too.
+A subscriber is closed when a line cannot be written to it within 2 s: every
+write to a connection has a 2 s deadline, and a write error closes the
+connection too.
 
 Closing a connection fully cancels the request it has in flight, its pending
 waits end without a reply, and a subscription frees its slot. A client that

@@ -146,9 +146,9 @@ and never contains window titles. It also gives every output's `x`, `y`,
 `width`, `height` and `scale`, and every floating window's `rect`.
 
 To follow changes, `subscribe` streams the state over the socket, one JSON line
-per change. The first line is the full state; every later line has the `rev`
-of its state, the `prev` it follows and `changed`, the parts that differ
-(`focus`, `window`, `workspace`, `geometry`, `other`). A reply to an action
+per change. The first line is the ack and the next one is the full state.
+Every later line has the `rev` of its state, the `prev` it follows and
+`changed`, the parts that differ (`focus`, `window`, `workspace`, `geometry`, `other`). A reply to an action
 carries the `rev` of the state it describes, so a script can wait for that
 `rev` on the stream.
 
@@ -158,9 +158,9 @@ SOCK=$XDG_RUNTIME_DIR/neferwl/sessions/demo/control.sock
   jq -c 'select(.event == "state") | {rev, prev, changed}'
 ```
 
-A server holds 8 subscriptions at most (`busy`), and closes a subscriber that
-stops reading for 2 s. See [Subscriptions](dev/control.md#subscriptions) for the
-lines.
+A server holds 8 subscriptions at most (`busy`), and closes a subscriber
+it cannot write a line to within 2 s. See
+[Subscriptions](dev/control.md#subscriptions) for the lines.
 
 ## Captures
 
