@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -951,8 +953,9 @@ func TestHalfCloseStillGetsReply(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), `"ok":true`) {
 		t.Fatalf("reply %q: %v", data, err)
 	}
-	if _, err := conn.Read(make([]byte, 1)); err == nil {
-		t.Fatal("expected EOF after the reply")
+	// The client sees EOF before core reads ControlClosed from out.
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("after the reply: %v, want EOF", err)
 	}
 	if closed, ok := nextRequest(t, out).(ports.ControlClosed); !ok || closed.Conn == 0 {
 		t.Fatalf("closed %+v", closed)

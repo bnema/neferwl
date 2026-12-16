@@ -604,3 +604,16 @@ func fanOut(t *testing.T, subs int) {
 		}
 	})
 }
+
+// Every category has an entry in the table of changed arrays.
+func TestChangedJSONCoversEveryCategory(t *testing.T) {
+	all := domain.ChangeFocus | domain.ChangeWindow | domain.ChangeWorkspace | domain.ChangeGeometry | domain.ChangeOther
+	if int(all) >= len(changedJSON) {
+		t.Fatalf("changedJSON has %d entries, categories reach %d", len(changedJSON), all)
+	}
+	for c := range changedJSON {
+		if want, _ := json.Marshal(domain.StateChange(c).Names()); string(changedJSON[c]) != string(want) {
+			t.Fatalf("entry %d = %s, want %s", c, changedJSON[c], want)
+		}
+	}
+}

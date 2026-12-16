@@ -361,7 +361,12 @@ const maxRequestTimeout = domain.MaxControlTimeout
 func (s *Server) serve(runCtx, connCtx context.Context, cancel context.CancelFunc, conn *net.UnixConn, out chan<- ports.ControlRequest, peer *connPeer) {
 	id := s.conns.Add(1)
 	ctx := connCtx
-	defer s.closed(runCtx, out, id)
+	// The peer sees the close before core hears of it: core may be busy, and
+	// the report waits for it.
+	defer func() {
+		_ = conn.Close()
+		s.closed(runCtx, out, id)
+	}()
 	lines := make(chan []byte)
 	go func() {
 		scanner := bufio.NewScanner(conn)
