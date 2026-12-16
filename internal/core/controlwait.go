@@ -2,6 +2,7 @@ package core
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/bnema/neferwl/internal/domain"
@@ -19,6 +20,7 @@ type controlWait struct {
 	baseline   map[string]uint64
 	targetSeqs map[string]uint64
 	reply      chan<- ports.ControlReply
+	conn       uint64 // requesting connection, 0 unknown
 }
 
 // outputWait is a runtime output add or removal: first the backend's
@@ -38,6 +40,7 @@ type outputWait struct {
 	back     bool
 	output   string
 	reply    chan<- ports.ControlReply
+	conn     uint64 // requesting connection, 0 unknown
 }
 
 // fillSeqs writes each named screen's last published scene sequence.
@@ -66,7 +69,7 @@ func (c *Core) scratchSeqs() map[string]uint64 {
 
 // waitControl is shared by action execution and input injection. before and
 // baseline must be captured before the operation changes owner state.
-func (c *Core) waitControl(before domain.State, baseline map[string]uint64, level domain.WaitLevel, until *domain.Until, timeout time.Duration, reply chan<- ports.ControlReply, shots []domain.ShotRequest) {
+func (c *Core) waitControl(before domain.State, baseline map[string]uint64, level domain.WaitLevel, until *domain.Until, timeout time.Duration, reply chan<- ports.ControlReply, shots []domain.ShotRequest, conn uint64) {
 	if len(shots) > 0 {
 		level = domain.WaitPresented
 	}
@@ -84,7 +87,17 @@ func (c *Core) waitControl(before domain.State, baseline map[string]uint64, leve
 		copy := *until
 		predicate = &copy
 	}
-	c.controlWaits = append(c.controlWaits, controlWait{shots: shots, before: before, baseline: baseline, targetSeqs: make(map[string]uint64), level: level, until: predicate, deadline: c.now().Add(timeout), reply: reply})
+	c.controlWaits = append(c.controlWaits, controlWait{shots: shots, before: before, baseline: baseline, targetSeqs: make(map[string]uint64), level: level, until: predicate, deadline: c.now().Add(timeout), reply: reply, conn: conn})
+}
+
+// dropConnWaits ends the waits of a closed connection without replying; the
+// effects of their actions stay. Conn 0 is unknown and matches nothing.
+func (c *Core) dropConnWaits(conn uint64) {
+	if conn == 0 {
+		return
+	}
+	c.outputWaits = slices.DeleteFunc(c.outputWaits, func(w outputWait) bool { return w.conn == conn })
+	c.controlWaits = slices.DeleteFunc(c.controlWaits, func(w controlWait) bool { return w.conn == conn })
 }
 
 // waitPass caches what evalWaits derives from owner state: each value is

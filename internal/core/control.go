@@ -37,6 +37,8 @@ func (c *Core) control(ctx context.Context, r ports.ControlRequest) error {
 		return c.controlInject(ctx, r)
 	case ports.ControlCapture:
 		return c.controlCapture(ctx, r)
+	case ports.ControlClosed:
+		c.dropConnWaits(r.Conn)
 	}
 	return nil
 }
@@ -125,7 +127,7 @@ func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
 		controlReply(r.Reply, ports.ControlReply{Done: domain.WaitCommitted, Rev: c.rev, State: now, Diff: domain.DiffState(before, now)})
 		return err
 	}
-	c.waitControl(before, baseline, r.Wait, r.Until, r.Timeout, r.Reply, shots)
+	c.waitControl(before, baseline, r.Wait, r.Until, r.Timeout, r.Reply, shots, r.Conn)
 	return err
 }
 
@@ -188,7 +190,7 @@ func (c *Core) controlInject(ctx context.Context, r ports.ControlInject) error {
 			return nil
 		}
 	}
-	c.waitControl(before, baseline, r.Wait, r.Until, r.Timeout, r.Reply, shots)
+	c.waitControl(before, baseline, r.Wait, r.Until, r.Timeout, r.Reply, shots, r.Conn)
 	return nil
 }
 

@@ -18,7 +18,7 @@ func TestControlInjectionAdmission(t *testing.T) {
 		admission := make(chan ports.ControlAdmission, 1)
 		reply := make(chan ports.ControlReply, 1)
 		for range maxControlWaits {
-			c.waitControl(c.state(), c.sceneSeqs(), domain.WaitCommitted, &domain.Until{Kind: domain.UntilWindowMapped, AppID: "missing"}, time.Minute, make(chan ports.ControlReply, 1), nil)
+			c.waitControl(c.state(), c.sceneSeqs(), domain.WaitCommitted, &domain.Until{Kind: domain.UntilWindowMapped, AppID: "missing"}, time.Minute, make(chan ports.ControlReply, 1), nil, 0)
 		}
 		for _, tc := range []struct {
 			caps domain.Caps

@@ -21,7 +21,10 @@ type ControlDo struct {
 	Timeout time.Duration
 	Shots   []domain.ShotRequest
 	Caps    domain.Caps
-	Reply   chan<- ControlReply
+	// Conn identifies the requesting connection for ControlClosed; 0 is
+	// unknown and never matches.
+	Conn  uint64
+	Reply chan<- ControlReply
 }
 
 func (ControlDo) controlRequest() {}
@@ -37,7 +40,9 @@ type ControlInject struct {
 	Until     *domain.Until
 	Timeout   time.Duration
 	Caps      domain.Caps
-	Reply     chan<- ControlReply
+	// Conn identifies the requesting connection (see ControlDo.Conn).
+	Conn  uint64
+	Reply chan<- ControlReply
 }
 
 func (ControlInject) controlRequest() {}
@@ -121,7 +126,15 @@ type ControlOutput struct {
 	EDIDID string
 	Remove bool
 	Caps   domain.Caps
-	Reply  chan<- ControlReply
+	// Conn identifies the requesting connection (see ControlDo.Conn).
+	Conn  uint64
+	Reply chan<- ControlReply
 }
 
 func (ControlOutput) controlRequest() {}
+
+// ControlClosed tells core a control connection is gone: its pending waits
+// end without a reply. Conn 0 matches nothing.
+type ControlClosed struct{ Conn uint64 }
+
+func (ControlClosed) controlRequest() {}

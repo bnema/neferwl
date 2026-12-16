@@ -147,7 +147,7 @@ func TestControlWaitEarliestDeadlineAndReachedLevel(t *testing.T) {
 		predicate := &domain.Until{Kind: domain.UntilWindowMapped, AppID: "missing"}
 		// Queue in FIFO order with deadlines deliberately out of order.
 		for _, timeout := range []time.Duration{3 * time.Second, time.Second, time.Second} {
-			c.waitControl(c.state(), c.sceneSeqs(), domain.WaitSettled, predicate, timeout, replies, nil)
+			c.waitControl(c.state(), c.sceneSeqs(), domain.WaitSettled, predicate, timeout, replies, nil, 0)
 		}
 		c.evalWaits()
 		time.Sleep(time.Second)
@@ -173,8 +173,8 @@ func TestControlWaitEarliestDeadlineAndReachedLevel(t *testing.T) {
 		second := c.state()
 		first.Windows = []domain.WindowState{{ID: 11}}
 		second.Windows = []domain.WindowState{{ID: 22}}
-		c.waitControl(first, c.sceneSeqs(), domain.WaitSettled, nil, time.Second, replies, nil)
-		c.waitControl(second, c.sceneSeqs(), domain.WaitSettled, nil, time.Second, replies, nil)
+		c.waitControl(first, c.sceneSeqs(), domain.WaitSettled, nil, time.Second, replies, nil, 0)
+		c.waitControl(second, c.sceneSeqs(), domain.WaitSettled, nil, time.Second, replies, nil, 0)
 		c.evalWaits()
 		<-replies // previous timeout
 		if r := <-replies; len(r.Diff.Unmapped) != 1 || r.Diff.Unmapped[0] != 11 {
@@ -211,7 +211,7 @@ func TestControlWaitPendingAllocations(t *testing.T) {
 			c.clientEvent(context.Background(), ports.WindowMapped{ID: id + 1, AppID: "app"})
 		}
 		replies := make(chan ports.ControlReply, 1)
-		c.waitControl(c.state(), c.sceneSeqs(), domain.WaitCommitted, &domain.Until{Kind: domain.UntilWindowMapped, AppID: "missing"}, time.Minute, replies, nil)
+		c.waitControl(c.state(), c.sceneSeqs(), domain.WaitCommitted, &domain.Until{Kind: domain.UntilWindowMapped, AppID: "missing"}, time.Minute, replies, nil, 0)
 		c.evalWaits()
 		c.evalWaits()
 		// The generated clock and timer mocks allocate per call: that is the
@@ -265,7 +265,7 @@ func TestControlWaitCap(t *testing.T) {
 		c := newSizedCore(t, cfg)
 		replies := make(chan ports.ControlReply, maxControlWaits+1)
 		for range maxControlWaits {
-			c.waitControl(c.state(), c.sceneSeqs(), domain.WaitCommitted, &domain.Until{Kind: domain.UntilWindowMapped, AppID: "missing"}, time.Minute, replies, nil)
+			c.waitControl(c.state(), c.sceneSeqs(), domain.WaitCommitted, &domain.Until{Kind: domain.UntilWindowMapped, AppID: "missing"}, time.Minute, replies, nil, 0)
 		}
 		// A settled wait would add a 65th: busy.
 		if err := c.control(t.Context(), ports.ControlDo{Action: "none", Wait: domain.WaitSettled, Caps: domain.CapAct, Reply: replies}); err != nil {
@@ -324,4 +324,65 @@ func TestShotSizePhysical(t *testing.T) {
 	if w, h := c.shotSize("missing"); w != 0 || h != 0 {
 		t.Fatal("unknown output has a size")
 	}
+}
+
+// A closed connection loses its pending waits without a reply and frees
+// their slots; connection 0 is unknown and never matches.
+func TestControlClosedDropsWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var cfg domain.Config
+		cfg.Keyboard.CmdKey = "super"
+		cfg.Layout.MaxColumns = 2
+		c := newSizedCore(t, cfg)
+		replies := make(chan ports.ControlReply, maxControlWaits+2)
+		never := &domain.Until{Kind: domain.UntilWindowMapped, AppID: "missing"}
+		do := func(conn uint64) {
+			t.Helper()
+			if err := c.control(t.Context(), ports.ControlDo{Action: "none", Wait: domain.WaitCommitted, Until: never, Timeout: time.Hour, Caps: domain.CapAct, Conn: conn, Reply: replies}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		do(7)
+		do(0)
+		if len(c.controlWaits) != 2 {
+			t.Fatalf("%d waits", len(c.controlWaits))
+		}
+		if err := c.control(t.Context(), ports.ControlClosed{Conn: 0}); err != nil || len(c.controlWaits) != 2 {
+			t.Fatalf("conn 0 closed: %v, %d waits", err, len(c.controlWaits))
+		}
+		if err := c.control(t.Context(), ports.ControlClosed{Conn: 7}); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.controlWaits) != 1 || c.controlWaits[0].conn != 0 {
+			t.Fatalf("waits after close: %+v", c.controlWaits)
+		}
+		c.evalWaits()
+		select {
+		case r := <-replies:
+			t.Fatalf("reply for a closed connection: %+v", r)
+		default:
+		}
+		// At the cap, closing one connection makes room.
+		for len(c.controlWaits) < maxControlWaits-1 {
+			do(0)
+		}
+		do(9)
+		if len(c.controlWaits) != maxControlWaits {
+			t.Fatalf("%d waits, want the cap", len(c.controlWaits))
+		}
+		if err := c.control(t.Context(), ports.ControlClosed{Conn: 9}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.control(t.Context(), ports.ControlDo{Action: "none", Wait: domain.WaitSettled, Caps: domain.CapAct, Reply: replies}); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.controlWaits) != maxControlWaits {
+			t.Fatalf("request after close: %d waits", len(c.controlWaits))
+		}
+		select {
+		case r := <-replies:
+			t.Fatalf("busy or reply: %+v", r)
+		default:
+		}
+	})
 }
