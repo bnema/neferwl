@@ -12,17 +12,39 @@ import (
 // built in the owner's scratch every publish and copied only when sent: an
 // animation frame that changes nothing allocates nothing here.
 func (c *Core) publishState() {
-	if c.ch.State == nil {
+	if c.ch.State == nil && c.ch.Events == nil {
 		return
 	}
 	c.scratch.state = c.stateInto(c.scratch.state)
 	// The first snapshot is always sent, even an empty one.
-	if c.sent.state.Outputs != nil && sameState(c.scratch.state, c.sent.state) {
+	changed := c.sent.state.Outputs == nil || !sameState(c.scratch.state, c.sent.state)
+	if changed {
+		st := cloneState(c.scratch.state)
+		c.sent.state = st
+		if c.ch.State != nil {
+			latest(c.ch.State, st)
+		}
+	}
+	if c.ch.Events == nil {
 		return
 	}
-	st := cloneState(c.scratch.state)
-	c.sent.state = st
-	latest(c.ch.State, st)
+	// The events channel is suspended while a desktop is locked; the state
+	// file keeps updating.
+	locked := c.opts.SessionKind == domain.KindDesktop && c.protectionRequested()
+	switch {
+	case locked && !c.evLocked:
+		c.evLocked = true
+		latest(c.ch.Events, domain.StateEvent{Locked: true})
+	case locked:
+	case c.evLocked:
+		// Unlock adds exactly one, whatever changed under the lock.
+		c.evLocked = false
+		c.rev++
+		latest(c.ch.Events, domain.StateEvent{Rev: c.rev, State: c.sent.state, Reset: true})
+	case changed:
+		c.rev++
+		latest(c.ch.Events, domain.StateEvent{Rev: c.rev, State: c.sent.state, Reset: c.rev == 1})
+	}
 }
 
 // state is a fresh snapshot, the caller's to keep.

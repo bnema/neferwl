@@ -421,6 +421,7 @@ func TestPublishSubscribersAllocations(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := publishRig(t, 2)
 		c.ch.State = make(chan domain.State, 1)
+		c.ch.Events = make(chan domain.StateEvent, 1)
 		c.ch.Workspaces = make(chan domain.Workspaces, 1)
 		t0 := time.Now()
 		for _, sc := range c.screens {
@@ -460,7 +461,7 @@ func TestPublishSubscribersAllocations(t *testing.T) {
 		if n > publishAllocBudget {
 			t.Errorf("publish allocs per frame with subscribers = %v, budget %d", n, publishAllocBudget)
 		}
-		if len(c.ch.State) != 0 || len(c.ch.Workspaces) != 0 {
+		if len(c.ch.State) != 0 || len(c.ch.Workspaces) != 0 || len(c.ch.Events) != 1 {
 			t.Error("an unchanged snapshot was sent again")
 		}
 		// Sent values own their storage: the next publish rewrites the scratch

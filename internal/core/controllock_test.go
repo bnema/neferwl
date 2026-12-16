@@ -24,6 +24,15 @@ type lockRig struct {
 	spawn   chan domain.SpawnRequest
 	reply   chan ports.ControlReply
 	runtime chan ports.OutputRuntimeRequest
+	// events and state are set by newLockRigOpts.
+	events chan domain.StateEvent
+	state  chan domain.State
+}
+
+// lockRigOpts selects the state channels a lockRig sets and whether it maps
+// the output and window itself.
+type lockRigOpts struct {
+	events, state, bare bool
 }
 
 func (r *lockRig) lock() { r.epoch.Store(domain.SecurityState{Generation: 1, Protected: true}) }
@@ -36,6 +45,11 @@ func (r *lockRig) nudge() {
 
 func newLockRig(t *testing.T, kind domain.SessionKind) *lockRig {
 	t.Helper()
+	return newLockRigOpts(t, kind, lockRigOpts{})
+}
+
+func newLockRigOpts(t *testing.T, kind domain.SessionKind, o lockRigOpts) *lockRig {
+	t.Helper()
 	r := &lockRig{
 		epoch:   new(atomic.Value),
 		control: make(chan ports.ControlRequest),
@@ -46,11 +60,18 @@ func newLockRig(t *testing.T, kind domain.SessionKind) *lockRig {
 		runtime: make(chan ports.OutputRuntimeRequest, 1),
 	}
 	r.epoch.Store(domain.SecurityState{})
+	if o.events {
+		r.events = make(chan domain.StateEvent, 1)
+	}
+	if o.state {
+		r.state = make(chan domain.State, 1)
+	}
 	gate := portsmocks.NewMockSessionSecurity(t)
 	gate.EXPECT().Snapshot().RunAndReturn(func() domain.SecurityState { return r.epoch.Load().(domain.SecurityState) })
 	c, err := core.New(scrollDefaults(), core.Channels{
 		Control: r.control, Output: r.output, Client: r.client, Spawn: r.spawn, RuntimeOutputs: r.runtime,
 		Commands: make(chan ports.ClientCommand, 128), Scenes: make(chan []domain.Scene, 1),
+		Events: r.events, State: r.state,
 	}, testOptions(t, core.Options{Security: gate, SessionKind: kind}))
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +85,9 @@ func newLockRig(t *testing.T, kind domain.SessionKind) *lockRig {
 			t.Error(err)
 		}
 	})
+	if o.bare {
+		return r
+	}
 	r.output <- ports.OutputAdded{Info: domain.OutputInfo{Name: "A", Width: 100, Height: 80}}
 	r.client <- ports.WindowMapped{ID: 1, Title: "private-title"}
 	synctest.Wait()

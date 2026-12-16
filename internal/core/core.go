@@ -46,7 +46,11 @@ type Channels struct {
 	ConfigErrors chan<- error
 	// State, when set, receives a snapshot for scripts whenever it changes,
 	// latest first (capacity 1, drained like Scenes).
-	State      chan domain.State
+	State chan domain.State
+	// Events, when set, receives each published state with its revision, and
+	// the lock transitions of a desktop session, latest first (capacity 1,
+	// drained like State).
+	Events     chan domain.StateEvent
 	Workspaces chan domain.Workspaces
 	// Scales, when set, receives each scale a scale bind sets, to persist it.
 	// Core does not wait: a full channel drops the change.
@@ -211,6 +215,10 @@ type Core struct {
 	constrained ports.PointerConstrained
 	constraint  domain.PointerConstraint
 	seq         uint64
+	// rev numbers the states published to Events; evLocked is set while a
+	// desktop lock suspends them.
+	rev      uint64
+	evLocked bool
 	// layerChanged is set once layer state arrives from wayland.
 	layerChanged bool
 	sent         sentCache
