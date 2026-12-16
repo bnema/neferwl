@@ -45,7 +45,9 @@ func resolveControl(flagS string, env func(string) string, list func() ([]sessio
 	display := env("WAYLAND_DISPLAY")
 	if display != "" {
 		for _, s := range sessions {
-			if s.Wayland == display && s.Control != "" {
+			// The desktop is only reached by name: a client that inherited the
+			// desktop's display (a nested shell) must not control it by accident.
+			if s.Wayland == display && s.Control != "" && s.ByDisplay() {
 				return s.Control, nil
 			}
 		}

@@ -46,6 +46,11 @@ func (m Meta) SessionKind() domain.SessionKind {
 	}
 }
 
+// ByDisplay reports whether a client may be matched to this session by its
+// WAYLAND_DISPLAY. The desktop is not: it is reached by its id only, so a
+// client that inherited the desktop's display never controls it by accident.
+func (m Meta) ByDisplay() bool { return m.SessionKind() != domain.KindDesktop }
+
 // Dir holds the lifetime lock. Its methods are called by its owner serially.
 type Dir struct {
 	path string

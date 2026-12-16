@@ -185,3 +185,18 @@ func TestMetaWithoutKindIsHeadless(t *testing.T) {
 		t.Fatal("headless fallback")
 	}
 }
+
+func TestMetaByDisplay(t *testing.T) {
+	for meta, want := range map[Meta]bool{
+		{ID: "desktop", Kind: "desktop"}: false,
+		{ID: "x", Kind: "desktop"}:       false,
+		{ID: "a", Profile: "ephemeral"}:  true,
+		{ID: "b", Profile: "persistent"}: true,
+		{ID: "old"}:                      true,
+		{ID: "c", Kind: "bogus"}:         true,
+	} {
+		if got := meta.ByDisplay(); got != want {
+			t.Errorf("%+v: ByDisplay = %v, want %v", meta, got, want)
+		}
+	}
+}

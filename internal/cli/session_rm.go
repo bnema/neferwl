@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bnema/neferwl/internal/adapters/sessiondir"
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 func sessionRemove(ctx context.Context, env Env, args []string) (err error) {
@@ -29,6 +30,9 @@ func sessionRemove(ctx context.Context, env Env, args []string) (err error) {
 		return usagef("timeout must be positive")
 	}
 	id := fs.Args()[0]
+	if err := refuseDesktopRemoval(sessiondir.Meta{ID: id}); err != nil {
+		return err
+	}
 	runtime := os.Getenv("XDG_RUNTIME_DIR")
 	sessions, err := sessiondir.List(runtime)
 	if err != nil {
@@ -43,6 +47,9 @@ func sessionRemove(ctx context.Context, env Env, args []string) (err error) {
 	}
 	if meta == nil {
 		return fmt.Errorf("session %q is not live", id)
+	}
+	if err := refuseDesktopRemoval(*meta); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
@@ -80,6 +87,19 @@ func sessionRemove(ctx context.Context, env Env, args []string) (err error) {
 	// new live session that may have reused the same ID during shutdown.
 	_, err = sessiondir.List(runtime)
 	return errors.Join(err, connCloseErr)
+}
+
+// errDesktopSession: the desktop is the login session; removing it would quit
+// it, and a quit over its control socket needs admin anyway.
+var errDesktopSession = errors.New("the desktop session is not removable")
+
+// refuseDesktopRemoval refuses the desktop session, by id or by kind, before
+// any request is sent or any signal is raised.
+func refuseDesktopRemoval(meta sessiondir.Meta) error {
+	if meta.ID == domain.DesktopSessionID || meta.SessionKind() == domain.KindDesktop {
+		return fmt.Errorf("session %q: %w", meta.ID, errDesktopSession)
+	}
+	return nil
 }
 
 func terminateSession(meta sessiondir.Meta) error {

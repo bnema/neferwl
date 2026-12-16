@@ -3,13 +3,18 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/bnema/neferwl/internal/adapters/sessiondir"
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 func TestSessionRemove(t *testing.T) {
@@ -90,5 +95,98 @@ func TestTerminateSessionSafety(t *testing.T) {
 		if err := terminateSession(sessiondir.Meta{PID: pid}); err == nil {
 			t.Fatal(pid)
 		}
+	}
+}
+
+func TestRefuseDesktopRemoval(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		meta    sessiondir.Meta
+		refused bool
+	}{
+		{"desktop id", sessiondir.Meta{ID: domain.DesktopSessionID}, true},
+		{"desktop kind under another id", sessiondir.Meta{ID: "x", Kind: "desktop"}, true},
+		{"desktop id and kind", sessiondir.Meta{ID: "desktop", Kind: "desktop", PID: 123}, true},
+		{"ephemeral", sessiondir.Meta{ID: "a", Profile: "ephemeral"}, false},
+		{"persistent", sessiondir.Meta{ID: "b", Profile: "persistent"}, false},
+		{"old meta without kind", sessiondir.Meta{ID: "c"}, false},
+		{"unknown kind", sessiondir.Meta{ID: "d", Kind: "bogus"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := refuseDesktopRemoval(tc.meta)
+			if (err != nil) != tc.refused || tc.refused && !errors.Is(err, errDesktopSession) {
+				t.Fatalf("err = %v, want refused %v", err, tc.refused)
+			}
+		})
+	}
+}
+
+// `session rm desktop` is refused before it dials the control socket or looks
+// at the process: nothing is sent, the lock is untouched, and no signal can
+// follow.
+func TestSessionRemoveRefusesDesktop(t *testing.T) {
+	runtime := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	d, err := sessiondir.Create(runtime, domain.DesktopSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	path := filepath.Join(d.Path(), "control.sock")
+	if err := d.WriteMeta(sessiondir.Meta{ID: "desktop", Kind: "desktop", Control: path, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			connected <- conn
+		}
+		close(connected)
+	}()
+	terms := make(chan os.Signal, 1)
+	signal.Notify(terms, syscall.SIGTERM)
+	defer signal.Stop(terms)
+
+	for _, args := range [][]string{{"session", "rm", "desktop"}, {"session", "rm", "--timeout", "1s", "desktop"}} {
+		code, _, stderr := execute(t, args...)
+		if code == 0 || !strings.Contains(stderr, "desktop session is not removable") {
+			t.Fatalf("%v: %d %q", args, code, stderr)
+		}
+	}
+	// The same refusal when only the meta says desktop.
+	other, err := sessiondir.Create(runtime, "nested")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	if err := other.WriteMeta(sessiondir.Meta{ID: "nested", Kind: "desktop", Control: filepath.Join(other.Path(), "none.sock"), PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := execute(t, "session", "rm", "nested"); code == 0 || !strings.Contains(stderr, "desktop session is not removable") {
+		t.Fatalf("%d %q", code, stderr)
+	}
+
+	// No request reached the control socket and no signal was raised.
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if conn, ok := <-connected; ok {
+		_ = conn.Close()
+		t.Fatal("the control socket was dialed")
+	}
+	select {
+	case sig := <-terms:
+		t.Fatalf("signal %v sent", sig)
+	default:
+	}
+	// The session is still registered and live.
+	metas, err := sessiondir.List(runtime)
+	if err != nil || len(metas) != 2 {
+		t.Fatalf("%+v %v", metas, err)
 	}
 }
