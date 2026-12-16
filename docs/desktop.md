@@ -162,7 +162,7 @@ Each window also carries metadata keys:
 - `content_type`: `game`, `video`, `photo` or empty, from `wp_content_type_v1`.
 - `xwayland`: the window is an X11 window on either backend.
 - `marks`: the window's [marks](config.md#marks), sorted; `[]` when it has none.
-- `rect`: `{x, y, width, height}` of a floating window in logical pixels of its output, like a tile's rect. Tiled and stashed windows have no `rect`; a tile's rect is in `workspaces`.
+- `rect`: `{x, y, width, height}` of a floating window in logical pixels of its output, like a tile's rect. Tiled and stashed windows have no `rect`; a tile's rect is in `workspaces`. While a float is dragged or resized, `rect` stays at its place before the drag; the final place is published on release.
 
 Each output carries its place in the global logical layout: `x`, `y`, `width` and `height`, and its `scale`.
 
