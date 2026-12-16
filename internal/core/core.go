@@ -203,7 +203,8 @@ type Core struct {
 	spawnBarred bool
 	// termDenied holds the workspaces whose automatic terminal a barred
 	// control request refused. They get none until a show that is not barred
-	// (user input, an admin request) clears the set.
+	// (user input, an admin request) prunes the entry of the workspace shown and
+	// those of workspaces that no longer exist.
 	termDenied map[*Workspace]bool
 	// constrained is the constraint wayland activated; constraint is it
 	// resolved to global coordinates, as last sent to input.
@@ -1466,7 +1467,7 @@ func (c *Core) Run(ctx context.Context) error {
 // subsequently decides whether visible empty workspaces need terminals.
 func (c *Core) workspaceVisible(ctx context.Context, shown bool) error {
 	if shown && !c.spawnBarred {
-		clear(c.termDenied)
+		c.pruneTermDenied()
 	}
 	c.releaseSlots()
 	c.settleGuests()
@@ -1500,6 +1501,8 @@ func (c *Core) spawnEmpty(ctx context.Context) error {
 	terms := c.fillEmpty()
 	if c.spawnBarred {
 		c.denyTerminals(terms)
+		// The terminal was not started: "first" is still owed.
+		c.firstTerminalResolved = first
 		return nil
 	}
 	issued, err := c.dispatch(ctx, terms)

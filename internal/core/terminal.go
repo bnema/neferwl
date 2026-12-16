@@ -1,6 +1,7 @@
 package core
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,10 @@ func (c *Core) fillEmpty() []domain.SpawnRequest {
 	var reqs []domain.SpawnRequest
 	for _, s := range c.screens {
 		w := s.mon.Current()
+		// A denied workspace is skipped before "first" is spent on it.
+		if c.termDenied[w] {
+			continue
+		}
 		if c.cfg.Terminal.AutoOpen == "first" {
 			if c.firstTerminalResolved || s != c.cur() || s.name() == "" {
 				continue
@@ -40,7 +45,7 @@ func (c *Core) fillEmpty() []domain.SpawnRequest {
 				continue
 			}
 		}
-		if s.name() == "" || !w.Empty() || c.hasSlots(w) || c.termDenied[w] || c.placement.workspacePending(w, spawnTerminal) || now.Sub(w.TermAt) < termRetry {
+		if s.name() == "" || !w.Empty() || c.hasSlots(w) || c.placement.workspacePending(w, spawnTerminal) || now.Sub(w.TermAt) < termRetry {
 			continue
 		}
 		c.firstTerminalResolved = true
@@ -84,6 +89,27 @@ func (c *Core) denyTerminals(reqs []domain.SpawnRequest) {
 			}
 		}
 	}
+}
+
+// pruneTermDenied ends the denial of the workspace a show that is not barred
+// put on the focused screen, and forgets the workspaces that no longer exist.
+// A denied workspace shown on another output stays denied.
+func (c *Core) pruneTermDenied() {
+	shown := c.cur().mon.Current()
+	for w := range c.termDenied {
+		if w == shown || !c.workspaceExists(w) {
+			delete(c.termDenied, w)
+		}
+	}
+}
+
+func (c *Core) workspaceExists(w *Workspace) bool {
+	for _, s := range c.screens {
+		if slices.Contains(s.mon.Workspaces, w) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Core) hasSlots(w *Workspace) bool {
