@@ -1,8 +1,9 @@
 # Session control
 
-The `neferwl` CLI connects to a headless session's [control socket](dev/control.md)
+The `neferwl` CLI connects to a session's [control socket](dev/control.md)
 to query state, run actions, send input and capture frames. Commands can target
-a temporary session or a [persistent server](server.md).
+a temporary session, a [persistent server](server.md) or, with an
+[allowlist](#the-desktop-session), the desktop.
 
 ## Sessions
 
@@ -55,7 +56,8 @@ Control commands pick their session in this order:
 1. `-s ID`;
 2. `NEFERWL_SESSION`;
 3. `NEFERWL_CONTROL` (a control socket path);
-4. the session whose Wayland display is `WAYLAND_DISPLAY`.
+4. the session whose Wayland display is `WAYLAND_DISPLAY`. This never picks the
+   [desktop](#the-desktop-session).
 
 Programs started inside a session get `NEFERWL_SESSION`, `NEFERWL_CONTROL` and
 `WAYLAND_DISPLAY`, so `neferwl key` run from a session's terminal controls that
@@ -193,7 +195,132 @@ output a monitor identity for tests: it is placed and focused like a physical
 monitor and its workspaces return to it on replug; it stays virtual for output
 management.
 
-## Security
+## The desktop session
+
+On a DRM session, NeferWL serves a control socket registered as the session
+`desktop`. Reach it only by name:
+
+```sh
+neferwl -s desktop state
+NEFERWL_SESSION=desktop neferwl do focus-workspace-next
+```
+
+- The `WAYLAND_DISPLAY` fallback never picks it, so a client that inherited the
+  desktop's display does not control it by accident.
+- Programs the desktop starts do not get `NEFERWL_SESSION` or
+  `NEFERWL_CONTROL`.
+- `neferwl session rm desktop` is refused.
+- The [state file](desktop.md#state-for-scripts) keeps its path.
+- If another desktop session is live, this one serves no control socket.
+
+Unlike a headless session, the desktop gives a client only the rights the
+allowlist grants its program.
+
+### The allowlist
+
+`/etc/neferwl/control-allow` lists the programs that may use the desktop
+socket and what each may do. One program per line:
+
+```text
+# <absolute executable path> <cap>[,<cap>...]
+/usr/bin/waybar       read
+/usr/local/bin/mybar  read,act
+/opt/tools/automate   read,act,input,capture,admin
+```
+
+- Caps are `read`, `act`, `input`, `capture` and `admin`. `input` requires
+  `admin`.
+- Blank lines and lines starting with `#` are ignored.
+- A relative path, an unknown cap, a repeated program, a line without caps or
+  `input` without `admin` voids the whole file.
+- The file must be owned by root, not writable by group or others, and sit in
+  directories that are real, root-owned and not writable by others. Otherwise
+  it is invalid.
+- A missing or invalid file grants nothing, and the compositor logs why. A
+  client can still send `hello` and gets `"caps":[]`.
+- The compositor reloads the file when it changes, including for connections
+  that are already open.
+- Entries must be real paths. A symlinked or missing entry is logged as a
+  warning.
+
+### What each cap allows
+
+| Cap | Allows |
+|---|---|
+| `read` | `query state`, `--until` predicates, and the `state`, `diff` and `late` fields of replies |
+| `act` | `do` with actions that start no program |
+| `input` | `key`, `type`, `press`, `release`, `move`, `click`, `down`, `up`, `swipe` |
+| `capture` | `shot`, and `--shot` on an action |
+| `admin` | `do spawn`, `do stash`, `do spawn-terminal`, `do quit`, `do focus-mark NAME COMMAND`, and any action that would start a program (below) |
+
+A request without `read` still works, but its reply carries no state.
+
+`admin` is also needed when an action starts a program on its own: the stash
+terminal, slots, and the terminals of `terminal.auto-open`. A client without
+`admin` that closes a window or switches workspace never makes the compositor
+start one; the compositor skips it and does not queue it.
+
+`hello` returns the caller's caps and only the commands it may run. A request
+beyond the caller's caps is refused with `forbidden`.
+
+On the desktop, `output add`, `output rm` and continuous shots
+(`shot --every-frame`) are refused with `bad-request`, for every client.
+
+### Locked desktop
+
+While the desktop is locked (`ext-session-lock-v1`), `query`, `do`, input and
+captures end with `locked`, and so does `quit`. Pending action, input and
+output waits end with `locked` the moment the lock engages. Connections stay
+open and requests work again after unlock.
+
+Headless sessions are unchanged: their creator holds every cap, the admin-only
+actions are the same list, and `quit` still works while locked.
+
+## Security model and limits
+
+The desktop control socket is reachable only by processes of the session user
+(same uid). The root-owned `/etc/neferwl/control-allow` decides what each one
+may do. With no entry, a client can only ask `hello` and gets `[]`.
+
+**Identity.** A client is identified by the executable file its process runs
+(device and inode), checked against the listed path as the compositor sees it.
+A copy, or a bind mount inside a private mount namespace, never matches; a
+symlink to the listed file is the listed file. A listed path that is itself a
+symlink grants the file it points to (the compositor warns about such
+entries). The identity is pinned when the connection is accepted: a client
+that later runs another program loses every right. A reload of the file
+applies to open connections.
+
+**What it protects against.** A same-user program that is not listed using the
+socket directly, impersonating a listed path, or running another program on a
+connection it already has.
+
+**What it does not protect against.** An entry trusts every process of the
+user that can run the listed program or take over its execution:
+
+- running it with its own arguments, so never list a shell, an interpreter or
+  a general CLI such as `neferwl` itself unless every same-user process should
+  hold those rights;
+- injecting code into it (`LD_PRELOAD`, ptrace, or `pidfd_getfd` on one's own
+  child);
+- connecting and then running a listed program before the compositor accepts,
+  which a same-user process can force by briefly stopping the compositor
+  (`SIGSTOP`).
+
+The allowlist limits accidental and casual use by unlisted programs. It is not
+a boundary against hostile code that already runs as the session user.
+
+**State file.** The desktop still writes
+`$XDG_RUNTIME_DIR/neferwl/<display>.json` for bars and scripts. Every
+same-user process can read it, and it keeps updating while the desktop is
+locked. `read`, and refusing `query` while locked, only apply to the socket.
+
+**`act` and auto-open.** With `terminal.auto-open=all`, an `act` client that
+closes the last window of a visible workspace can make the configured terminal
+open, exactly as a user closing that window would. It cannot choose the
+command.
+
+### Headless sessions
 
 - The socket and its directory are private to the user (`0600`, `0700`), and
   the compositor checks the peer's uid with `SO_PEERCRED`. Any process of the
@@ -206,8 +333,8 @@ management.
 
 ## Limits
 
-- Only headless sessions have a control socket. On a DRM desktop, use the
-  [state file](desktop.md#state-for-scripts) and Wayland tools.
+- On a DRM desktop, only listed programs reach the socket, and runtime outputs
+  and continuous shots are unavailable; see [the desktop session](#the-desktop-session).
 - Single shots are 8-bit sRGB; raw PQ is only available with `--every-frame`.
 - On a device without sync-file export (software Vulkan such as lavapipe, in
   CI or VMs), shots are read back on the CPU: slower, same pixels.

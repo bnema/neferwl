@@ -1,14 +1,23 @@
 # Control protocol
 
-Wire reference for the headless control socket. For sessions, targeting and CLI
+Wire reference for the control socket of headless sessions and the desktop. For sessions, targeting and CLI
 usage, see [Session control](../control.md).
 
 ## Connection
 
 Each session listens on `$XDG_RUNTIME_DIR/neferwl/sessions/<id>/control.sock`
 (directory `0700`, socket `0600`). The server reads the peer's credentials with
-`SO_PEERCRED` and closes connections from another uid. An accepted connection
-has every capability: `read`, `act`, `input`, `capture`, `admin`.
+`SO_PEERCRED` and closes connections from another uid. On a headless session
+an accepted connection has every capability: `read`, `act`, `input`, `capture`,
+`admin`.
+
+The DRM desktop serves the same protocol as session `desktop`, with capabilities
+from the root-owned `/etc/neferwl/control-allow` (see
+[Session control](../control.md#the-desktop-session)). The executable behind
+the connection is pinned at accept; the grant is asked again for every request,
+so a reload applies at once. A peer that has since run another program, or
+whose identity cannot be read, holds no capability. The desktop refuses
+`output-add`, `output-rm` and continuous `shot` with `bad-request`.
 
 Messages are JSON lines: one object per line, in both directions. A connection
 handles one request at a time: the next line is read after the previous reply
@@ -27,7 +36,9 @@ even when it carried an `id`.
 ```
 
 `hello` is optional: every op works on a fresh connection. `v` is always `1` and
-is not negotiated. The reply has no `done`, `diff` or `state`. `commands` is the
+is not negotiated. The reply has no `done`, `diff` or `state`. `caps` lists the
+capabilities the caller holds now (`[]` for none), and `commands` only the
+catalog entries whose `caps` the caller holds in full. `commands` is the
 catalog: each entry has `name`, `arg`, `kind` (`action`,
 `action-arg`, `query`, `inject`, `shot`, `admin`), `caps` and `summary`. Action
 names are the bind actions; `do` has no automation-only names. Additive changes
@@ -129,6 +140,9 @@ this.
 | `error` | Error code, omitted on success |
 | `detail` | Human-readable detail for some errors |
 
+A reply to a caller without `read` omits `state`, `diff` and `late`. A
+request with `until` needs `read`.
+
 A failed reply has `ok: false` and `error`, and keeps every field of the
 shape: `diff: {}`, `late: null`, and a `state` that is empty (`null` or empty
 arrays) when the request did not run. A request the control adapter rejects
@@ -187,8 +201,8 @@ The reply comes once core state lists or drops the output, within 10 seconds.
 | `bad-request` | Invalid JSON, unknown `op`, or invalid fields |
 | `unknown-command` | `action` is not in the catalog |
 | `no-target` | No window holds the mark `target` names |
-| `forbidden` | The connection lacks the capability |
-| `locked` | The session is locked: actions other than `quit`, input and captures are refused |
+| `forbidden` | The connection lacks the capability, or holds none |
+| `locked` | The session is locked: actions other than `quit`, input and captures are refused. On the desktop `query` and `quit` too, and pending waits end with it |
 | `busy` | 64 requests are already waiting, or the capture backend is busy; retry later |
 | `timeout` | The completion condition was not reached in time; partial results are included |
 | `capture-failed` | A capture or the frame writer failed; see `detail` |
