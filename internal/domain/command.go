@@ -61,7 +61,7 @@ type CommandSpec struct {
 var commandCatalog = []CommandSpec{
 	{Name: "output-add", Arg: "MODE", Summary: "Add a runtime virtual output, optionally with an EDID identity.", Kind: CommandAdmin, Caps: CapAdmin},
 	{Name: "output-rm", Arg: "NAME", Summary: "Remove a runtime virtual output.", Kind: CommandAdmin, Caps: CapAdmin},
-	{Name: "spawn-terminal", Summary: "Spawn terminal.", Kind: CommandAction, Caps: CapAct},
+	{Name: "spawn-terminal", Summary: "Spawn terminal.", Kind: CommandAction, Caps: CapAdmin},
 	{Name: "focus-column-left", Summary: "Focus column left.", Kind: CommandAction, Caps: CapAct},
 	{Name: "focus-column-right", Summary: "Focus column right.", Kind: CommandAction, Caps: CapAct},
 	{Name: "focus-window-up", Summary: "Focus window up.", Kind: CommandAction, Caps: CapAct},
@@ -82,7 +82,7 @@ var commandCatalog = []CommandSpec{
 	{Name: "toggle-stash-visible", Summary: "Toggle stash visible.", Kind: CommandAction, Caps: CapAct},
 	{Name: "toggle-overview", Summary: "Toggle overview.", Kind: CommandAction, Caps: CapAct},
 	{Name: "close-window", Summary: "Close window.", Kind: CommandAction, Caps: CapAct},
-	{Name: "quit", Summary: "Quit.", Kind: CommandAction, Caps: CapAct},
+	{Name: "quit", Summary: "Quit.", Kind: CommandAction, Caps: CapAdmin},
 	{Name: "focus-workspace-prev", Summary: "Focus workspace prev.", Kind: CommandAction, Caps: CapAct},
 	{Name: "focus-workspace-next", Summary: "Focus workspace next.", Kind: CommandAction, Caps: CapAct},
 	{Name: "move-column-to-workspace-prev", Summary: "Move column to workspace prev.", Kind: CommandAction, Caps: CapAct},
@@ -117,8 +117,8 @@ var commandCatalog = []CommandSpec{
 	{Name: "move-window-to-workspace", Arg: "N", Summary: "Move window to numbered workspace.", Kind: CommandActionArg, Caps: CapAct},
 	{Name: "workspace", Arg: "NAME", Summary: "Toggle named workspace.", Kind: CommandActionArg, Caps: CapAct},
 	{Name: "mode", Arg: "NAME", Summary: "Switch bind mode.", Kind: CommandActionArg, Caps: CapAct},
-	{Name: "spawn", Arg: "COMMAND", Summary: "Run commands without a shell.", Kind: CommandActionArg, Caps: CapAct},
-	{Name: "stash", Arg: "COMMAND", Summary: "Run commands into the stash.", Kind: CommandActionArg, Caps: CapAct},
+	{Name: "spawn", Arg: "COMMAND", Summary: "Run commands without a shell.", Kind: CommandActionArg, Caps: CapAdmin},
+	{Name: "stash", Arg: "COMMAND", Summary: "Run commands into the stash.", Kind: CommandActionArg, Caps: CapAdmin},
 	{Name: "mark", Arg: "NAME", Summary: "Mark the focused window.", Kind: CommandActionArg, Caps: CapAct},
 	{Name: "toggle-mark", Arg: "NAME", Summary: "Toggle a mark on the focused window.", Kind: CommandActionArg, Caps: CapAct},
 	{Name: "unmark", Arg: "[NAME]", Summary: "Remove a mark, or all marks of the focused window.", Kind: CommandActionArg, Caps: CapAct},
@@ -152,6 +152,21 @@ func LookupCommand(text string) (CommandSpec, bool) {
 		}
 	}
 	return CommandSpec{}, false
+}
+
+// ActionCaps returns the caps needed to run one action. It follows the
+// catalog, except that focus-mark with a COMMAND runs that command and so needs
+// CapAdmin. An unknown action needs CapAct, the same as a plain action. A
+// chain of actions needs the union of the caps of its SplitActions parts.
+func ActionCaps(action string) Caps {
+	action = strings.TrimSpace(action)
+	if rest, ok := strings.CutPrefix(action, "focus-mark "); ok && len(strings.Fields(rest)) > 1 {
+		return CapAdmin
+	}
+	if spec, ok := LookupCommand(action); ok {
+		return spec.Caps
+	}
+	return CapAct
 }
 
 // Control request timeouts: the default and the most a client may ask for.

@@ -18,7 +18,12 @@ func TestCommands(t *testing.T) {
 			t.Fatalf("lookup %q = %+v, %v", spec.Name, got, ok)
 		}
 		if spec.Kind == CommandAction || spec.Kind == CommandActionArg {
-			if spec.Caps != CapAct {
+			want := CapAct
+			switch spec.Name {
+			case "spawn", "stash", "spawn-terminal", "quit":
+				want = CapAdmin
+			}
+			if spec.Caps != want {
 				t.Errorf("%s caps = %v", spec.Name, spec.Caps)
 			}
 		}
@@ -208,5 +213,39 @@ func TestUntilRelativeToBefore(t *testing.T) {
 	}
 	if !(Until{Kind: UntilFocused, AppID: "foot"}).Holds(before, before) {
 		t.Fatal("focus must remain absolute")
+	}
+}
+
+func TestActionCaps(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		want   Caps
+	}{
+		{"spawn foot", CapAdmin}, {"stash foot", CapAdmin},
+		{"spawn-terminal", CapAdmin}, {"quit", CapAdmin},
+		{"focus-mark a foot", CapAdmin}, {"  focus-mark a foot -e htop ", CapAdmin},
+		{"focus-mark a", CapAct}, {"focus-mark a  ", CapAct},
+		{"close-window", CapAct}, {"focus-workspace 2", CapAct},
+		{"unknown-action", CapAct},
+	} {
+		if got := ActionCaps(tc.action); got != tc.want {
+			t.Errorf("ActionCaps(%q) = %v, want %v", tc.action, got, tc.want)
+		}
+	}
+}
+
+func TestActionCapsChain(t *testing.T) {
+	need := func(chain string) Caps {
+		var c Caps
+		for _, a := range SplitActions(chain) {
+			c |= ActionCaps(a)
+		}
+		return c
+	}
+	if got := need("close-window; spawn foot"); got != CapAct|CapAdmin {
+		t.Errorf("mixed chain = %v, want act|admin", got)
+	}
+	if got := need("focus-mark a; close-window"); got != CapAct {
+		t.Errorf("act chain = %v, want act", got)
 	}
 }
