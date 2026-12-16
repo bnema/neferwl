@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -22,6 +23,7 @@ type lockRig struct {
 	client  chan ports.ClientEvent
 	spawn   chan domain.SpawnRequest
 	reply   chan ports.ControlReply
+	runtime chan ports.OutputRuntimeRequest
 }
 
 func (r *lockRig) lock() { r.epoch.Store(domain.SecurityState{Generation: 1, Protected: true}) }
@@ -41,12 +43,13 @@ func newLockRig(t *testing.T, kind domain.SessionKind) *lockRig {
 		client:  make(chan ports.ClientEvent),
 		spawn:   make(chan domain.SpawnRequest, 4),
 		reply:   make(chan ports.ControlReply, 1),
+		runtime: make(chan ports.OutputRuntimeRequest, 1),
 	}
 	r.epoch.Store(domain.SecurityState{})
 	gate := portsmocks.NewMockSessionSecurity(t)
 	gate.EXPECT().Snapshot().RunAndReturn(func() domain.SecurityState { return r.epoch.Load().(domain.SecurityState) })
 	c, err := core.New(scrollDefaults(), core.Channels{
-		Control: r.control, Output: r.output, Client: r.client, Spawn: r.spawn,
+		Control: r.control, Output: r.output, Client: r.client, Spawn: r.spawn, RuntimeOutputs: r.runtime,
 		Commands: make(chan ports.ClientCommand, 128), Scenes: make(chan []domain.Scene, 1),
 	}, testOptions(t, core.Options{Security: gate, SessionKind: kind}))
 	if err != nil {
@@ -57,7 +60,7 @@ func newLockRig(t *testing.T, kind domain.SessionKind) *lockRig {
 	go func() { done <- c.Run(ctx) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := <-done; err != nil && !errors.Is(err, core.ErrQuit) {
 			t.Error(err)
 		}
 	})
@@ -198,4 +201,43 @@ func TestControlDoAdminActions(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestControlQuitAndOutputWaitLockedByKind(t *testing.T) {
+	for _, tc := range []struct {
+		kind domain.SessionKind
+		want string
+	}{
+		{domain.KindDesktop, ports.ControlErrLocked},
+		{domain.KindEphemeral, ""},
+	} {
+		t.Run(tc.kind.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newLockRig(t, tc.kind)
+				// An output wait pending when the lock lands.
+				if got := r.ask(ports.ControlOutput{Name: "X", Caps: domain.CapAdmin, Reply: r.reply}); got.Err != "no reply" {
+					t.Fatalf("early reply: %+v", got)
+				}
+				r.lock()
+				r.nudge()
+				select {
+				case got := <-r.reply:
+					if got.Err != tc.want || tc.want != "" && len(got.State.Outputs) != 0 {
+						t.Fatalf("output wait = %+v, want %q", got, tc.want)
+					}
+				default:
+					if tc.want != "" {
+						t.Fatal("output wait survived the lock")
+					}
+				}
+				got := r.ask(ports.ControlDo{Action: "quit", Caps: domain.CapAct | domain.CapAdmin, Reply: r.reply})
+				if got.Err != tc.want {
+					t.Fatalf("quit = %+v, want %q", got, tc.want)
+				}
+				if tc.want != "" && (len(got.State.Windows) != 0 || len(got.State.Outputs) != 0) {
+					t.Fatalf("locked quit carries state: %+v", got)
+				}
+			})
+		})
+	}
 }

@@ -180,12 +180,17 @@ func (c *Core) evalWaits() {
 
 // lockControlWaits ends the pending action and injection waits of a locked
 // desktop with locked: their requests must not outlive the lock to report
-// what happened behind it. Output waits are not read-only, and the output
-// change they follow is not undone by a lock, so they keep running.
+// what happened behind it. Output waits end too: their replies carry the
+// state and diff. The output change they follow is not undone.
 func (c *Core) lockControlWaits() {
-	if c.opts.SessionKind != domain.KindDesktop || len(c.controlWaits) == 0 || !c.protectionRequested() {
+	if c.opts.SessionKind != domain.KindDesktop || len(c.controlWaits)+len(c.outputWaits) == 0 || !c.protectionRequested() {
 		return
 	}
+	for i := range c.outputWaits {
+		controlReply(c.outputWaits[i].reply, ports.ControlReply{Err: ports.ControlErrLocked})
+	}
+	clear(c.outputWaits)
+	c.outputWaits = c.outputWaits[:0]
 	for i := range c.controlWaits {
 		controlReply(c.controlWaits[i].reply, ports.ControlReply{Err: ports.ControlErrLocked})
 	}
