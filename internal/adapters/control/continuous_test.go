@@ -34,7 +34,7 @@ func TestContinuousDispatch(t *testing.T) {
 				r.Reply <- ports.ContinuousCaptureResult{Dir: tc.reply, Err: tc.code}
 			}()
 			announced := false
-			got := s.dispatch(context.Background(), request{Op: "shot", EveryFrame: !tc.stop, Stop: tc.stop, Dir: tc.req}, out, &announced)
+			got := s.dispatch(context.Background(), request{Op: "shot", EveryFrame: !tc.stop, Stop: tc.stop, Dir: tc.req}, domain.CapsAll, out, &announced)
 			if got.OK != (tc.code == "") || got.Error != tc.code || got.Dir != tc.reply {
 				t.Fatal(got)
 			}

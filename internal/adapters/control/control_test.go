@@ -4,16 +4,21 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/bnema/neferwl/internal/adapters/peerexe"
 	"github.com/bnema/neferwl/internal/adapters/workspaceid"
 	"github.com/bnema/neferwl/internal/domain"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
+	"github.com/stretchr/testify/mock"
 )
 
 //testpolicy:realtime Unix socket exchanges and server shutdown need bounded waits outside synctest.
@@ -357,5 +362,337 @@ func TestQuitReplyBeforeShutdown(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// grantsRig is a server whose peer identity and grants are mocked.
+type grantsRig struct {
+	t      *testing.T
+	out    chan ports.ControlRequest
+	conn   net.Conn
+	reader *bufio.Reader
+
+	mu     sync.Mutex
+	exe    string
+	exeErr error
+	grants map[string]domain.Caps
+	seen   []ports.ControlPeer
+}
+
+func (r *grantsRig) setExe(exe string) { r.mu.Lock(); r.exe = exe; r.mu.Unlock() }
+func (r *grantsRig) grant(exe string, caps domain.Caps) {
+	r.mu.Lock()
+	r.grants[exe] = caps
+	r.mu.Unlock()
+}
+
+func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
+	t.Helper()
+	r := &grantsRig{t: t, out: make(chan ports.ControlRequest), grants: map[string]domain.Caps{}}
+	resolver := newMockpeerResolver(t)
+	if pidfdErr != nil {
+		resolver.EXPECT().Pidfd(mock.Anything).Return(nil, pidfdErr).Once()
+	} else {
+		resolver.EXPECT().Pidfd(mock.Anything).RunAndReturn(func(int) (*os.File, error) { return os.Open(os.DevNull) }).Once()
+		resolver.EXPECT().Exe(mock.Anything).RunAndReturn(func(*os.File) (string, int, error) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.exe, 4242, r.exeErr
+		})
+	}
+	grants := portsmocks.NewMockControlGrants(t)
+	grants.EXPECT().Caps(mock.Anything).RunAndReturn(func(p ports.ControlPeer) domain.Caps {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.seen = append(r.seen, p)
+		if p.ExeErr != nil || p.Exe == "" { // as the real store does
+			return 0
+		}
+		return r.grants[p.Exe]
+	})
+	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{Grants: grants, resolver: resolver})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx, r.out) }()
+	r.conn, err = net.Dial("unix", s.listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = r.conn.Close()
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("run: %v", err)
+		}
+		_ = s.Close()
+	})
+	if err := r.conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	r.reader = bufio.NewReader(r.conn)
+	return r
+}
+
+func (r *grantsRig) exchange(line string) map[string]json.RawMessage {
+	r.t.Helper()
+	if _, err := r.conn.Write([]byte(line + "\n")); err != nil {
+		r.t.Fatal(err)
+	}
+	data, err := r.reader.ReadBytes('\n')
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(data, &got); err != nil {
+		r.t.Fatal(err)
+	}
+	return got
+}
+
+// forbidden checks that line is refused and that core never saw it.
+func (r *grantsRig) forbidden(line string) {
+	r.t.Helper()
+	got := r.exchange(line)
+	if string(got["error"]) != `"forbidden"` || string(got["ok"]) != "false" {
+		r.t.Fatalf("%s = %v", line, got)
+	}
+	select {
+	case m := <-r.out:
+		r.t.Fatalf("%s reached core: %T", line, m)
+	default:
+	}
+}
+
+func (r *grantsRig) hello() (caps []string, commands []string) {
+	r.t.Helper()
+	got := r.exchange(`{"id":1,"op":"hello"}`)
+	if string(got["ok"]) != "true" {
+		r.t.Fatal(got)
+	}
+	var list []command
+	if err := json.Unmarshal(got["caps"], &caps); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := json.Unmarshal(got["commands"], &list); err != nil {
+		r.t.Fatal(err)
+	}
+	for _, c := range list {
+		commands = append(commands, c.Name)
+	}
+	return caps, commands
+}
+
+const (
+	exeReader = "/usr/bin/reader"
+	exeOther  = "/usr/bin/other"
+)
+
+func TestGrantsReadOnlyPeer(t *testing.T) {
+	r := newGrantsRig(t, nil)
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapRead)
+	caps, commands := r.hello()
+	if !reflect.DeepEqual(caps, []string{"read"}) || !reflect.DeepEqual(commands, []string{"state"}) {
+		t.Fatalf("caps %v commands %v", caps, commands)
+	}
+	r.mu.Lock()
+	if len(r.seen) == 0 || r.seen[0].Exe != exeReader || r.seen[0].PID != 4242 || r.seen[0].ExeErr != nil {
+		t.Fatalf("peer = %+v", r.seen)
+	}
+	r.mu.Unlock()
+	for _, line := range []string{
+		`{"id":2,"op":"inject","kind":"key","combo":"a"}`,
+		`{"id":3,"op":"shot"}`,
+		`{"id":4,"op":"shot","every_frame":true}`,
+		`{"id":5,"op":"shot","stop":true}`,
+		`{"id":6,"op":"do","action":"none"}`,
+		`{"id":7,"op":"do","action":"none","shot":true}`,
+		`{"id":8,"op":"output-add","mode":"800x600"}`,
+		`{"id":9,"op":"output-rm","name":"X"}`,
+	} {
+		r.forbidden(line)
+	}
+	// The one granted op still works, and core sees the peer's caps.
+	go func() {
+		m := <-r.out
+		q, ok := m.(ports.ControlQuery)
+		if !ok || q.Caps != domain.CapRead {
+			t.Errorf("query = %#v", m)
+			return
+		}
+		q.Reply <- ports.ControlReply{Done: domain.WaitCommitted}
+	}()
+	if got := r.exchange(`{"id":10,"op":"query","what":"state"}`); string(got["ok"]) != "true" {
+		t.Fatal(got)
+	}
+}
+
+func TestGrantsActPeerCannotCapture(t *testing.T) {
+	r := newGrantsRig(t, nil)
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapAct)
+	r.forbidden(`{"id":1,"op":"do","action":"none","shot":true}`)
+	r.forbidden(`{"id":2,"op":"query","what":"state"}`)
+	r.forbidden(`{"id":3,"op":"inject","kind":"key","combo":"a"}`)
+}
+
+func TestGrantsExecveIsJudgedByNewExe(t *testing.T) {
+	r := newGrantsRig(t, nil)
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapRead|domain.CapInput)
+	r.grant(exeOther, domain.CapRead)
+	if caps, _ := r.hello(); !reflect.DeepEqual(caps, []string{"read", "input"}) {
+		t.Fatalf("caps = %v", caps)
+	}
+	// The same connection, the same process, another program.
+	r.setExe(exeOther)
+	if caps, _ := r.hello(); !reflect.DeepEqual(caps, []string{"read"}) {
+		t.Fatalf("after execve caps = %v", caps)
+	}
+	r.forbidden(`{"id":2,"op":"inject","kind":"key","combo":"a"}`)
+	// An unlisted program holds nothing.
+	r.setExe("/usr/bin/unlisted")
+	if caps, commands := r.hello(); len(caps) != 0 || len(commands) != 0 {
+		t.Fatalf("caps %v commands %v", caps, commands)
+	}
+}
+
+func TestGrantsRevokedOnOpenConnection(t *testing.T) {
+	r := newGrantsRig(t, nil)
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapRead)
+	go func() {
+		q := (<-r.out).(ports.ControlQuery)
+		q.Reply <- ports.ControlReply{Done: domain.WaitCommitted}
+	}()
+	if got := r.exchange(`{"id":1,"op":"query","what":"state"}`); string(got["ok"]) != "true" {
+		t.Fatal(got)
+	}
+	r.grant(exeReader, 0) // policy reload
+	r.forbidden(`{"id":2,"op":"query","what":"state"}`)
+	if caps, _ := r.hello(); len(caps) != 0 {
+		t.Fatalf("caps = %v", caps)
+	}
+	r.grant(exeReader, domain.CapRead) // and granted again
+	go func() {
+		q := (<-r.out).(ports.ControlQuery)
+		q.Reply <- ports.ControlReply{Done: domain.WaitCommitted}
+	}()
+	if got := r.exchange(`{"id":3,"op":"query","what":"state"}`); string(got["ok"]) != "true" {
+		t.Fatal(got)
+	}
+}
+
+func TestGrantsZeroCapsRefuseEverythingButHello(t *testing.T) {
+	r := newGrantsRig(t, nil)
+	r.setExe(exeReader) // not listed
+	caps, commands := r.hello()
+	if len(caps) != 0 || len(commands) != 0 {
+		t.Fatalf("caps %v commands %v", caps, commands)
+	}
+	if string(r.exchange(`{"op":"hello"}`)["caps"]) != "[]" {
+		t.Fatal("caps must be an empty list, not null")
+	}
+	for _, line := range []string{
+		`{"id":2,"op":"query","what":"state"}`,
+		`{"id":3,"op":"do","action":"none"}`,
+		`{"id":4,"op":"inject","kind":"key","combo":"a"}`,
+		`{"id":5,"op":"shot"}`,
+		`{"id":6,"op":"shot","every_frame":true}`,
+		`{"id":7,"op":"output-add","mode":"800x600"}`,
+		`{"id":8,"op":"output-rm","name":"X"}`,
+		`{"id":9,"op":"unknown"}`,
+		`{"id":10}`,
+	} {
+		r.forbidden(line)
+	}
+}
+
+func TestGrantsUnidentifiedPeerHoldsNothing(t *testing.T) {
+	t.Run("exe error", func(t *testing.T) {
+		r := newGrantsRig(t, nil)
+		r.setExe(exeReader)
+		r.grant(exeReader, domain.CapsAll)
+		r.mu.Lock()
+		r.exeErr = peerexe.ErrExeDeleted
+		r.mu.Unlock()
+		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if got := r.seen[len(r.seen)-1]; got.Exe != "" || !errors.Is(got.ExeErr, peerexe.ErrExeDeleted) {
+			t.Fatalf("peer = %+v", got)
+		}
+	})
+	t.Run("no pidfd", func(t *testing.T) {
+		r := newGrantsRig(t, peerexe.ErrNoPidfd)
+		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if got := r.seen[0]; got.Exe != "" || !errors.Is(got.ExeErr, peerexe.ErrNoPidfd) || got.PID == 0 {
+			t.Fatalf("peer = %+v", got)
+		}
+	})
+}
+
+// Without grants (a headless session) every client holds every cap and the
+// peer is never identified.
+func TestNilGrantsGiveCapsAll(t *testing.T) {
+	resolver := newMockpeerResolver(t) // no expectation: any call fails the test
+	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{resolver: resolver})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	out := make(chan ports.ControlRequest)
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx, out) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("run: %v", err)
+		}
+	}()
+	conn, err := net.Dial("unix", s.listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	if _, err := conn.Write([]byte("{\"op\":\"hello\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hello struct {
+		Caps     []string
+		Commands []command
+	}
+	if err := json.Unmarshal(line, &hello); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(hello.Caps, []string{"read", "act", "input", "capture", "admin"}) || len(hello.Commands) != len(domain.Commands()) {
+		t.Fatalf("hello = %+v", hello)
+	}
+	go func() {
+		q := (<-out).(ports.ControlQuery)
+		if q.Caps != domain.CapsAll {
+			t.Errorf("caps = %v", q.Caps)
+		}
+		q.Reply <- ports.ControlReply{Done: domain.WaitCommitted}
+	}()
+	if _, err := conn.Write([]byte("{\"id\":1,\"op\":\"query\",\"what\":\"state\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if line, err = reader.ReadBytes('\n'); err != nil || !json.Valid(line) {
+		t.Fatalf("%s %v", line, err)
 	}
 }

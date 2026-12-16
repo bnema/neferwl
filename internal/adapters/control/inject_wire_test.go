@@ -162,7 +162,7 @@ func TestInjectAnnouncesUntilAccepted(t *testing.T) {
 				r.Admission <- ports.ControlAdmission{Err: refuse}
 				r.Reply <- ports.ControlReply{Err: refuse}
 			}()
-			s.dispatch(context.Background(), request{Op: "inject", Kind: "key", Combo: "a"}, out, &announced)
+			s.dispatch(context.Background(), request{Op: "inject", Kind: "key", Combo: "a"}, domain.CapsAll, out, &announced)
 			synctest.Wait()
 			if announced != (refuse == "") {
 				t.Fatalf("announced=%v after %q", announced, refuse)
@@ -179,7 +179,7 @@ func TestInjectionAdmissionOrderingAndReload(t *testing.T) {
 		firstDone, secondDone := make(chan reply, 1), make(chan reply, 1)
 		go func() {
 			announced := false
-			firstDone <- s.dispatch(t.Context(), request{Op: "inject", Kind: "press", Combo: "Super"}, out, &announced)
+			firstDone <- s.dispatch(t.Context(), request{Op: "inject", Kind: "press", Combo: "Super"}, domain.CapsAll, out, &announced)
 		}()
 		synctest.Wait()
 		first := (<-out).(ports.ControlInject)
@@ -191,7 +191,7 @@ func TestInjectionAdmissionOrderingAndReload(t *testing.T) {
 		}
 		go func() {
 			announced := false
-			secondDone <- s.dispatch(t.Context(), request{Op: "inject", Kind: "key", Combo: "q"}, out, &announced)
+			secondDone <- s.dispatch(t.Context(), request{Op: "inject", Kind: "key", Combo: "q"}, domain.CapsAll, out, &announced)
 		}()
 		if len(out) != 0 || len(updates) != 1 {
 			t.Fatal("second connection translated/reloaded before admission")
@@ -231,7 +231,7 @@ func TestInjectionRefusedSuperRollback(t *testing.T) {
 			r.Admission <- ports.ControlAdmission{Err: ports.ControlErrBusy}
 			r.Reply <- ports.ControlReply{Err: ports.ControlErrBusy}
 		}()
-		if r := s.dispatch(t.Context(), request{Op: "inject", Kind: "press", Combo: "Super"}, out, &announced); r.Error != ports.ControlErrBusy {
+		if r := s.dispatch(t.Context(), request{Op: "inject", Kind: "press", Combo: "Super"}, domain.CapsAll, out, &announced); r.Error != ports.ControlErrBusy {
 			t.Fatal(r)
 		}
 		go func() {
@@ -244,7 +244,7 @@ func TestInjectionRefusedSuperRollback(t *testing.T) {
 			r.Admission <- ports.ControlAdmission{}
 			r.Reply <- ports.ControlReply{}
 		}()
-		if r := s.dispatch(t.Context(), request{Op: "inject", Kind: "key", Combo: "q"}, out, &announced); !r.OK {
+		if r := s.dispatch(t.Context(), request{Op: "inject", Kind: "key", Combo: "q"}, domain.CapsAll, out, &announced); !r.OK {
 			t.Fatal(r)
 		}
 	})
@@ -260,7 +260,7 @@ func TestInjectionCancellationRollsBack(t *testing.T) {
 			go func() {
 				defer close(done)
 				announced := false
-				s.dispatch(ctx, request{Op: "inject", Kind: "press", Combo: "Super"}, out, &announced)
+				s.dispatch(ctx, request{Op: "inject", Kind: "press", Combo: "Super"}, domain.CapsAll, out, &announced)
 			}()
 			if sent {
 				<-out
@@ -386,7 +386,7 @@ func TestInjectionLimits(t *testing.T) {
 						r.Reply <- ports.ControlReply{}
 					}()
 				}
-				got := s.dispatch(t.Context(), req, out, &announced)
+				got := s.dispatch(t.Context(), req, domain.CapsAll, out, &announced)
 				if tc.reject {
 					if got.OK || got.Error != ports.ControlErrBadRequest || got.Detail == "" || announced {
 						t.Fatalf("rejection: %+v, announced %v", got, announced)

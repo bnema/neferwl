@@ -79,7 +79,7 @@ func TestShotDispatch(t *testing.T) {
 				captured <- domain.CaptureDone{ID: q.ID, Err: err}
 			}()
 			announced := false
-			got := s.dispatch(context.Background(), req, out, &announced)
+			got := s.dispatch(context.Background(), req, domain.CapsAll, out, &announced)
 			<-coreDone
 			if tc.fail {
 				if got.OK || got.Error != ports.ControlErrCaptureFailed {
@@ -109,7 +109,7 @@ func TestShotDispatchValidation(t *testing.T) {
 		if err := json.Unmarshal([]byte(wire), &req); err != nil {
 			t.Fatal(err)
 		}
-		got := s.dispatch(context.Background(), req, nil, &announced)
+		got := s.dispatch(context.Background(), req, domain.CapsAll, nil, &announced)
 		if got.OK || got.Error != ports.ControlErrBadRequest || got.Detail == "" {
 			t.Fatal(got)
 		}
@@ -164,7 +164,7 @@ func TestShotDispatchCaptureErrors(t *testing.T) {
 				}
 				timeout := "1s"
 				announced := false
-				got := s.dispatch(ctx, request{Op: "shot", Timeout: &timeout, Inline: true}, out, &announced)
+				got := s.dispatch(ctx, request{Op: "shot", Timeout: &timeout, Inline: true}, domain.CapsAll, out, &announced)
 				if got.OK || got.Error != tc.want || got.Detail == "" {
 					t.Fatalf("reply: %+v, want error %q", got, tc.want)
 				}

@@ -264,6 +264,14 @@ packages:
           pkgname: captureallow
           filename: watch_installer_mock_test.go
 
+  github.com/bnema/neferwl/internal/adapters/control:
+    interfaces:
+      peerResolver:
+        config:
+          dir: internal/adapters/control
+          pkgname: control
+          filename: peer_resolver_mock_test.go
+
   github.com/bnema/neferwl/internal/adapters/controlallow:
     interfaces:
       watchInstaller:

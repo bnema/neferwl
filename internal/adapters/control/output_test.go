@@ -34,7 +34,7 @@ func TestOutputDispatch(t *testing.T) {
 				r.Reply <- ports.ControlReply{}
 			}()
 			announced := false
-			if r := s.dispatch(context.Background(), req, out, &announced); !r.OK {
+			if r := s.dispatch(context.Background(), req, domain.CapsAll, out, &announced); !r.OK {
 				t.Fatal(r)
 			}
 		}
@@ -63,7 +63,7 @@ func TestOutputDispatchRejectsEDIDID(t *testing.T) {
 				t.Fatal(err)
 			}
 			announced := false
-			if r := s.dispatch(context.Background(), req, out, &announced); r.OK || r.Error != ports.ControlErrBadRequest {
+			if r := s.dispatch(context.Background(), req, domain.CapsAll, out, &announced); r.OK || r.Error != ports.ControlErrBadRequest {
 				t.Fatalf("%s: %+v", wire, r)
 			}
 		}

@@ -21,7 +21,6 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/xkb"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
-	"golang.org/x/sys/unix"
 )
 
 // Server owns a control listener. Requests on each connection are processed in
@@ -36,6 +35,12 @@ type Options struct {
 	Keymap    *xkb.Keymap
 	Keymaps   <-chan *xkb.Keymap
 	Security  ports.SessionSecurity
+	// Grants decides the caps of each connection, per request. Nil gives every
+	// client domain.CapsAll, as a headless session does.
+	Grants ports.ControlGrants
+
+	// resolver identifies peers when Grants is set; tests replace it.
+	resolver peerResolver
 }
 
 type Server struct {
@@ -46,6 +51,8 @@ type Server struct {
 	injectMu    sync.Mutex
 	injector    *injector
 	keymaps     <-chan *xkb.Keymap
+	grants      ports.ControlGrants
+	resolver    peerResolver
 	listener    *net.UnixListener
 	ids         *workspaceid.IDs
 	done        chan struct{}
@@ -102,6 +109,11 @@ func listen(path string, ids *workspaceid.IDs, opts Options) (*Server, error) {
 	s.framesDir = opts.FramesDir
 	s.shooter = opts.Shooter
 	s.keymaps = opts.Keymaps
+	s.grants = opts.Grants
+	s.resolver = opts.resolver
+	if s.resolver == nil {
+		s.resolver = linuxPeerResolver{}
+	}
 	if opts.Keymap != nil {
 		s.injector = newInjector(opts.Keymap, opts.Security)
 	}
@@ -198,26 +210,16 @@ func (s *Server) Run(ctx context.Context, out chan<- ports.ControlRequest) error
 			}()
 			stop := context.AfterFunc(connCtx, func() { _ = conn.Close() })
 			defer stop()
-			if !sameUID(conn) {
+			cred, ok := peerCred(conn)
+			if !ok || cred.Uid != uint32(os.Getuid()) {
 				log.Warn().Msg("peer rejected")
 				return
 			}
-			s.serve(connCtx, conn, out)
+			peer := newConnPeer(conn, s.grants, s.resolver, int(cred.Pid))
+			defer peer.close()
+			s.serve(connCtx, conn, out, peer)
 		}()
 	}
-}
-
-func sameUID(conn *net.UnixConn) bool {
-	raw, err := conn.SyscallConn()
-	if err != nil {
-		return false
-	}
-	var cred *unix.Ucred
-	var credErr error
-	if err := raw.Control(func(fd uintptr) { cred, credErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) }); err != nil {
-		return false
-	}
-	return credErr == nil && cred != nil && cred.Uid == uint32(os.Getuid())
 }
 
 type request struct {
@@ -287,7 +289,7 @@ var nullID = json.RawMessage("null")
 // hold a request at most this long.
 const maxRequestTimeout = domain.MaxControlTimeout
 
-func (s *Server) serve(ctx context.Context, conn *net.UnixConn, out chan<- ports.ControlRequest) {
+func (s *Server) serve(ctx context.Context, conn *net.UnixConn, out chan<- ports.ControlRequest, peer *connPeer) {
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 4096), 1024*1024)
 	encoder := json.NewEncoder(conn)
@@ -304,9 +306,13 @@ func (s *Server) serve(ctx context.Context, conn *net.UnixConn, out chan<- ports
 		if len(req.ID) == 0 {
 			req.ID = nullID
 		}
+		caps := peer.caps()
 		if req.Op == "hello" {
 			commands := []command{}
 			for _, spec := range domain.Commands() {
+				if spec.Caps&^caps != 0 {
+					continue
+				}
 				commands = append(commands, command{spec.Name, spec.Arg, spec.Kind.String(), capNames(spec.Caps), spec.Summary})
 			}
 			if encoder.Encode(struct {
@@ -315,7 +321,7 @@ func (s *Server) serve(ctx context.Context, conn *net.UnixConn, out chan<- ports
 				V        int             `json:"v"`
 				Caps     []string        `json:"caps"`
 				Commands []command       `json:"commands"`
-			}{req.ID, true, 1, capNames(domain.CapsAll), commands}) != nil {
+			}{req.ID, true, 1, capNames(caps), commands}) != nil {
 				return
 			}
 			continue
@@ -324,7 +330,7 @@ func (s *Server) serve(ctx context.Context, conn *net.UnixConn, out chan<- ports
 		if req.Op == "do" || req.Op == "inject" {
 			finish = s.trackQuit()
 		}
-		response := s.dispatch(ctx, req, out, &announced)
+		response := s.dispatch(ctx, req, caps, out, &announced)
 		if ctx.Err() != nil {
 			finish()
 			return
@@ -337,12 +343,36 @@ func (s *Server) serve(ctx context.Context, conn *net.UnixConn, out chan<- ports
 	}
 }
 
-func (s *Server) dispatch(ctx context.Context, req request, out chan<- ports.ControlRequest, announced *bool) reply {
+// opCaps is what an op needs before it reaches core; core still checks each
+// action and query on its own. An unknown op needs nothing here: it is a bad
+// request, unless the peer holds no cap at all.
+func opCaps(req request) domain.Caps {
+	switch req.Op {
+	case "output-add", "output-rm":
+		return domain.CapAdmin
+	case "do":
+		return domain.CapAct
+	case "inject":
+		return domain.CapInput
+	case "shot":
+		return domain.CapCapture
+	case "query":
+		return domain.CapRead
+	}
+	return 0
+}
+
+func (s *Server) dispatch(ctx context.Context, req request, caps domain.Caps, out chan<- ports.ControlRequest, announced *bool) reply {
 	// The request deadline covers the core wait and the capture together.
 	start := time.Now()
 	response := reply{ID: req.ID, Error: ports.ControlErrBadRequest}
+	// A peer without every cap its op needs is refused before anything reaches core.
+	if caps == 0 || caps&opCaps(req) != opCaps(req) {
+		response.Error = ports.ControlErrForbidden
+		return response
+	}
 	if req.Op == "shot" && (req.EveryFrame || req.Stop) {
-		return s.continuousCapture(ctx, req, out)
+		return s.continuousCapture(ctx, req, caps, out)
 	}
 	ch := make(chan ports.ControlReply, 1)
 	var message ports.ControlRequest
@@ -389,12 +419,16 @@ func (s *Server) dispatch(ctx context.Context, req request, out chan<- ports.Con
 			response.Detail = "edid_id applies to output-add only"
 			return response
 		}
-		message = ports.ControlOutput{Name: req.Name, Mode: mode, EDIDID: edidID, Remove: req.Op == "output-rm", Caps: domain.CapsAll, Reply: ch}
+		message = ports.ControlOutput{Name: req.Name, Mode: mode, EDIDID: edidID, Remove: req.Op == "output-rm", Caps: caps, Reply: ch}
 
 	case "do", "inject", "shot":
 		shots, err := requestShots(req)
 		if err != nil {
 			response.Detail = err.Error()
+			return response
+		}
+		if len(shots) > 0 && caps&domain.CapCapture == 0 {
+			response.Error = ports.ControlErrForbidden
 			return response
 		}
 		if len(shots) > 0 && s.shooter == nil {
@@ -441,7 +475,7 @@ func (s *Server) dispatch(ctx context.Context, req request, out chan<- ports.Con
 				return response
 			}
 			admission = make(chan ports.ControlAdmission, 1)
-			message = ports.ControlInject{Admission: admission, Shots: shots, Events: events, Wait: wait, Until: until, Timeout: timeout, Caps: domain.CapsAll, Reply: ch}
+			message = ports.ControlInject{Admission: admission, Shots: shots, Events: events, Wait: wait, Until: until, Timeout: timeout, Caps: caps, Reply: ch}
 		} else {
 			if req.Op == "shot" {
 				req.Action = "none"
@@ -458,13 +492,13 @@ func (s *Server) dispatch(ctx context.Context, req request, out chan<- ports.Con
 				}
 				target = name
 			}
-			message = ports.ControlDo{Target: target, Shots: shots, Action: req.Action, Wait: wait, Until: until, Timeout: timeout, Caps: domain.CapsAll, Reply: ch}
+			message = ports.ControlDo{Target: target, Shots: shots, Action: req.Action, Wait: wait, Until: until, Timeout: timeout, Caps: caps, Reply: ch}
 		}
 	case "query":
 		if req.What == "" {
 			return response
 		}
-		message = ports.ControlQuery{What: req.What, Caps: domain.CapsAll, Reply: ch}
+		message = ports.ControlQuery{What: req.What, Caps: caps, Reply: ch}
 	default:
 		return response
 	}
@@ -550,7 +584,7 @@ func requestShots(req request) ([]domain.ShotRequest, error) {
 
 // continuousCapture forwards an every-frame start or stop to core, which
 // decides it; a start defaults to the session's frames directory.
-func (s *Server) continuousCapture(ctx context.Context, req request, out chan<- ports.ControlRequest) reply {
+func (s *Server) continuousCapture(ctx context.Context, req request, caps domain.Caps, out chan<- ports.ControlRequest) reply {
 	response := reply{ID: req.ID, Error: ports.ControlErrBadRequest}
 	if (req.EveryFrame && req.Stop) || req.Inline {
 		return response
@@ -564,7 +598,7 @@ func (s *Server) continuousCapture(ctx context.Context, req request, out chan<- 
 	}
 	ack := make(chan ports.ContinuousCaptureResult, 1)
 	select {
-	case out <- ports.ControlCapture{Outputs: req.Outputs, Dir: dir, Raw: req.Raw, Stop: req.Stop, Caps: domain.CapsAll, Reply: ack}:
+	case out <- ports.ControlCapture{Outputs: req.Outputs, Dir: dir, Raw: req.Raw, Stop: req.Stop, Caps: caps, Reply: ack}:
 	case <-ctx.Done():
 		return response
 	}
