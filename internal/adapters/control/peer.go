@@ -17,21 +17,22 @@ type peerResolver interface {
 	// Pidfd returns a pidfd of the peer of the connected socket sockFD; the
 	// caller closes it.
 	Pidfd(sockFD int) (*os.File, error)
-	// Exe returns the executable and the pid behind pidfd now. It fails when
-	// the process has exited or its executable was deleted.
-	Exe(pidfd *os.File) (exe string, pid int, err error)
+	// Exe returns the executable (path and file identity) and the pid behind
+	// pidfd now. It fails when the process has exited or its executable was
+	// deleted.
+	Exe(pidfd *os.File) (exe peerexe.ExeFile, pid int, err error)
 }
 
 // linuxPeerResolver resolves through SO_PEERPIDFD (Linux 6.5+) and the proof
-// of peerexe.ExeOfPidfd. There is no fallback to the SO_PEERCRED pid, so a
+// of peerexe.ExeFileOfPidfd. There is no fallback to the SO_PEERCRED pid, so a
 // kernel without SO_PEERPIDFD identifies nobody.
 type linuxPeerResolver struct{}
 
 func (linuxPeerResolver) Pidfd(sockFD int) (*os.File, error) { return peerexe.Pidfd(sockFD) }
 
-func (linuxPeerResolver) Exe(pidfd *os.File) (string, int, error) {
+func (linuxPeerResolver) Exe(pidfd *os.File) (peerexe.ExeFile, int, error) {
 	defer runtime.KeepAlive(pidfd)
-	return peerexe.ExeOfPidfd(int(pidfd.Fd()))
+	return peerexe.ExeFileOfPidfd(int(pidfd.Fd()))
 }
 
 // connPeer is the identity of one connection's peer. Its pidfd is opened once
@@ -88,9 +89,9 @@ func (p *connPeer) caps() domain.Caps {
 	if pid > 0 {
 		peer.PID = pid
 	}
-	peer.Exe, peer.ExeErr = exe, err
-	if err != nil {
-		peer.Exe = ""
+	peer.ExeErr = err
+	if err == nil {
+		peer.Exe, peer.Dev, peer.Ino = exe.Path, exe.Dev, exe.Ino
 	}
 	return p.grants.Caps(peer)
 }

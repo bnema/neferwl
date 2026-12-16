@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -46,7 +47,32 @@ var uid = uint32(os.Getuid())
 
 func newTestStore(path string, log zerowrap.Logger) *Store { return NewStoreOwnedBy(path, uid, log) }
 
-func peer(exe string) ports.ControlPeer { return ports.ControlPeer{PID: 1, Exe: exe} }
+// peer is a peer running the file at exe, with that file's identity when it
+// exists.
+func peer(exe string) ports.ControlPeer {
+	p := ports.ControlPeer{PID: 1, Exe: exe}
+	if dev, ino, err := identity(exe); err == nil {
+		p.Dev, p.Ino = dev, ino
+	}
+	return p
+}
+
+func identity(path string) (dev, ino uint64, err error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	return uint64(st.Dev), st.Ino, nil //nolint:unconvert // Dev is not uint64 on every arch
+}
+
+// realExe creates an executable file named name in dir and returns its path.
+func realExe(t *testing.T, dir, name string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	mustWrite(t, path, "#!/bin/sh\n", 0o755)
+	return path
+}
 
 func mustWrite(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
@@ -78,11 +104,13 @@ func TestStoreMissingFileGrantsNothing(t *testing.T) {
 }
 
 func TestStoreStartupLoads(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "control-allow")
-	mustWrite(t, path, "/usr/bin/neferwl read,act\n", 0o644)
+	dir := t.TempDir()
+	exe := realExe(t, dir, "neferwl")
+	path := filepath.Join(dir, "control-allow")
+	mustWrite(t, path, exe+" read,act\n", 0o644)
 	var out logBuf
 	s := newTestStore(path, testLog(&out))
-	if got := s.Caps(peer("/usr/bin/neferwl")); got != domain.CapRead|domain.CapAct {
+	if got := s.Caps(peer(exe)); got != domain.CapRead|domain.CapAct {
 		t.Fatalf("caps = %v", got)
 	}
 	if !strings.Contains(out.String(), "control allowlist loaded") {
@@ -101,21 +129,26 @@ func TestStoreStartupLoads(t *testing.T) {
 }
 
 func TestStoreUnknownExeGrantsNothing(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "control-allow")
-	mustWrite(t, path, "/usr/bin/neferwl admin\n", 0o644)
+	dir := t.TempDir()
+	exe := realExe(t, dir, "neferwl")
+	path := filepath.Join(dir, "control-allow")
+	mustWrite(t, path, exe+" admin\n", 0o644)
 	s := newTestStore(path, testLog(&logBuf{}))
+	listed := peer(exe)
+	withErr := listed
+	withErr.ExeErr = errors.New("proc gone")
 	for name, p := range map[string]ports.ControlPeer{
-		"exe error":         {PID: 1, Exe: "/usr/bin/neferwl", ExeErr: errors.New("proc gone")},
+		"exe error":         withErr,
 		"exe error no path": {PID: 1, ExeErr: errors.New("no pidfd")},
 		"empty exe":         {PID: 1},
 		"relative exe":      {PID: 1, Exe: "neferwl"},
-		"unlisted":          {PID: 1, Exe: "/usr/bin/other"},
+		"unlisted":          peer(realExe(t, dir, "other")),
 	} {
 		if got := s.Caps(p); got != 0 {
 			t.Errorf("%s: caps = %v", name, got)
 		}
 	}
-	if got := s.Caps(peer("/usr/bin/neferwl")); got != domain.CapAdmin {
+	if got := s.Caps(listed); got != domain.CapAdmin {
 		t.Fatalf("listed: caps = %v", got)
 	}
 }
@@ -168,34 +201,35 @@ func TestStoreReloads(t *testing.T) {
 		}
 	}
 	caps := func(exe string) domain.Caps { return s.Caps(peer(exe)) }
+	a, b, c, d := realExe(t, dir, "a"), realExe(t, dir, "b"), realExe(t, dir, "c"), realExe(t, dir, "d")
 
-	write("/usr/bin/a read\n")
-	waitFor(t, reloaded, "first grant", func() bool { return caps("/usr/bin/a") == domain.CapRead })
-	write("/usr/bin/a read,input\n/usr/bin/b admin\n")
-	waitFor(t, reloaded, "swap", func() bool { return caps("/usr/bin/b") == domain.CapAdmin })
-	if got := caps("/usr/bin/a"); got != domain.CapRead|domain.CapInput {
+	write(a + " read\n")
+	waitFor(t, reloaded, "first grant", func() bool { return caps(a) == domain.CapRead })
+	write(a + " read,input\n" + b + " admin\n")
+	waitFor(t, reloaded, "swap", func() bool { return caps(b) == domain.CapAdmin })
+	if got := caps(a); got != domain.CapRead|domain.CapInput {
 		t.Fatalf("a = %v", got)
 	}
 	// An invalid file after a valid one denies everything: the old policy is not kept.
-	write("/usr/bin/a read\n/usr/bin/b bogus\n")
-	waitFor(t, reloaded, "invalid", func() bool { return caps("/usr/bin/a") == 0 })
-	if caps("/usr/bin/b") != 0 {
+	write(a + " read\n" + b + " bogus\n")
+	waitFor(t, reloaded, "invalid", func() bool { return caps(a) == 0 })
+	if caps(b) != 0 {
 		t.Fatal("invalid file grants")
 	}
-	write("/usr/bin/c act\n")
-	waitFor(t, reloaded, "recovered", func() bool { return caps("/usr/bin/c") == domain.CapAct })
-	if caps("/usr/bin/a") != 0 {
+	write(c + " act\n")
+	waitFor(t, reloaded, "recovered", func() bool { return caps(c) == domain.CapAct })
+	if caps(a) != 0 {
 		t.Fatal("a survived the rewrite")
 	}
 	// In-place rewrite.
-	if err := os.WriteFile(path, []byte("/usr/bin/d read\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(d+" read\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, reloaded, "in place", func() bool { return caps("/usr/bin/d") == domain.CapRead && caps("/usr/bin/c") == 0 })
+	waitFor(t, reloaded, "in place", func() bool { return caps(d) == domain.CapRead && caps(c) == 0 })
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, reloaded, "removed", func() bool { return caps("/usr/bin/d") == 0 })
+	waitFor(t, reloaded, "removed", func() bool { return caps(d) == 0 })
 }
 
 //testpolicy:realtime inotify watch retry on a directory that appears later
@@ -231,16 +265,18 @@ func TestStoreWaitsForMissingDirectory(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("/usr/bin/other read\n"), 0o644); err != nil {
+	other := realExe(t, dir, "other")
+	if err := os.WriteFile(path, []byte(other+" read\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, reloaded, "grant after mkdir", func() bool { return s.Caps(peer("/usr/bin/other")) == domain.CapRead })
+	waitFor(t, reloaded, "grant after mkdir", func() bool { return s.Caps(peer(other)) == domain.CapRead })
 }
 
 func TestStoreWatchFailureKeepsPolicy(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "control-allow")
-	mustWrite(t, path, "/usr/bin/a read\n", 0o644)
+	exe := realExe(t, dir, "a")
+	mustWrite(t, path, exe+" read\n", 0o644)
 	s := newTestStore(path, testLog(&logBuf{}))
 	watches := newMockwatchInstaller(t)
 	boom := errors.New("no inotify watches left")
@@ -248,7 +284,7 @@ func TestStoreWatchFailureKeepsPolicy(t *testing.T) {
 	if err := s.run(context.Background(), watches); !errors.Is(err, boom) {
 		t.Fatalf("run = %v", err)
 	}
-	if s.Caps(peer("/usr/bin/a")) != domain.CapRead {
+	if s.Caps(peer(exe)) != domain.CapRead {
 		t.Fatal("policy lost")
 	}
 }
@@ -384,6 +420,80 @@ func TestStoreLogsUntrusted(t *testing.T) {
 	var out logBuf
 	s := newTestStore(path, testLog(&out))
 	if s.Caps(peer("/usr/bin/a")) != 0 || !strings.Contains(out.String(), `"level":"error"`) || !strings.Contains(out.String(), "writable by group or others") {
+		t.Fatalf("log = %s", out.String())
+	}
+}
+
+// A peer is judged by the file it runs, not by the text of its path: another
+// file behind the same path (a bind mount in the peer's namespace) holds nothing.
+func TestStoreMatchesFileIdentity(t *testing.T) {
+	dir := t.TempDir()
+	exe := realExe(t, dir, "neferwl")
+	path := filepath.Join(dir, "control-allow")
+	mustWrite(t, path, exe+" admin\n", 0o644)
+	var out logBuf
+	s := newTestStore(path, testLog(&out))
+	dev, ino, err := identity(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(dev, ino uint64) domain.Caps {
+		return s.Caps(ports.ControlPeer{PID: 1, Exe: exe, Dev: dev, Ino: ino})
+	}
+	if got := at(dev, ino); got != domain.CapAdmin {
+		t.Fatalf("same file: caps = %v", got)
+	}
+	if got := at(dev, ino+1); got != 0 {
+		t.Fatalf("other inode: caps = %v", got)
+	}
+	if got := at(dev+1, ino); got != 0 {
+		t.Fatalf("other device: caps = %v", got)
+	}
+	if got := at(0, 0); got != 0 {
+		t.Fatalf("unknown identity: caps = %v", got)
+	}
+	// A listed file that cannot be stat'ed grants nothing.
+	if err := os.Remove(exe); err != nil {
+		t.Fatal(err)
+	}
+	if got := at(dev, ino); got != 0 {
+		t.Fatalf("stat error: caps = %v", got)
+	}
+	// The identity is read at check time: an upgraded file is the new listed one.
+	exe2 := realExe(t, dir, "neferwl")
+	dev2, ino2, err := identity(exe2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := at(dev2, ino2); got != domain.CapAdmin {
+		t.Fatalf("replaced file: caps = %v", got)
+	}
+	if got := at(dev, ino); ino != ino2 && got != 0 {
+		t.Fatalf("replaced file, old identity: caps = %v", got)
+	}
+}
+
+// The mismatch is logged once per path, not at every request.
+func TestStoreWarnsOncePerPath(t *testing.T) {
+	dir := t.TempDir()
+	exe := realExe(t, dir, "neferwl")
+	path := filepath.Join(dir, "control-allow")
+	mustWrite(t, path, exe+" admin\n", 0o644)
+	var out logBuf
+	s := newTestStore(path, testLog(&out))
+	dev, ino, err := identity(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if s.Caps(ports.ControlPeer{PID: 1, Exe: exe, Dev: dev, Ino: ino + 1}) != 0 {
+			t.Fatal("mismatch grants")
+		}
+	}
+	if n := strings.Count(out.String(), `"level":"warn"`); n != 1 {
+		t.Fatalf("%d warnings, want 1: %s", n, out.String())
+	}
+	if !strings.Contains(out.String(), exe) || !strings.Contains(out.String(), `"component":"controlallow"`) {
 		t.Fatalf("log = %s", out.String())
 	}
 }

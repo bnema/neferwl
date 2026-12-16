@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -129,6 +130,8 @@ type Store struct {
 	owner uint32
 	log   zerowrap.Logger
 	cur   atomic.Pointer[Policy]
+	// warned holds the paths whose identity warning was already logged.
+	warned sync.Map
 	// retryInterval is the wait before watching a missing directory again.
 	retryInterval time.Duration
 	// reloaded, when set (tests only), gets a non-blocking signal after every
@@ -158,11 +161,50 @@ func (s *Store) Policy() *Policy { return s.cur.Load() }
 // Caps implements ports.ControlGrants. A peer whose executable is unknown
 // holds nothing. The policy is read on every call, so a reload takes effect
 // on connections that are already open.
+//
+// A listed path is not enough: the peer's path is text in its own mount
+// namespace, which a process of the same user can shape with a bind mount. The
+// listed path is therefore stat'ed here, in the compositor's namespace, on
+// every call (packages get upgraded, so nothing is cached), and the peer holds
+// caps only when it runs that very file (same device and inode). A peer of
+// unknown identity, a mismatch or a stat error holds nothing.
 func (s *Store) Caps(peer ports.ControlPeer) domain.Caps {
 	if peer.ExeErr != nil || peer.Exe == "" {
 		return 0
 	}
-	return s.cur.Load().Caps(peer.Exe)
+	caps := s.cur.Load().Caps(peer.Exe)
+	if caps == 0 {
+		return 0
+	}
+	if peer.Dev == 0 && peer.Ino == 0 {
+		s.warnOnce(peer.Exe, "control peer has no file identity, holds no control cap")
+		return 0
+	}
+	path := filepath.Clean(peer.Exe)
+	fi, err := os.Stat(path)
+	if err != nil {
+		s.warnOnce(path, "listed control executable cannot be stat'ed, no peer holds its caps", err)
+		return 0
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || uint64(st.Dev) != peer.Dev || st.Ino != peer.Ino { //nolint:unconvert // Dev is not uint64 on every arch
+		s.warnOnce(path, "control peer runs another file than the listed executable, holds no control cap")
+		return 0
+	}
+	return caps
+}
+
+// warnOnce logs msg for path the first time only: a client that keeps asking
+// must not flood the log.
+func (s *Store) warnOnce(path, msg string, err ...error) {
+	if _, seen := s.warned.LoadOrStore(path, struct{}{}); seen {
+		return
+	}
+	e := s.log.Warn().Str("path", path)
+	if len(err) > 0 {
+		e = e.Err(err[0])
+	}
+	e.Msg(msg)
 }
 
 var _ ports.ControlGrants = (*Store)(nil)

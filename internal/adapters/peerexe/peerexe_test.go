@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -124,5 +125,88 @@ func TestExeOfPidfdDeletedAndExited(t *testing.T) {
 	_, _ = proc.Wait()
 	if exe, _, err := ExeOfPidfd(pidfd); err == nil {
 		t.Fatalf("exited peer resolved to %q", exe)
+	}
+}
+
+// The new lookup names the file of the own process the way os.Executable and
+// a stat of it do.
+func TestExeFileOfPidfdSelf(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	pidfd, err := Open(os.Getpid())
+	if err != nil {
+		t.Skip("pidfd_open: ", err)
+	}
+	defer func() { _ = pidfd.Close() }()
+	got, pid, err := ExeFileOfPidfd(int(pidfd.Fd()))
+	runtime.KeepAlive(pidfd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != self || pid != os.Getpid() || got.Dev != uint64(st.Dev) || got.Ino != uint64(st.Ino) || got.Ino == 0 {
+		t.Fatalf("ExeFileOfPidfd = %+v, %d; want %q dev %d ino %d", got, pid, self, st.Dev, st.Ino)
+	}
+}
+
+// A deleted executable and an exited peer are refused, as by ExeOfPidfd.
+func TestExeFileOfPidfdDeletedAndExited(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "child")
+	src, err := os.ReadFile("/bin/sh")
+	if err != nil {
+		t.Skip("no /bin/sh")
+	}
+	if err := os.WriteFile(path, src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdinW.Close() }()
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdoutR.Close() }()
+	proc, err := os.StartProcess(path, []string{path, "-c", "echo ready; read _"}, &os.ProcAttr{Files: []*os.File{stdinR, stdoutW, nil}})
+	_ = stdinR.Close()
+	_ = stdoutW.Close()
+	if err != nil {
+		t.Skip("cannot run a copy of sh: ", err)
+	}
+	defer func() { _ = proc.Kill(); _, _ = proc.Wait() }()
+	pidfd, err := unix.PidfdOpen(proc.Pid, 0)
+	if err != nil {
+		t.Skip("pidfd_open: ", err)
+	}
+	defer func() { _ = unix.Close(pidfd) }()
+	line := make([]byte, len("ready\n"))
+	if _, err := io.ReadFull(stdoutR, line); err != nil || string(line) != "ready\n" {
+		t.Skipf("copied sh did not start: %q, %v", line, err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	got, _, err := ExeFileOfPidfd(pidfd)
+	if err != nil || got.Path != path || got.Dev != uint64(st.Dev) || got.Ino != uint64(st.Ino) {
+		t.Fatalf("running copy = %+v, %v; want %q dev %d ino %d", got, err, path, st.Dev, st.Ino)
+	}
+	_ = os.Remove(path)
+	if _, _, err := ExeFileOfPidfd(pidfd); !errors.Is(err, ErrExeDeleted) {
+		t.Fatalf("deleted executable not refused: %v", err)
+	}
+	_ = proc.Kill()
+	_, _ = proc.Wait()
+	if got, _, err := ExeFileOfPidfd(pidfd); err == nil {
+		t.Fatalf("exited peer resolved to %+v", got)
 	}
 }

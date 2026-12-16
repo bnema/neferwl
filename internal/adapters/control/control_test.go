@@ -396,10 +396,10 @@ func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 		resolver.EXPECT().Pidfd(mock.Anything).Return(nil, pidfdErr).Once()
 	} else {
 		resolver.EXPECT().Pidfd(mock.Anything).RunAndReturn(func(int) (*os.File, error) { return os.Open(os.DevNull) }).Once()
-		resolver.EXPECT().Exe(mock.Anything).RunAndReturn(func(*os.File) (string, int, error) {
+		resolver.EXPECT().Exe(mock.Anything).RunAndReturn(func(*os.File) (peerexe.ExeFile, int, error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			return r.exe, 4242, r.exeErr
+			return peerexe.ExeFile{Path: r.exe, Dev: 7, Ino: 9}, 4242, r.exeErr
 		})
 	}
 	grants := portsmocks.NewMockControlGrants(t)

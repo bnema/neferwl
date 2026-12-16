@@ -14,6 +14,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -74,6 +75,63 @@ func ExeOfPidfd(pidfd int) (string, int, error) {
 		return "", pid, fmt.Errorf("peer exited: %w", alive)
 	}
 	return exe, pid, err
+}
+
+// ExeFile is an executable named by its path and by the file behind it.
+type ExeFile struct {
+	// Path is the text of /proc/<pid>/exe, a path in the PEER's mount
+	// namespace: it proves nothing about which file runs.
+	Path string
+	// Dev and Ino identify the file the process runs, in the kernel's terms.
+	Dev, Ino uint64
+}
+
+// ExeFileOfPidfd is ExeOfPidfd with the identity of the executable file. The
+// identity comes from a stat that follows /proc/<pid>/exe, so it names the
+// file the process really runs even when Path was shaped by a bind mount in
+// the peer's own mount namespace. The same pidfd proof ends the call, after
+// both reads.
+//
+// The path is read before and after the stat; if it changed, the process
+// executed another program meanwhile and the answer is refused.
+func ExeFileOfPidfd(pidfd int) (ExeFile, int, error) {
+	pid, err := pidOfPidfd(pidfd)
+	if err != nil {
+		return ExeFile{}, 0, err
+	}
+	exe, err := readExeFile(pid)
+	if alive := unix.PidfdSendSignal(pidfd, 0, nil, 0); alive != nil {
+		return ExeFile{}, pid, fmt.Errorf("peer exited: %w", alive)
+	}
+	if err != nil {
+		return ExeFile{}, pid, err
+	}
+	return exe, pid, nil
+}
+
+// readExeFile reads /proc/<pid>/exe as a path and as a file.
+func readExeFile(pid int) (ExeFile, error) {
+	link := "/proc/" + strconv.Itoa(pid) + "/exe"
+	before, err := readExe(pid)
+	if err != nil {
+		return ExeFile{}, err
+	}
+	fi, err := os.Stat(link) // follows the link: the file the process runs
+	if err != nil {
+		return ExeFile{}, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ExeFile{}, errors.New("no file identity")
+	}
+	after, err := readExe(pid)
+	if err != nil {
+		return ExeFile{}, err
+	}
+	if after != before {
+		return ExeFile{}, errors.New("peer executable changed during the read")
+	}
+	return ExeFile{Path: before, Dev: uint64(st.Dev), Ino: uint64(st.Ino)}, nil //nolint:unconvert // Dev is not uint64 on every arch
 }
 
 // pidOfPidfd reads the Pid: line of /proc/self/fdinfo/<pidfd>: -1 once the
