@@ -39,6 +39,16 @@ type Shooter struct {
 	stop      chan struct{}
 	stopped   chan struct{}
 	closeOnce sync.Once
+	// security, when set, is sampled after each capture and before the files
+	// are returned: a shot taken as the session locked is dropped.
+	security ports.SessionSecurity
+}
+
+// errShotLocked: the session became protected while a shot was being taken.
+var errShotLocked = errors.New("session locked")
+
+func (s *Shooter) protected() bool {
+	return s.security != nil && s.security.Snapshot().Protected
 }
 
 // NewShooter writes into dir; each shot's pixel size comes from core.
@@ -140,6 +150,16 @@ func (s *Shooter) Shoot(ctx context.Context, shots []domain.ShotRequest, inline 
 		return nil, err
 	}
 	var results []Shot
+	// locked drops what was written for this request and refuses it.
+	locked := func(extra ...error) ([]Shot, error) {
+		errs := append([]error{errShotLocked}, extra...)
+		for _, shot := range results {
+			if err := os.Remove(shot.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+		return nil, errors.Join(errs...)
+	}
 	for _, q := range shots {
 		if err := ctx.Err(); err != nil {
 			return results, err
@@ -188,6 +208,9 @@ func (s *Shooter) Shoot(ctx context.Context, shots []domain.ShotRequest, inline 
 		if err := ctx.Err(); err != nil {
 			return results, errors.Join(err, unix.Munmap(pixels))
 		}
+		if s.protected() {
+			return locked(unix.Munmap(pixels))
+		}
 		// CaptureFrame.Read writes opaque little-endian XRGB (BGRA bytes):
 		// swap to RGBA in the private mapping and encode it in place.
 		for i := 0; i < len(pixels); i += 4 {
@@ -223,6 +246,9 @@ func (s *Shooter) Shoot(ctx context.Context, shots []domain.ShotRequest, inline 
 			shot.PNG = encoded.Bytes()
 		}
 		results = append(results, shot)
+		if s.protected() {
+			return locked()
+		}
 	}
 	return results, nil
 }

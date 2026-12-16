@@ -110,6 +110,9 @@ func listen(path string, ids *workspaceid.IDs, opts Options) (*Server, error) {
 	s.shooter = opts.Shooter
 	s.keymaps = opts.Keymaps
 	s.grants = opts.Grants
+	if s.shooter != nil {
+		s.shooter.security = opts.Security
+	}
 	s.resolver = opts.resolver
 	if s.resolver == nil {
 		s.resolver = linuxPeerResolver{}
@@ -538,7 +541,9 @@ func (s *Server) dispatch(ctx context.Context, req request, caps domain.Caps, ou
 		shots, err := s.shooter.Shoot(shotCtx, result.Shots, req.Inline)
 		cancel()
 		response.Shots = shots
-		if err != nil {
+		if errors.Is(err, errShotLocked) {
+			response.OK, response.Shots, response.Error, response.Detail = false, nil, ports.ControlErrLocked, ""
+		} else if err != nil {
 			response.OK = false
 			if code == ports.ControlErrTimeout || errors.Is(err, context.DeadlineExceeded) ||
 				(errors.Is(err, context.Canceled) && ctx.Err() != nil) {

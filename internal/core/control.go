@@ -42,12 +42,17 @@ func (c *Core) control(ctx context.Context, r ports.ControlRequest) error {
 }
 
 func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
-	if r.Caps&domain.CapAct == 0 {
+	// A "do" runs a bind chain: every action must be known before any runs.
+	segments := domain.SplitActions(r.Action)
+	// The chain needs every cap of its actions: spawning needs more than act.
+	need := domain.CapAct
+	for _, seg := range segments {
+		need |= domain.ActionCaps(seg)
+	}
+	if r.Caps&need != need {
 		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrForbidden})
 		return nil
 	}
-	// A "do" runs a bind chain: every action must be known before any runs.
-	segments := domain.SplitActions(r.Action)
 	if len(segments) == 0 {
 		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrUnknownCommand})
 		return nil
@@ -119,6 +124,9 @@ func (c *Core) controlQuery(r ports.ControlQuery) {
 	switch {
 	case r.Caps&domain.CapRead == 0:
 		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrForbidden})
+	case c.opts.SessionKind == domain.KindDesktop && c.protectionRequested():
+		// A locked desktop answers no read, not even the title-free state.
+		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrLocked})
 	case r.What != "state":
 		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrBadRequest})
 	default:

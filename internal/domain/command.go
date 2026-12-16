@@ -156,14 +156,14 @@ func LookupCommand(text string) (CommandSpec, bool) {
 
 // ActionCaps returns the caps needed to run one action. It follows the
 // catalog, except that focus-mark with a COMMAND runs that command and so needs
-// CapAdmin. An unknown action needs CapAct, the same as a plain action. A
+// CapAdmin. An unknown action, or a command that is not an action, needs CapAct, the same as a plain action. A
 // chain of actions needs the union of the caps of its SplitActions parts.
 func ActionCaps(action string) Caps {
 	action = strings.TrimSpace(action)
 	if rest, ok := strings.CutPrefix(action, "focus-mark "); ok && len(strings.Fields(rest)) > 1 {
 		return CapAdmin
 	}
-	if spec, ok := LookupCommand(action); ok {
+	if spec, ok := LookupCommand(action); ok && (spec.Kind == CommandAction || spec.Kind == CommandActionArg) {
 		return spec.Caps
 	}
 	return CapAct

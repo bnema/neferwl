@@ -74,7 +74,7 @@ func TestControlShots(t *testing.T) {
 			output, code string
 		}{
 			{domain.CapAct, "A", ports.ControlErrForbidden},
-			{domain.CapAct | domain.CapCapture, "missing", ports.ControlErrBadRequest},
+			{domain.CapAct | domain.CapAdmin | domain.CapCapture, "missing", ports.ControlErrBadRequest},
 		} {
 			control <- ports.ControlDo{Action: "quit", Shots: []domain.ShotRequest{{Output: tc.output}}, Caps: tc.caps, Reply: reply}
 			if r := receive(); r.Err != tc.code {
@@ -97,7 +97,7 @@ func TestControlShots(t *testing.T) {
 		}
 		// Reject the whole action up front; quit must never execute.
 		c.security.Protected = true
-		control <- ports.ControlDo{Action: "quit", Shots: []domain.ShotRequest{{Output: "A"}}, Caps: domain.CapAct | domain.CapCapture, Reply: reply}
+		control <- ports.ControlDo{Action: "quit", Shots: []domain.ShotRequest{{Output: "A"}}, Caps: domain.CapAct | domain.CapAdmin | domain.CapCapture, Reply: reply}
 		if r := receive(); r.Err != ports.ControlErrLocked {
 			t.Fatalf("locked: %+v", r)
 		}

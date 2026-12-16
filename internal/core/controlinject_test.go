@@ -116,7 +116,7 @@ func TestControlInjectInputPath(t *testing.T) {
 		if r := read(); r.Err != ports.ControlErrLocked {
 			t.Fatalf("locked action: %+v", r)
 		}
-		control <- ports.ControlDo{Caps: domain.CapAct, Action: "quit", Reply: reply}
+		control <- ports.ControlDo{Caps: domain.CapAct | domain.CapAdmin, Action: "quit", Reply: reply}
 		if r := read(); r.Err != "" {
 			t.Fatalf("locked quit: %+v", r)
 		}

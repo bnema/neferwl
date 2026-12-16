@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
 	"github.com/bnema/neferwl/internal/adapters/workspaceid"
 	"github.com/bnema/neferwl/internal/domain"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
 )
 
@@ -174,4 +177,87 @@ func TestShotDispatchCaptureErrors(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A lock that lands after core replied and while the pixels are copied drops
+// the capture: the client gets locked, and no file stays behind.
+func TestShotDispatchLockedAfterCoreReply(t *testing.T) {
+	for _, lockAt := range []string{"before read", "after first file"} {
+		t.Run(lockAt, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var protected atomic.Bool
+				gate := portsmocks.NewMockSessionSecurity(t)
+				gate.EXPECT().Snapshot().RunAndReturn(func() domain.SecurityState {
+					return domain.SecurityState{Generation: 1, Protected: protected.Load()}
+				})
+				captures := make(chan domain.CaptureRequest)
+				captured := make(chan domain.CaptureDone)
+				dir := t.TempDir()
+				shooter := NewShooter(captures, captured, dir)
+				shooter.security = gate
+				defer shooter.close()
+				s := &Server{ids: workspaceid.WithPrefix("test"), shooter: shooter, done: make(chan struct{})}
+				out := make(chan ports.ControlRequest)
+				shots := []domain.ShotRequest{{Output: "A", MinSeq: 9, Width: 1, Height: 1}}
+				if lockAt == "after first file" {
+					shots = append(shots, domain.ShotRequest{Output: "B", MinSeq: 9, Width: 1, Height: 1})
+				}
+				go func() {
+					r := (<-out).(ports.ControlDo)
+					r.Reply <- ports.ControlReply{Done: domain.WaitPresented, Shots: shots}
+					for i := range shots {
+						q := <-captures
+						if lockAt == "before read" || i == 1 {
+							// "after first file": the first file is on disk, the
+							// shooter waits for the second capture.
+							protected.Store(true)
+						}
+						captured <- domain.CaptureDone{ID: q.ID}
+						synctest.Wait()
+						if protected.Load() {
+							return
+						}
+					}
+				}()
+				announced := false
+				got := s.dispatch(context.Background(), request{Op: "shot", Inline: true}, domain.CapsAll, out, &announced)
+				if got.OK || got.Error != ports.ControlErrLocked || len(got.Shots) != 0 || got.Detail != "" {
+					t.Fatalf("reply = %+v", got)
+				}
+				files, err := os.ReadDir(dir)
+				if err != nil || len(files) != 0 {
+					t.Fatalf("files left: %v %v", files, err)
+				}
+			})
+		})
+	}
+}
+
+func TestShotDispatchNotLockedKeepsFiles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := portsmocks.NewMockSessionSecurity(t)
+		gate.EXPECT().Snapshot().Return(domain.SecurityState{Generation: 1})
+		captures := make(chan domain.CaptureRequest)
+		captured := make(chan domain.CaptureDone)
+		dir := t.TempDir()
+		shooter := NewShooter(captures, captured, dir)
+		shooter.security = gate
+		defer shooter.close()
+		s := &Server{ids: workspaceid.WithPrefix("test"), shooter: shooter, done: make(chan struct{})}
+		out := make(chan ports.ControlRequest)
+		go func() {
+			r := (<-out).(ports.ControlDo)
+			r.Reply <- ports.ControlReply{Done: domain.WaitPresented, Shots: []domain.ShotRequest{{Output: "A", MinSeq: 9, Width: 1, Height: 1}}}
+			q := <-captures
+			captured <- domain.CaptureDone{ID: q.ID}
+		}()
+		announced := false
+		got := s.dispatch(context.Background(), request{Op: "shot"}, domain.CapsAll, out, &announced)
+		if !got.OK || len(got.Shots) != 1 {
+			t.Fatalf("reply = %+v", got)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+			t.Fatalf("files: %v %v", files, err)
+		}
+	})
 }

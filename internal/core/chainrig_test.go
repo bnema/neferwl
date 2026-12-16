@@ -202,7 +202,7 @@ func (r chainRig) noState(t *testing.T) {
 func (r chainRig) do(t *testing.T, action string) ports.ControlReply {
 	t.Helper()
 	reply := make(chan ports.ControlReply, 1)
-	r.control <- ports.ControlDo{Caps: domain.CapAct, Wait: domain.WaitCommitted, Action: action, Reply: reply}
+	r.control <- ports.ControlDo{Caps: domain.CapAct | domain.CapAdmin, Wait: domain.WaitCommitted, Action: action, Reply: reply}
 	synctest.Wait()
 	select {
 	case rep := <-reply:

@@ -85,6 +85,10 @@ type Options struct {
 	// PlaceVirtuals lays unplaced virtual outputs out like physical ones
 	// instead of isolating them (server mode). The zero value isolates.
 	PlaceVirtuals bool
+	// SessionKind says what the session is. A desktop session refuses control
+	// reads and ends pending control waits while it is locked; the zero value
+	// (a headless session) keeps its behavior.
+	SessionKind domain.SessionKind
 }
 
 type binding struct {

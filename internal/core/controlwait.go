@@ -142,6 +142,7 @@ func (p *waitPass) keep(deadline time.Time) { p.earliest = earlier(p.earliest, d
 // via continue, after the preceding event and its publications have completed.
 func (c *Core) evalWaits() {
 	c.lendStashes()
+	c.lockControlWaits()
 	if len(c.controlWaits) == 0 && len(c.outputWaits) == 0 {
 		c.stopControlWaitTimer()
 		return
@@ -175,6 +176,21 @@ func (c *Core) evalWaits() {
 		c.controlWaitTimer.Reset(pass.earliest.Sub(pass.now))
 	}
 	c.controlWaitC = c.controlWaitTimer.C()
+}
+
+// lockControlWaits ends the pending action and injection waits of a locked
+// desktop with locked: their requests must not outlive the lock to report
+// what happened behind it. Output waits are not read-only, and the output
+// change they follow is not undone by a lock, so they keep running.
+func (c *Core) lockControlWaits() {
+	if c.opts.SessionKind != domain.KindDesktop || len(c.controlWaits) == 0 || !c.protectionRequested() {
+		return
+	}
+	for i := range c.controlWaits {
+		controlReply(c.controlWaits[i].reply, ports.ControlReply{Err: ports.ControlErrLocked})
+	}
+	clear(c.controlWaits)
+	c.controlWaits = c.controlWaits[:0]
 }
 
 // evalOutputWait reports whether w was answered.
