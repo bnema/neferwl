@@ -51,6 +51,7 @@ keep `v: 1`; clients ignore unknown fields.
 | `do` | `action` (name and arguments, e.g. `"focus-workspace 2"`), `target`, wait fields | `act` |
 | `inject` | `kind` and its fields (below), wait fields | `input` |
 | `query` | `what`: non-empty, passed to core, which answers only `"state"` (anything else is `bad-request`) | `read` |
+| `subscribe` | none; see [Subscriptions](#subscriptions) | `read` |
 | `shot` | `outputs`, `inline`, `raw`, `timeout` | `capture` |
 | `shot` (continuous) | `every_frame` or `stop`, `outputs`, `dir`, `raw` | `capture` |
 | `output-add` | `mode` (`WxH[@Hz]`), optional `name` and `edid_id` (1–64 of `[0-9a-zA-Z._-]`) | `admin` |
@@ -133,6 +134,7 @@ this.
 | `ok` | `true` on success |
 | `done` | Level reached: `committed`, `settled`, `presented` |
 | `diff` | Changes since the request: `mapped`, `unmapped` (window IDs), `focus_from`, `focus_to`, `focus_changed`, `workspaces` (`"OUTPUT:WS"` for each output whose shown workspace changed). Unchanged parts are omitted. |
+| `rev` | Revision of the published state that `state` equals; see [Subscriptions](#subscriptions). Omitted on replies without a state |
 | `state` | State after the request, in the state file's shape, without window titles |
 | `late` | Window IDs still not settled at timeout: `[]` or a list on a `timeout` reply, `null` otherwise |
 | `shots` | Captures: `{output, path, seq, png?}` |
@@ -140,7 +142,7 @@ this.
 | `error` | Error code, omitted on success |
 | `detail` | Human-readable detail for some errors |
 
-A reply to a caller without `read` omits `state`, `diff` and `late`. A
+A reply to a caller without `read` omits `state`, `rev`, `diff` and `late`. A
 request with `until` needs `read`.
 
 A failed reply has `ok: false` and `error`, and keeps every field of the
@@ -156,6 +158,51 @@ is different: `done` is the level reached, `late` is a list (possibly `[]`) and
 {"id":5,"ok":false,"done":"committed","diff":{},"state":{"output":"","mode":"","outputs":[],"window":null,"windows":[],"workspaces":[],"stash_scope":"workspace"},"late":null,"error":"unknown-command"}
 {"id":null,"ok":false,"done":"","diff":{},"state":{"output":"","mode":"","outputs":null,"window":null,"windows":null,"workspaces":null,"stash_scope":""},"late":null,"error":"bad-request","detail":"unknown injection kind"}
 ```
+
+## Subscriptions
+
+`{"id":X,"op":"subscribe"}` needs `read`. It answers `{"id":X,"ok":true}`, and
+from then on the connection carries only event lines, one JSON object each.
+Lines the client sends afterwards are ignored; the connection ends when the
+client closes it or the server closes it. Refusals are ordinary replies and the
+connection stays in request mode: `forbidden` without `read`, `busy` when 8
+subscriptions are active on the server, `bad-request` when the session has no
+event source.
+
+| Line | Meaning |
+|---|---|
+| `{"event":"state","rev":N,"reset":true,"state":{...}}` | The full state. It is the first state line of a subscription, and the first after a `locked` line. It has no `prev` or `changed` |
+| `{"event":"state","rev":N,"prev":P,"changed":[...],"state":{...}}` | A later state. `prev` is the `rev` of the last state line sent to this subscriber; `changed` names what differs from that line's state |
+| `{"event":"locked"}` | The desktop is locked. No state follows until a `reset` line |
+| `{"event":"end","error":"forbidden"}` | The peer lost `read`. The server then closes the connection |
+
+`state` has the shape of the state file. `changed` lists, in this order, any of
+`focus` (focused output or window), `window` (the window set or a window's own
+fields, such as marks), `workspace` (a window's workspace, an output's shown
+workspace, the workspace structure), `geometry` (output placement, column,
+tile and float rects) and `other` (`mode`, `help`, `stash_scope`, output
+`hdr`).
+
+`rev` numbers the published states: two lines or replies with the same `rev`
+carry the same state, and a reply's `rev` is the `rev` of the stream line for
+its state. One request can publish several states. A subscriber that reads
+slowly receives the latest state only, so `prev` may be lower than `rev - 1`;
+`changed` is still relative to the last line it received.
+
+On the desktop, a lock suspends every stream: each subscriber gets one `locked`
+line, no state bytes are written, and no `rev` is spent while it holds. On
+unlock `rev` grows by exactly 1 whatever changed meanwhile, and each subscriber
+gets a `reset` line. A client that connects during the lock gets `locked`
+first. Headless sessions keep streaming while locked. The state file is not
+suspended.
+
+A subscriber that does not read for 2 s is closed: every write to a connection
+has a 2 s deadline. A write error closes the connection too.
+
+Closing a connection fully cancels the request it has in flight, its pending
+waits end without a reply, and a subscription frees its slot. A client that
+only closes its write side (`shutdown(SHUT_WR)`, as `printf ... | socat` does)
+still gets the reply to its last request, then EOF.
 
 ## Captures
 
@@ -203,7 +250,7 @@ The reply comes once core state lists or drops the output, within 10 seconds.
 | `no-target` | No window holds the mark `target` names |
 | `forbidden` | The connection lacks the capability, or holds none |
 | `locked` | The session is locked: actions other than `quit`, input and captures are refused. On the desktop `query` and `quit` too, and pending waits end with it |
-| `busy` | 64 requests are already waiting, or the capture backend is busy; retry later |
+| `busy` | 64 requests are already waiting, 8 subscriptions are already active, or the capture backend is busy; retry later |
 | `timeout` | The completion condition was not reached in time; partial results are included |
 | `capture-failed` | A capture or the frame writer failed; see `detail` |
 

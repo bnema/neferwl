@@ -142,7 +142,25 @@ neferwl -s demo query state                # the same state inside a reply envel
 ```
 
 The state has the shape of the desktop [state file](desktop.md#state-for-scripts)
-and never contains window titles.
+and never contains window titles. It also gives every output's `x`, `y`,
+`width`, `height` and `scale`, and every floating window's `rect`.
+
+To follow changes, `subscribe` streams the state over the socket, one JSON line
+per change. The first line is the full state; every later line has the `rev`
+of its state, the `prev` it follows and `changed`, the parts that differ
+(`focus`, `window`, `workspace`, `geometry`, `other`). A reply to an action
+carries the `rev` of the state it describes, so a script can wait for that
+`rev` on the stream.
+
+```sh
+SOCK=$XDG_RUNTIME_DIR/neferwl/sessions/demo/control.sock
+{ echo '{"id":1,"op":"subscribe"}'; sleep infinity; } | socat - UNIX-CONNECT:$SOCK |
+  jq -c 'select(.event == "state") | {rev, prev, changed}'
+```
+
+A server holds 8 subscriptions at most (`busy`), and closes a subscriber that
+stops reading for 2 s. See [Subscriptions](dev/control.md#subscriptions) for the
+lines.
 
 ## Captures
 
@@ -277,7 +295,8 @@ On the desktop, `output add`, `output rm` and continuous shots
 While the desktop is locked (`ext-session-lock-v1`), `query`, `do`, input and
 captures end with `locked`, and so does `quit`. Pending action, input and
 output waits end with `locked` the moment the lock engages. Connections stay
-open and requests work again after unlock.
+open and requests work again after unlock. State subscriptions are suspended:
+each gets a `locked` line, no state, and a full-state line after unlock.
 
 Headless sessions are unchanged: their creator holds every cap, the admin-only
 actions are the same list, and `quit` still works while locked.

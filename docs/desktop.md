@@ -162,6 +162,9 @@ Each window also carries metadata keys:
 - `content_type`: `game`, `video`, `photo` or empty, from `wp_content_type_v1`.
 - `xwayland`: the window is an X11 window on either backend.
 - `marks`: the window's [marks](config.md#marks), sorted; `[]` when it has none.
+- `rect`: `{x, y, width, height}` of a floating window in logical pixels of its output, like a tile's rect. Tiled and stashed windows have no `rect`; a tile's rect is in `workspaces`.
+
+Each output carries its place in the global logical layout: `x`, `y`, `width` and `height`, and its `scale`.
 
 The top-level `mode` key is the active [bind mode](config.md#modes), empty in default. `help` is true while the [shortcut sheet](config.md#shortcut-sheet) is open, including while hint mode or the window switcher hides it.
 
