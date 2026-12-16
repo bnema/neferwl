@@ -344,7 +344,12 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 			go func() {
 				defer workers.Done()
 				if err := s.grants.Run(ctx); err != nil {
-					s.log.Warn().Err(err).Msg("control allowlist reload disabled")
+					if ctx.Err() != nil {
+						// Shutdown: the watch closed with the session.
+						s.log.Warn().Err(err).Msg("control allowlist watch close")
+					} else {
+						s.log.Warn().Err(err).Msg("control allowlist reload disabled")
+					}
 				}
 			}()
 		}

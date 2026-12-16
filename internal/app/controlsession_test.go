@@ -1,12 +1,10 @@
 package app
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"bnema.dev/zerowrap"
@@ -15,25 +13,8 @@ import (
 	"github.com/bnema/neferwl/internal/core"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
+	"github.com/bnema/neferwl/internal/ports"
 )
-
-// lockedBuf is a locked bytes.Buffer, a real io.Writer.
-type lockedBuf struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuf) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuf) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
 
 // The desktop wiring must never give the control server nil grants, which
 // would grant every client every cap; headless keeps nil.
@@ -57,19 +38,11 @@ func TestControlOptionsForGrants(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := core.PlanBackend(tc.backend, tc.profile, core.PlanOverrides{})
-			var in = func() *portsmocks.MockControlGrants {
-				if tc.grants {
-					return grants
-				}
-				return nil
-			}()
-			var got control.Options
-			var err error
-			if in == nil {
-				got, err = controlOptionsFor(plan, nil, control.Options{FramesDir: "/x"})
-			} else {
-				got, err = controlOptionsFor(plan, in, control.Options{FramesDir: "/x"})
+			var in ports.ControlGrants
+			if tc.grants {
+				in = grants
 			}
+			got, err := controlOptionsFor(plan, in, control.Options{FramesDir: "/x"})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
@@ -89,14 +62,14 @@ func TestControlOptionsForGrants(t *testing.T) {
 	}
 }
 
-func testWiringLog(out *lockedBuf) zerowrap.Logger {
+func testWiringLog(out *lockedBuffer) zerowrap.Logger {
 	return zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: out}).WithField("component", "app")
 }
 
 func TestCreateRegistryDesktop(t *testing.T) {
 	runtime := t.TempDir()
 	desktop := core.PlanBackend(domain.BackendDRM, domain.ProfileEphemeral, core.PlanOverrides{})
-	var out lockedBuf
+	var out lockedBuffer
 	log := testWiringLog(&out)
 
 	// A desktop registers as "desktop", whatever id was asked.
@@ -142,7 +115,7 @@ func TestCreateRegistryDesktop(t *testing.T) {
 
 func TestCreateRegistryHeadlessUnchanged(t *testing.T) {
 	runtime := t.TempDir()
-	var out lockedBuf
+	var out lockedBuffer
 	log := testWiringLog(&out)
 	eph := core.PlanBackend(domain.BackendHeadless, domain.ProfileEphemeral, core.PlanOverrides{})
 	named, err := createRegistry(eph, runtime, "mine", log)
@@ -212,4 +185,28 @@ func TestDesktopStateAndChildEnv(t *testing.T) {
 	if got, err := stateFilePath(eph, "", "/d.json", nil); err != nil || got != "/d.json" {
 		t.Fatal(got, err)
 	}
+}
+
+// A headless session cannot take the desktop's name.
+func TestCreateRegistryReservesDesktopID(t *testing.T) {
+	runtime := t.TempDir()
+	var out lockedBuffer
+	log := testWiringLog(&out)
+	for _, profile := range []domain.Profile{domain.ProfileEphemeral, domain.ProfilePersistent} {
+		plan := core.PlanBackend(domain.BackendHeadless, profile, core.PlanOverrides{})
+		dir, err := createRegistry(plan, runtime, domain.DesktopSessionID, log)
+		if !errors.Is(err, errReservedID) || dir != nil {
+			t.Fatalf("%s: %v %v", profile, dir, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(sessiondir.Root(runtime), domain.DesktopSessionID)); !os.IsNotExist(err) {
+		t.Fatalf("the reserved id was created: %v", err)
+	}
+	// The desktop itself still registers under it.
+	desktop := core.PlanBackend(domain.BackendDRM, domain.ProfileEphemeral, core.PlanOverrides{})
+	dir, err := createRegistry(desktop, runtime, "", log)
+	if err != nil || dir == nil || dir.Meta().ID != domain.DesktopSessionID {
+		t.Fatalf("%v %v", dir, err)
+	}
+	_ = dir.Close()
 }

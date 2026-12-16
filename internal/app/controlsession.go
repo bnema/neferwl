@@ -12,6 +12,10 @@ import (
 	"github.com/bnema/neferwl/internal/ports"
 )
 
+// errReservedID: only the DRM desktop registers as "desktop"; a headless
+// session must not squat the name the desktop target resolves to.
+var errReservedID = errors.New("session id \"desktop\" is reserved for the desktop session")
+
 // errNoGrants: a desktop control socket needs a grants policy. Without one,
 // control.Options.Grants would be nil, which grants every client every cap.
 var errNoGrants = errors.New("desktop control without a grants policy")
@@ -50,6 +54,9 @@ func createRegistry(plan core.BackendPlan, runtimeDir, id string, log zerowrap.L
 			return nil, nil
 		}
 		return dir, nil
+	}
+	if id == domain.DesktopSessionID {
+		return nil, errReservedID
 	}
 	if id == "" {
 		id = sessiondir.NewID()

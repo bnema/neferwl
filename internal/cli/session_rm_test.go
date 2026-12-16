@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -125,6 +126,25 @@ func TestRefuseDesktopRemoval(t *testing.T) {
 // at the process: nothing is sent, the lock is untouched, and no signal can
 // follow.
 func TestSessionRemoveRefusesDesktop(t *testing.T) {
+	// The session's process is another one, alive and running this very
+	// executable: terminateSession would signal it if the refusal came late.
+	child := exec.Command(os.Args[0], "-test.run=^TestSessionHelperProcess$")
+	child.Env = append(os.Environ(), "NEFERWL_TEST_SESSION_CHILD=hold")
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	childPID := child.Process.Pid
+	reaped := false
+	defer func() {
+		if !reaped {
+			_ = stdin.Close()
+			_ = child.Wait()
+		}
+	}()
 	runtime := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	d, err := sessiondir.Create(runtime, domain.DesktopSessionID)
@@ -133,7 +153,7 @@ func TestSessionRemoveRefusesDesktop(t *testing.T) {
 	}
 	defer func() { _ = d.Close() }()
 	path := filepath.Join(d.Path(), "control.sock")
-	if err := d.WriteMeta(sessiondir.Meta{ID: "desktop", Kind: "desktop", Control: path, PID: os.Getpid()}); err != nil {
+	if err := d.WriteMeta(sessiondir.Meta{ID: "desktop", Kind: "desktop", Control: path, PID: childPID}); err != nil {
 		t.Fatal(err)
 	}
 	listener, err := net.Listen("unix", path)
@@ -164,7 +184,7 @@ func TestSessionRemoveRefusesDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = other.Close() }()
-	if err := other.WriteMeta(sessiondir.Meta{ID: "nested", Kind: "desktop", Control: filepath.Join(other.Path(), "none.sock"), PID: os.Getpid()}); err != nil {
+	if err := other.WriteMeta(sessiondir.Meta{ID: "nested", Kind: "desktop", Control: filepath.Join(other.Path(), "none.sock"), PID: childPID}); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, stderr := execute(t, "session", "rm", "nested"); code == 0 || !strings.Contains(stderr, "desktop session is not removable") {
@@ -183,6 +203,18 @@ func TestSessionRemoveRefusesDesktop(t *testing.T) {
 	case sig := <-terms:
 		t.Fatalf("signal %v sent", sig)
 	default:
+	}
+	// The process is still alive, and it was never sent a signal: it ends by
+	// its own stdin closing, not by SIGTERM (exit status 11).
+	if err := syscall.Kill(childPID, 0); err != nil {
+		t.Fatalf("the session process is gone: %v", err)
+	}
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reaped = true
+	if err := child.Wait(); err != nil {
+		t.Fatalf("the session process was signalled: %v", err)
 	}
 	// The session is still registered and live.
 	metas, err := sessiondir.List(runtime)

@@ -76,6 +76,9 @@ func sessionNew(ctx context.Context, env Env, args []string) error {
 	if !sessiondir.ValidID(*id) {
 		return usagef("invalid session id %q", *id)
 	}
+	if *id == domain.DesktopSessionID {
+		return usagef("session id %q is reserved for the desktop session", *id)
+	}
 	if _, err := domain.ParseProfile(*profile); err != nil {
 		return usagef("%v", err)
 	}

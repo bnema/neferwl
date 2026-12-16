@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -45,6 +46,20 @@ func TestSessionHelperProcess(t *testing.T) {
 		}
 		<-ctx.Done()
 		os.Exit(10)
+	}
+	if mode == "hold" {
+		// A stand-in for a live session: it stays until its stdin closes, and
+		// reports a SIGTERM through its exit status.
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		eof := make(chan struct{})
+		go func() { _, _ = io.Copy(io.Discard, os.Stdin); close(eof) }()
+		select {
+		case <-term:
+			os.Exit(11)
+		case <-eof:
+			os.Exit(0)
+		}
 	}
 	if mode == "fail" {
 		os.Exit(7)
@@ -104,5 +119,15 @@ func TestStartSessionSignalCancellation(t *testing.T) {
 	}
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("child %d still exists after cancellation: %v", pid, err)
+	}
+}
+
+func TestSessionNewReservesDesktopID(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	for _, args := range [][]string{{"session", "new", "--id", "desktop"}, {"session", "new", "--id=desktop", "--profile", "persistent"}} {
+		code, _, stderr := execute(t, args...)
+		if code != 2 || !strings.Contains(stderr, "reserved for the desktop session") {
+			t.Fatalf("%v: %d %q", args, code, stderr)
+		}
 	}
 }
