@@ -2,7 +2,10 @@ package captureallow
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -48,12 +51,15 @@ func TestParse(t *testing.T) {
 				t.Fatalf("mode %v, want %v", p.Mode(), tc.mode)
 			}
 			for _, e := range tc.allowed {
-				if !p.Allows(e) {
+				if !p.Listed(e) && p.Mode() != ModeDisabled {
+					t.Errorf("%q not listed", e)
+				}
+				if p.Mode() == ModeDisabled && !p.Allows(e, 0, 0) {
 					t.Errorf("%q refused", e)
 				}
 			}
 			for _, e := range tc.refused {
-				if p.Allows(e) {
+				if p.Listed(e) || p.Allows(e, 1, 1) {
 					t.Errorf("%q allowed", e)
 				}
 			}
@@ -80,21 +86,79 @@ func TestBuiltin(t *testing.T) {
 		t.Fatalf("mode %v, len %d", p.Mode(), p.Len())
 	}
 	for _, e := range want {
-		if !p.Allows(e) {
-			t.Fatalf("%s refused", e)
+		if !p.Listed(e) {
+			t.Fatalf("%s not listed", e)
 		}
 	}
-	if p.Allows("/usr/bin/other") {
+	if p.Listed("/usr/bin/other") {
 		t.Fatal("unlisted allowed")
 	}
 }
 
 func TestPolicyModes(t *testing.T) {
-	if !Disabled().Allows("/x") || Closed().Allows("/x") || (&Policy{}).Allows("/x") {
+	if !Disabled().Allows("/x", 0, 0) || Closed().Allows("/x", 1, 1) || (&Policy{}).Allows("/x", 1, 1) {
 		t.Fatal("Disabled allows, Closed and the zero value refuse")
 	}
 	p, _ := Parse(strings.NewReader("/a\n"))
-	if p.Allows("a") {
+	if p.Allows("a", 1, 1) {
 		t.Fatal("relative exe allowed")
+	}
+}
+
+// fileID is the device and inode of the file at path.
+func fileID(t *testing.T, path string) (dev, ino uint64) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	return uint64(st.Dev), st.Ino
+}
+
+func TestAllowsChecksFileIdentity(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, f := range []string{a, b} {
+		if err := os.WriteFile(f, []byte(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aDev, aIno := fileID(t, a)
+	bDev, bIno := fileID(t, b)
+	p, err := Parse(strings.NewReader(a + "\n" + filepath.Join(dir, "missing") + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		path     string
+		dev, ino uint64
+		want     bool
+	}{
+		{"same file", a, aDev, aIno, true},
+		{"cleaned path", dir + "//./a", aDev, aIno, true},
+		{"listed path, other file", a, bDev, bIno, false},
+		{"other device", a, aDev + 1, aIno, false},
+		{"zero identity", a, 0, 0, false},
+		{"listed file missing", filepath.Join(dir, "missing"), aDev, aIno, false},
+		{"not listed", b, bDev, bIno, false},
+	} {
+		if got := p.Allows(tc.path, tc.dev, tc.ino); got != tc.want {
+			t.Errorf("%s: Allows = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// Nothing is cached: replacing the file changes the answer at once.
+	if err := os.Remove(a); err != nil {
+		t.Fatal(err)
+	}
+	if p.Allows(a, aDev, aIno) {
+		t.Error("removed file still allowed")
+	}
+	if err := os.Rename(b, a); err != nil {
+		t.Fatal(err)
+	}
+	if !p.Allows(a, bDev, bIno) || p.Allows(a, aDev, aIno) {
+		t.Error("replaced file: the new identity must be the one that passes")
 	}
 }

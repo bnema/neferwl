@@ -3,6 +3,8 @@ package screencast
 import (
 	"os"
 
+	"github.com/bnema/neferwl/internal/adapters/peerexe"
+
 	"bnema.dev/zerobus"
 )
 
@@ -44,7 +46,7 @@ type caller struct {
 	serial uint32 // the outstanding GetConnectionUnixProcessID request
 	pid    int
 	pidfd  *os.File
-	exe    string
+	exe    peerexe.ExeFile
 }
 
 func (c *caller) release() {
@@ -181,7 +183,7 @@ func (s *Service) onBusReply(m *zerobus.Message) {
 			// maxCallers entries until it leaves the bus, and enough of
 			// them would lock the real portal out. It is checked again,
 			// from a free entry, if it calls again.
-			s.log.Info().Str("sender", c.name).Str("exe", exe).Msg("caller refused: executable not allowed")
+			s.log.Info().Str("sender", c.name).Str("exe", exe.Path).Msg("caller refused: executable not allowed (not listed, or not the listed file)")
 			s.failCaller(c, "")
 			return
 		}
@@ -238,9 +240,9 @@ func (s *Service) onGone(name string) {
 }
 
 // allowed reports whether the allowlist in force admits exe.
-func (s *Service) allowed(exe string) bool {
+func (s *Service) allowed(exe peerexe.ExeFile) bool {
 	p := s.policy()
-	return p != nil && p.Allows(exe)
+	return p != nil && p.Allows(exe.Path, exe.Dev, exe.Ino)
 }
 
 // recheck reads the executable behind the pidfd again, so an exec after the
@@ -252,7 +254,7 @@ func (s *Service) recheck(c *caller) bool {
 		return false
 	}
 	if exe != c.exe {
-		s.log.Info().Str("sender", c.name).Str("was", c.exe).Str("now", exe).Msg("caller executable changed")
+		s.log.Info().Str("sender", c.name).Str("was", c.exe.Path).Str("now", exe.Path).Msg("caller executable changed")
 		c.exe = exe
 	}
 	return s.allowed(exe)

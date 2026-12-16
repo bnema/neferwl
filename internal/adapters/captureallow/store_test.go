@@ -47,14 +47,14 @@ func newTestStore(path string, log zerowrap.Logger) *Store { return NewStoreOwne
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
 	p, err := load(filepath.Join(dir, "missing"), uid)
-	if !errors.Is(err, fs.ErrNotExist) || p.Mode() != ModeList || !p.Allows("/usr/bin/grim") || p.Allows("/usr/bin/other") {
+	if !errors.Is(err, fs.ErrNotExist) || p.Mode() != ModeList || !p.Listed("/usr/bin/grim") || p.Listed("/usr/bin/other") {
 		t.Fatalf("missing: %v, %v", p.Mode(), err)
 	}
 	bad := filepath.Join(dir, "bad")
 	_ = os.WriteFile(bad, []byte("/ok\nrelative\n"), 0o644)
 	p, err = load(bad, uid)
 	var pe *ParseError
-	if !errors.As(err, &pe) || pe.Line != 2 || p.Mode() != ModeClosed || p.Allows("/ok") {
+	if !errors.As(err, &pe) || pe.Line != 2 || p.Mode() != ModeClosed || p.Listed("/ok") {
 		t.Fatalf("invalid: %v, %v", p.Mode(), err)
 	}
 	// A directory is unreadable as a file: fail closed, not disabled.
@@ -68,7 +68,7 @@ func TestStoreStartupLogs(t *testing.T) {
 	dir := t.TempDir()
 	var out logBuf
 	s := newTestStore(filepath.Join(dir, "capture-allow"), testLog(&out))
-	if !s.Policy().Allows("/usr/bin/grim") || s.Policy().Allows("/any") {
+	if !s.Policy().Listed("/usr/bin/grim") || s.Policy().Listed("/any") {
 		t.Fatal("missing file must give the built-in list")
 	}
 	log := out.String()
@@ -79,7 +79,7 @@ func TestStoreStartupLogs(t *testing.T) {
 	_ = os.WriteFile(bad, []byte("/ok\n\nnope\n"), 0o644)
 	out = logBuf{}
 	s = newTestStore(bad, testLog(&out))
-	if s.Policy().Allows("/ok") {
+	if s.Policy().Listed("/ok") {
 		t.Fatal("invalid file must fail closed")
 	}
 	log = out.String()
@@ -135,8 +135,8 @@ func TestStoreReloads(t *testing.T) {
 		}
 	}
 	write("/usr/bin/grim\n")
-	waitFor(t, reloaded, "list", func() bool { return s.Policy().Mode() == ModeList && s.Policy().Allows("/usr/bin/grim") })
-	if s.Policy().Allows("/usr/bin/other") {
+	waitFor(t, reloaded, "list", func() bool { return s.Policy().Mode() == ModeList && s.Policy().Listed("/usr/bin/grim") })
+	if s.Policy().Listed("/usr/bin/other") {
 		t.Fatal("unlisted allowed")
 	}
 	write("/usr/bin/other\nbroken\n")
@@ -147,11 +147,11 @@ func TestStoreReloads(t *testing.T) {
 	if err := os.WriteFile(path, []byte("/usr/bin/third\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, reloaded, "in place", func() bool { return s.Policy().Allows("/usr/bin/third") && !s.Policy().Allows("/x") })
+	waitFor(t, reloaded, "in place", func() bool { return s.Policy().Listed("/usr/bin/third") && !s.Policy().Listed("/x") })
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, reloaded, "removed", func() bool { return s.Policy().Allows("/usr/bin/grim") && !s.Policy().Allows("/usr/bin/third") })
+	waitFor(t, reloaded, "removed", func() bool { return s.Policy().Listed("/usr/bin/grim") && !s.Policy().Listed("/usr/bin/third") })
 	if s.Policy().Mode() != ModeList || s.Policy().Len() != Builtin().Len() {
 		t.Fatal("deleting the file must restore the built-in list")
 	}
@@ -194,7 +194,7 @@ func TestStoreWaitsForMissingDirectory(t *testing.T) {
 	if err := os.WriteFile(path, []byte("/usr/bin/other\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, reloaded, "list after mkdir", func() bool { return s.Policy().Mode() == ModeList && s.Policy().Allows("/usr/bin/other") })
+	waitFor(t, reloaded, "list after mkdir", func() bool { return s.Policy().Mode() == ModeList && s.Policy().Listed("/usr/bin/other") })
 }
 
 func mustWrite(t *testing.T, path, content string, mode os.FileMode) {
@@ -218,7 +218,7 @@ func TestLoadRefusesUntrusted(t *testing.T) {
 		mustWrite(t, path, "/usr/bin/grim\n", 0o644)
 		return dir, path
 	}
-	if p, err := load(func() string { _, p := good(t); return p }(), uid); err != nil || !p.Allows("/usr/bin/grim") {
+	if p, err := load(func() string { _, p := good(t); return p }(), uid); err != nil || !p.Listed("/usr/bin/grim") {
 		t.Fatalf("trusted file: %v", err)
 	}
 	for _, tc := range []struct {
@@ -266,7 +266,7 @@ func TestLoadRefusesUntrusted(t *testing.T) {
 			dir, path := good(t)
 			path = tc.setup(t, dir, path)
 			p, err := load(path, tc.owner)
-			if err == nil || p.Mode() != ModeClosed || p.Allows("/usr/bin/grim") || !strings.Contains(err.Error(), tc.want) {
+			if err == nil || p.Mode() != ModeClosed || p.Listed("/usr/bin/grim") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("mode %v, err %v; want closed, %q", p.Mode(), err, tc.want)
 			}
 		})
@@ -276,7 +276,7 @@ func TestLoadRefusesUntrusted(t *testing.T) {
 	t.Run("missing holding directory", func(t *testing.T) {
 		dir, _ := good(t)
 		p, err := load(filepath.Join(dir, "sub", "capture-allow"), uid)
-		if !errors.Is(err, fs.ErrNotExist) || p.Mode() != ModeList || !p.Allows("/usr/bin/grim") || p.Allows("/usr/bin/other") {
+		if !errors.Is(err, fs.ErrNotExist) || p.Mode() != ModeList || !p.Listed("/usr/bin/grim") || p.Listed("/usr/bin/other") {
 			t.Fatalf("mode %v, err %v", p.Mode(), err)
 		}
 	})
@@ -329,7 +329,7 @@ func TestStoreLogsUntrusted(t *testing.T) {
 	mustWrite(t, path, "*\n", 0o666)
 	var out logBuf
 	s := newTestStore(path, testLog(&out))
-	if s.Policy().Allows("/any") || !strings.Contains(out.String(), `"level":"error"`) || !strings.Contains(out.String(), "writable by group or others") {
+	if s.Policy().Listed("/any") || !strings.Contains(out.String(), `"level":"error"`) || !strings.Contains(out.String(), "writable by group or others") {
 		t.Fatalf("log = %s", out.String())
 	}
 }

@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // DefaultPath is where the allowlist lives.
@@ -71,9 +73,14 @@ func (p *Policy) equal(o *Policy) bool {
 	return p.mode == o.mode && maps.Equal(p.exes, o.exes)
 }
 
-// Allows reports whether the executable at path may capture. The comparison
-// is exact, on the cleaned absolute path.
-func (p *Policy) Allows(exe string) bool {
+// Allows reports whether the peer may capture. In list mode the peer's path
+// must be listed and the peer must run the listed file itself: path is text
+// in the peer's own mount namespace, which a process of the same user can
+// shape with a bind mount, so the listed path is stat'ed here, in the
+// caller's namespace, on every call (nothing is cached: packages get
+// upgraded) and must have the peer's device and inode (dev, ino). A zero
+// identity, a stat error or a mismatch refuses.
+func (p *Policy) Allows(exe string, dev, ino uint64) bool {
 	switch p.mode {
 	case ModeDisabled:
 		return true
@@ -83,7 +90,24 @@ func (p *Policy) Allows(exe string) bool {
 	if !filepath.IsAbs(exe) {
 		return false
 	}
-	_, ok := p.exes[filepath.Clean(exe)]
+	path := filepath.Clean(exe)
+	if _, ok := p.exes[path]; !ok {
+		return false
+	}
+	if dev == 0 && ino == 0 {
+		return false
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && uint64(st.Dev) == dev && st.Ino == ino //nolint:unconvert // Dev is not uint64 on every arch
+}
+
+// Listed reports whether path is listed, without any identity check.
+func (p *Policy) Listed(path string) bool {
+	_, ok := p.exes[filepath.Clean(path)]
 	return ok
 }
 

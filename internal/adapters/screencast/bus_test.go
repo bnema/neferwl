@@ -11,6 +11,7 @@ import (
 
 	"bnema.dev/zerobus"
 	"github.com/bnema/neferwl/internal/adapters/captureallow"
+	"github.com/bnema/neferwl/internal/adapters/peerexe"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/stretchr/testify/mock"
 )
@@ -256,7 +257,7 @@ func readUntil(t *testing.T, c *zerobus.Conn, member string) *zerobus.Message {
 // object and every method, and nothing is created.
 func TestDisallowedCallerGetsAccessDenied(t *testing.T) {
 	h, c := ready(t, harnessOpts{})
-	h.peers.exe.Store("/usr/bin/evil")
+	h.peers.exe.Store(h.evil)
 	for _, tc := range []struct {
 		dest, path, iface, member, sig string
 		body                           func(*zerobus.Encoder)
@@ -299,7 +300,7 @@ func TestExecAfterFirstCheckIsCaught(t *testing.T) {
 	if name, _ := callErr(t, c, nameIntrospect, pathIntrospect, ifaceIntrospect, "GetWindows", "", nil); name != "" {
 		t.Fatalf("first call: %q", name)
 	}
-	h.peers.exe.Store("/usr/bin/evil")
+	h.peers.exe.Store(h.evil)
 	// Not a privileged entry point: the cached executable still serves it.
 	if name, _ := callErr(t, c, nameDisplayConfig, pathDisplayConfig, ifaceDisplayConfig, "GetCurrentState", "", nil); name != "" {
 		t.Fatalf("cached call: %q", name)
@@ -387,7 +388,8 @@ func TestPendingTableFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = server.Close() })
-	s := New(captureallow.Builtin, nil, testLog(&logBuf{}))
+	grim, pol := listedPolicy(t)
+	s := New(func() *captureallow.Policy { return pol }, nil, testLog(&logBuf{}))
 	s.conn = server
 	peer := &s.callers[0]
 	*peer = caller{state: callerPid, name: c.UniqueName()}
@@ -408,7 +410,7 @@ func TestPendingTableFull(t *testing.T) {
 	if m.Type != zerobus.TypeError || m.ReplySerial != maxPending+1 || m.ErrorName != errLimits {
 		t.Fatalf("17th request: type %d error %q reply %d", m.Type, m.ErrorName, m.ReplySerial)
 	}
-	peer.state, peer.exe = callerKnown, "/usr/bin/grim"
+	peer.state, peer.exe = callerKnown, grim
 	s.flush(peer)
 	for range maxPending {
 		m, err := c.ReadMessage()
@@ -616,11 +618,11 @@ func TestDisplayConfigAndWindows(t *testing.T) {
 //testpolicy:realtime service integration uses a private D-Bus daemon and Unix descriptors
 func TestInventorySignalsGoToAllowedPeersOnly(t *testing.T) {
 	h := newSvcHarness(t, harnessOpts{})
-	h.peers.exeFile = func(n int) string {
+	h.peers.exeFile = func(n int) peerexe.ExeFile {
 		if n == 0 || n == 2 {
-			return "/usr/bin/grim"
+			return h.grim
 		}
-		return "/usr/bin/evil"
+		return h.evil
 	}
 	allowed, denied, gone := h.client(), h.client(), h.client()
 	for _, n := range []string{nameDisplayConfig, nameIntrospect} {
@@ -707,11 +709,11 @@ func TestDeniedCallersDoNotExhaustTheCache(t *testing.T) {
 	// One pidfd per check: the first peer is checked twice.
 	const deniedChecks = denied + 1
 	h := newSvcHarness(t, harnessOpts{})
-	h.peers.exeFile = func(n int) string {
+	h.peers.exeFile = func(n int) peerexe.ExeFile {
 		if n < deniedChecks {
-			return "/usr/bin/evil"
+			return h.evil
 		}
-		return "/usr/bin/grim"
+		return h.grim
 	}
 	c0 := h.client()
 	h.waitName(c0, nameIntrospect)
@@ -783,10 +785,11 @@ func TestCallDuringNameAcquisition(t *testing.T) {
 	if err := client.AddMatch("type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='" + nameIntrospect + "'"); err != nil {
 		t.Fatal(err)
 	}
-	s := New(captureallow.Builtin, nil, testLog(&logBuf{}))
+	grim, pol := listedPolicy(t)
+	s := New(func() *captureallow.Policy { return pol }, nil, testLog(&logBuf{}))
 	defer func() { _ = s.poller.Close() }()
 	// Authentication is orthogonal; this peer has already been checked.
-	s.callers[0] = caller{state: callerKnown, name: client.UniqueName(), exe: "/usr/bin/grim"}
+	s.callers[0] = caller{state: callerKnown, name: client.UniqueName(), exe: grim}
 	b := newMockbus(t)
 	s.conn = b
 	s.ctx = context.Background()
@@ -897,4 +900,36 @@ func TestAcquireConnectionClosedAfterUnrelatedReply(t *testing.T) {
 	if err := s.acquire(); !errors.Is(err, zerobus.ErrClosed) {
 		t.Fatalf("acquire error: %v", err)
 	}
+}
+
+// A peer whose path is listed but whose file is another one (a bind mount in
+// its own namespace) is refused, and so is one with no identity.
+func TestListedPathOtherFileRefused(t *testing.T) {
+	for name, exe := range map[string]func(h *svcHarness) peerexe.ExeFile{
+		"other inode": func(h *svcHarness) peerexe.ExeFile {
+			return peerexe.ExeFile{Path: h.grim.Path, Dev: h.evil.Dev, Ino: h.evil.Ino}
+		},
+		"no identity": func(h *svcHarness) peerexe.ExeFile { return peerexe.ExeFile{Path: h.grim.Path} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newSvcHarness(t, harnessOpts{})
+			h.peers.exeNow = func() peerexe.ExeFile { return exe(h) }
+			c := h.client()
+			h.waitName(c, nameIntrospect)
+			if got, _ := callErr(t, c, nameIntrospect, pathIntrospect, ifaceIntrospect, "GetWindows", "", nil); got != errAccessDenied {
+				t.Fatalf("listed path, other file: %q", got)
+			}
+		})
+	}
+}
+
+// listedPolicy is a policy listing one real file, and that file as a peer.
+func listedPolicy(t *testing.T) (peerexe.ExeFile, *captureallow.Policy) {
+	t.Helper()
+	grim := tempExe(t, "grim")
+	pol, err := captureallow.Parse(strings.NewReader(grim.Path + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return grim, pol
 }

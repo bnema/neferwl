@@ -4,9 +4,9 @@ import (
 	"errors"
 	"os"
 
+	"bnema.dev/purego-libwayland/server"
 	"github.com/bnema/neferwl/internal/adapters/captureallow"
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
-	"bnema.dev/purego-libwayland/server"
 )
 
 // mayCapture is the one place that decides whether a client may capture the
@@ -47,7 +47,7 @@ func (s *Server) mayCapture(c server.Client) bool {
 func (s *Server) mayCaptureFrame(c server.Client) bool {
 	return s.mayCaptureWith(c, func(c server.Client) *peerID {
 		id := s.peerEntry(c)
-		if id.exe == "" && id.err == nil {
+		if id.exe.Path == "" && id.err == nil {
 			// Never resolved: the policy was off when the session began.
 			id = s.peerIdentity(c)
 		}
@@ -83,8 +83,12 @@ func (s *Server) mayCaptureWith(c server.Client, resolve func(server.Client) *pe
 		s.refuseOnce(c, "executable unknown: "+id.err.Error(), "", id.pid)
 		return false
 	}
-	if !pol.Allows(id.exe) {
-		s.refuseOnce(c, "executable not in allowlist", id.exe, id.pid)
+	if !pol.Allows(id.exe.Path, id.exe.Dev, id.exe.Ino) {
+		reason := "executable not in allowlist"
+		if pol.Listed(id.exe.Path) {
+			reason = "executable is not the listed file"
+		}
+		s.refuseOnce(c, reason, id.exe.Path, id.pid)
 		return false
 	}
 	return true
@@ -94,8 +98,8 @@ func (s *Server) mayCaptureWith(c server.Client, resolve func(server.Client) *pe
 // pidfd is kept across decisions: the executable is read again at each one,
 // so an exec after connecting is seen.
 type peerID struct {
-	pidfd *os.File // pins the peer process; closed with the client
-	exe   string   // the last resolution, for mayCaptureFrame
+	pidfd *os.File        // pins the peer process; closed with the client
+	exe   peerexe.ExeFile // the last resolution, for mayCaptureFrame
 	pid   int
 	err   error
 	// refused holds the refusals already logged (reason and executable), so
@@ -127,7 +131,7 @@ func (s *Server) peerEntry(c server.Client) *peerID {
 // on every call. Failures are not cached.
 func (s *Server) peerIdentity(c server.Client) *peerID {
 	id := s.peerEntry(c)
-	id.exe, id.err = "", nil
+	id.exe, id.err = peerexe.ExeFile{}, nil
 	cred, _ := c.Credentials()
 	id.pid = cred.PID
 	if id.pidfd == nil {

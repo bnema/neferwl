@@ -6,15 +6,18 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"bnema.dev/zerobus"
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/captureallow"
+	"github.com/bnema/neferwl/internal/adapters/peerexe"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/stretchr/testify/mock"
@@ -78,15 +81,15 @@ func testLog(out *logBuf) zerowrap.Logger {
 // peers is what the mocked peerResolver answers: the executable and pid
 // of every peer.
 type peers struct {
-	exe     atomic.Value // string
-	exeNow  func() string
+	exe     atomic.Value // peerexe.ExeFile
+	exeNow  func() peerexe.ExeFile
 	pid     atomic.Int64
 	openErr error
 	exePid  func(open int) int // pid Exe reports; the opened one when nil
 
 	// exeFile, when set, tells the executable of one pidfd: the pidfds are
 	// numbered in the order Open handed them out (0 is the first peer).
-	exeFile func(n int) string
+	exeFile func(n int) peerexe.ExeFile
 	mu      sync.Mutex
 	opened  []*os.File
 	// ends[i] is the write end of the pipe whose read end is opened[i]: it
@@ -135,21 +138,37 @@ func (p *peers) number(f *os.File) int {
 // svcHarness runs a Service on a private bus with mocked executables and
 // PipeWire.
 type svcHarness struct {
-	t     *testing.T
-	addr  string
-	svc   *Service
-	cmds  chan domain.CastCommand
-	peers *peers
-	core  *mockvideoCore
-	run   *mockrunner
-	log   *logBuf
-	done  chan struct{}
+	grim, evil peerexe.ExeFile // the listed file and another one
+	t          *testing.T
+	addr       string
+	svc        *Service
+	cmds       chan domain.CastCommand
+	peers      *peers
+	core       *mockvideoCore
+	run        *mockrunner
+	log        *logBuf
+	done       chan struct{}
 
 	killBus func()             // loses the bus: the daemon dies
 	cancel  context.CancelFunc // stops the service, as the process exit does
 	closed  chan struct{}      // a PipeWire connection was closed
 	applied chan struct{}      // the owner applied an inventory
 	reaped  chan struct{}      // the owner freed dying sessions
+}
+
+// tempExe makes a regular file and returns it as the executable of a peer.
+func tempExe(t *testing.T, name string) peerexe.ExeFile {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	return peerexe.ExeFile{Path: path, Dev: uint64(st.Dev), Ino: st.Ino}
 }
 
 type harnessOpts struct {
@@ -166,10 +185,16 @@ func newSvcHarness(t *testing.T, o harnessOpts) *svcHarness {
 	t.Helper()
 	h := &svcHarness{t: t, cmds: make(chan domain.CastCommand, 64), peers: &peers{}, log: &logBuf{}, done: make(chan struct{}), closed: make(chan struct{}, 8)}
 	h.addr, h.killBus = startBus(t)
-	h.peers.exe.Store("/usr/bin/grim")
+	// Real files stand in for the listed program and for another one: the
+	// allowlist compares the file identity, not the path text.
+	h.grim, h.evil = tempExe(t, "grim"), tempExe(t, "evil")
+	h.peers.exe.Store(h.grim)
 	allow := o.allow
 	if allow == nil {
-		allow = captureallow.Builtin()
+		var err error
+		if allow, err = captureallow.Parse(strings.NewReader(h.grim.Path + "\n")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	h.svc = New(func() *captureallow.Policy { return allow }, h.cmds, testLog(h.log))
 	h.svc.address = h.addr
@@ -215,7 +240,7 @@ func newSvcHarness(t *testing.T, o harnessOpts) *svcHarness {
 		}
 		return f, err
 	}).Maybe()
-	res.EXPECT().Exe(mock.Anything).RunAndReturn(func(f *os.File) (string, int, error) {
+	res.EXPECT().Exe(mock.Anything).RunAndReturn(func(f *os.File) (peerexe.ExeFile, int, error) {
 		open := int(h.peers.pid.Load())
 		pid := open
 		if h.peers.exePid != nil {
@@ -227,7 +252,7 @@ func newSvcHarness(t *testing.T, o harnessOpts) *svcHarness {
 		if h.peers.exeNow != nil {
 			return h.peers.exeNow(), pid, nil
 		}
-		return h.peers.exe.Load().(string), pid, nil
+		return h.peers.exe.Load().(peerexe.ExeFile), pid, nil
 	}).Maybe()
 	h.svc.peers = res
 	h.run = newMockrunner(t)

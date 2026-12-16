@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,6 +31,21 @@ func allowStore(t *testing.T, content string) *captureallow.Store {
 		t.Fatal(err)
 	}
 	return captureallow.NewStoreOwnedBy(path, uint32(os.Getuid()), zerowrap.Default())
+}
+
+// listedExe makes a regular file and returns it as the executable of a peer.
+func listedExe(t *testing.T, name string) peerexe.ExeFile {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	return peerexe.ExeFile{Path: path, Dev: uint64(st.Dev), Ino: st.Ino}
 }
 
 func authHarness(t *testing.T, store *captureallow.Store, peer peerExe) (*admissionHarness, *lockedBuffer) {
@@ -177,11 +193,12 @@ func TestCaptureAllowlistResolvesEachRequest(t *testing.T) {
 		return pidfd, nil
 	}).Once()
 	var exes atomic.Int32
-	peer.EXPECT().Exe(pidfd).RunAndReturn(func(*os.File) (string, int, error) {
+	grim := listedExe(t, "grim")
+	peer.EXPECT().Exe(pidfd).RunAndReturn(func(*os.File) (peerexe.ExeFile, int, error) {
 		exes.Add(1)
-		return "/usr/bin/grim", 4242, nil
+		return grim, 4242, nil
 	})
-	h, out := authHarness(t, allowStore(t, "/usr/bin/grim\n"), peer)
+	h, out := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
 	a := h.client(t)
 	for i := 0; i < 3; i++ {
 		req, ok := h.accepted(t, a.captureWlr(t))
@@ -249,19 +266,21 @@ func TestCaptureAllowlistExecAfterConnect(t *testing.T) {
 	peer := newMockpeerExe(t)
 	pidfd := devNull(t)
 	peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
-	seq := []string{"/usr/bin/grim", "/usr/bin/evil", "/usr/bin/evil", "/usr/bin/grim", "/usr/bin/evil", "/usr/bin/evil2"}
+	grim := listedExe(t, "grim")
+	evil, evil2 := peerexe.ExeFile{Path: "/usr/bin/evil", Dev: 1, Ino: 2}, peerexe.ExeFile{Path: "/usr/bin/evil2", Dev: 1, Ino: 3}
+	seq := []peerexe.ExeFile{grim, evil, evil, grim, evil, evil2}
 	i := 0
-	peer.EXPECT().Exe(pidfd).RunAndReturn(func(*os.File) (string, int, error) {
+	peer.EXPECT().Exe(pidfd).RunAndReturn(func(*os.File) (peerexe.ExeFile, int, error) {
 		e := seq[i]
 		i++
 		return e, 4242, nil
 	})
-	h, out := authHarness(t, allowStore(t, "/usr/bin/grim\n"), peer)
+	h, out := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
 	a := h.client(t)
 	for n, want := range []bool{true, false, false, true, false, false} {
 		req, ok := h.accepted(t, a.captureWlr(t))
 		if ok != want {
-			t.Fatalf("request %d (%s): accepted = %v", n, seq[n], ok)
+			t.Fatalf("request %d (%s): accepted = %v", n, seq[n].Path, ok)
 		}
 		if ok {
 			h.complete(t, req, 0)
@@ -302,7 +321,7 @@ func TestCaptureAllowlistUnresolvedExecutableRefused(t *testing.T) {
 			peer := newMockpeerExe(t)
 			pidfd := devNull(t)
 			peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
-			peer.EXPECT().Exe(pidfd).Return("", 77, err).Times(2)
+			peer.EXPECT().Exe(pidfd).Return(peerexe.ExeFile{}, 77, err).Times(2)
 			h, out := authHarness(t, allowStore(t, "/usr/bin/grim\n"), peer)
 			a := h.client(t)
 			for i := 0; i < 2; i++ {
@@ -388,8 +407,8 @@ func TestLinuxPeerExeSelf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exe != self || pid != os.Getpid() {
-		t.Fatalf("Exe = %q, %d; want %q, %d", exe, pid, self, os.Getpid())
+	if exe.Path != self || exe.Ino == 0 || pid != os.Getpid() {
+		t.Fatalf("Exe = %+v, %d; want %q, %d", exe, pid, self, os.Getpid())
 	}
 	if _, err := (linuxPeerExe{noPidfd: true}).Pidfd(fds[0]); !errors.Is(err, peerexe.ErrNoPidfd) {
 		t.Fatalf("noPidfd: %v", err)
@@ -405,10 +424,11 @@ func TestCaptureAllowlistExclusionAttach(t *testing.T) {
 	p1, p2 := devNull(t), devNull(t)
 	peer.EXPECT().Pidfd(mock.Anything).Return(p1, nil).Once()
 	peer.EXPECT().Pidfd(mock.Anything).Return(p2, nil).Once()
-	peer.EXPECT().Exe(p1).Return("/usr/bin/nefercap", 11, nil)
-	peer.EXPECT().Exe(p2).Return("/usr/bin/other", 12, nil)
+	rec := listedExe(t, "nefercap")
+	peer.EXPECT().Exe(p1).Return(rec, 11, nil)
+	peer.EXPECT().Exe(p2).Return(peerexe.ExeFile{Path: "/usr/bin/other", Dev: 1, Ino: 9}, 12, nil)
 	h := newCaptureHarnessWith(t, func(o *Options, _ *Channels) {
-		o.CaptureAllow, o.peer = allowStore(t, "/usr/bin/nefercap\n"), peer
+		o.CaptureAllow, o.peer = allowStore(t, rec.Path+"\n"), peer
 	})
 	_, _, _, _, token := h.exclusionOwner(t)
 	hd := h.hud(t, domain.LayerOverlay, 2)
@@ -424,13 +444,14 @@ func TestCaptureAllowlistFrameUnknownExecutable(t *testing.T) {
 	pidfd := devNull(t)
 	peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
 	var calls atomic.Int32
-	peer.EXPECT().Exe(pidfd).RunAndReturn(func(*os.File) (string, int, error) {
+	grim := listedExe(t, "grim")
+	peer.EXPECT().Exe(pidfd).RunAndReturn(func(*os.File) (peerexe.ExeFile, int, error) {
 		if calls.Add(1) == 2 {
-			return "", 55, errors.New("peer exited")
+			return peerexe.ExeFile{}, 55, errors.New("peer exited")
 		}
-		return "/usr/bin/grim", 55, nil
+		return grim, 55, nil
 	})
-	h, out := authHarness(t, allowStore(t, "/usr/bin/grim\n"), peer)
+	h, out := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
 	a := h.client(t)
 	a.extMgr, a.session, _ = captureTestExt(t, a.c, a.output) // resolution 1: listed
 	if _, ok := h.accepted(t, a.captureWlr(t)); ok {          // resolution 2: fails
@@ -448,5 +469,33 @@ func TestCaptureAllowlistFrameUnknownExecutable(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"reason":"executable unknown: peer exited"`) {
 		t.Fatalf("log = %s", out.String())
+	}
+}
+
+// A peer whose path is listed but whose file is another one (a bind mount
+// over the listed path in its own namespace), or has no identity, is refused
+// and logged as not the listed file.
+func TestCaptureAllowlistListedPathOtherFileRefused(t *testing.T) {
+	for name, mod := range map[string]func(grim, other peerexe.ExeFile) peerexe.ExeFile{
+		"other inode": func(grim, other peerexe.ExeFile) peerexe.ExeFile {
+			return peerexe.ExeFile{Path: grim.Path, Dev: other.Dev, Ino: other.Ino}
+		},
+		"no identity": func(grim, _ peerexe.ExeFile) peerexe.ExeFile { return peerexe.ExeFile{Path: grim.Path} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			grim, other := listedExe(t, "grim"), listedExe(t, "other")
+			peer := newMockpeerExe(t)
+			pidfd := devNull(t)
+			peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
+			peer.EXPECT().Exe(pidfd).Return(mod(grim, other), 4242, nil)
+			h, out := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
+			a := h.client(t)
+			if _, ok := h.accepted(t, a.captureWlr(t)); ok {
+				t.Fatal("listed path, other file: captured")
+			}
+			if !strings.Contains(out.String(), "executable is not the listed file") {
+				t.Fatalf("log = %s", out.String())
+			}
+		})
 	}
 }

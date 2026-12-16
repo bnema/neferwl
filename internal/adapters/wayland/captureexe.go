@@ -16,14 +16,14 @@ type peerExe interface {
 	// while the file is open. peerexe.ErrNoPidfd means the kernel cannot give
 	// one.
 	Pidfd(sockFD int) (*os.File, error)
-	// Exe returns the path of the executable running as the process behind
+	// Exe returns the path and file identity (device, inode) of the executable running as the process behind
 	// pidfd, and its pid. A deleted executable, or a process that has
 	// exited, is an error.
-	Exe(pidfd *os.File) (exe string, pid int, err error)
+	Exe(pidfd *os.File) (exe peerexe.ExeFile, pid int, err error)
 }
 
 // linuxPeerExe resolves the peer through a pidfd (SO_PEERPIDFD, Linux 6.5+),
-// with the proof of peerexe.ExeOfPidfd. There is no fallback to the
+// with the proof of peerexe.ExeFileOfPidfd. There is no fallback to the
 // SO_PEERCRED pid: it has no such proof, so a kernel without SO_PEERPIDFD
 // identifies nobody.
 type linuxPeerExe struct {
@@ -38,7 +38,7 @@ func (l linuxPeerExe) Pidfd(sockFD int) (*os.File, error) {
 	return peerexe.Pidfd(sockFD)
 }
 
-func (linuxPeerExe) Exe(pidfd *os.File) (string, int, error) {
+func (linuxPeerExe) Exe(pidfd *os.File) (peerexe.ExeFile, int, error) {
 	defer runtime.KeepAlive(pidfd)
-	return peerexe.ExeOfPidfd(int(pidfd.Fd()))
+	return peerexe.ExeFileOfPidfd(int(pidfd.Fd()))
 }

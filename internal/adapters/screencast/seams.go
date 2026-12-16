@@ -61,7 +61,7 @@ type videoCore interface {
 // process behind a pid, Exe reads the executable through that pin.
 type peerResolver interface {
 	Open(pid int) (*os.File, error)
-	Exe(pidfd *os.File) (exe string, pid int, err error)
+	Exe(pidfd *os.File) (exe peerexe.ExeFile, pid int, err error)
 }
 
 // runner runs nefercap with args.
@@ -98,8 +98,8 @@ type pidfdPeers struct{}
 
 func (pidfdPeers) Open(pid int) (*os.File, error) { return peerexe.Open(pid) }
 
-func (pidfdPeers) Exe(pidfd *os.File) (string, int, error) {
-	exe, pid, err := peerexe.ExeOfPidfd(int(pidfd.Fd()))
+func (pidfdPeers) Exe(pidfd *os.File) (peerexe.ExeFile, int, error) {
+	exe, pid, err := peerexe.ExeFileOfPidfd(int(pidfd.Fd()))
 	runtime.KeepAlive(pidfd)
 	return exe, pid, err
 }

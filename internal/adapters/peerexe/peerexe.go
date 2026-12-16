@@ -1,7 +1,7 @@
 // Package peerexe names the executable behind a process through a pidfd.
 //
 // A pidfd pins its process: the pid cannot be recycled while the descriptor
-// is open. ExeOfPidfd reads the executable through that pin and proves the
+// is open. ExeFileOfPidfd reads the executable through that pin and proves the
 // process still existed after the read, so the answer is never the exe of a
 // process that took over a recycled pid. There is no fallback to a bare pid,
 // which has no such proof.
@@ -54,29 +54,6 @@ func Open(pid int) (*os.File, error) {
 	return os.NewFile(uintptr(fd), "pidfd"), nil
 }
 
-// ExeOfPidfd returns the executable and the pid of the process behind pidfd:
-//
-//  1. The pid is read from /proc/self/fdinfo/<pidfd>.
-//  2. /proc/<pid>/exe is read.
-//  3. pidfd_send_signal(pidfd, 0) then proves the process still exists. If it
-//     had exited before the read, the pid could have named someone else, and
-//     the answer is refused.
-//
-// A deleted executable is ErrExeDeleted. The caller keeps pidfd open (and
-// alive, runtime.KeepAlive if it holds an *os.File) during the call.
-func ExeOfPidfd(pidfd int) (string, int, error) {
-	pid, err := pidOfPidfd(pidfd)
-	if err != nil {
-		return "", 0, err
-	}
-	exe, err := readExe(pid)
-	// After the read: a process that is gone may have let its pid be reused.
-	if alive := unix.PidfdSendSignal(pidfd, 0, nil, 0); alive != nil {
-		return "", pid, fmt.Errorf("peer exited: %w", alive)
-	}
-	return exe, pid, err
-}
-
 // ExeFile is an executable named by its path and by the file behind it.
 type ExeFile struct {
 	// Path is the text of /proc/<pid>/exe, a path in the PEER's mount
@@ -86,7 +63,9 @@ type ExeFile struct {
 	Dev, Ino uint64
 }
 
-// ExeFileOfPidfd is ExeOfPidfd with the identity of the executable file. The
+// ExeFileOfPidfd returns the executable file and the pid of the process behind pidfd:
+// the pid is read from /proc/self/fdinfo/<pidfd>, /proc/<pid>/exe as a path
+// and as a file. The
 // identity comes from a stat that follows /proc/<pid>/exe, so it names the
 // file the process really runs even when Path was shaped by a bind mount in
 // the peer's own mount namespace. The same pidfd proof ends the call, after

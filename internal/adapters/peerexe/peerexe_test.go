@@ -32,13 +32,13 @@ func TestPidfdSelf(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = pidfd.Close() }()
-	exe, pid, err := ExeOfPidfd(int(pidfd.Fd()))
+	exe, pid, err := ExeFileOfPidfd(int(pidfd.Fd()))
 	runtime.KeepAlive(pidfd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exe != self || pid != os.Getpid() {
-		t.Fatalf("ExeOfPidfd = %q, %d; want %q, %d", exe, pid, self, os.Getpid())
+	if exe.Path != self || pid != os.Getpid() {
+		t.Fatalf("ExeFileOfPidfd = %q, %d; want %q, %d", exe.Path, pid, self, os.Getpid())
 	}
 }
 
@@ -53,13 +53,13 @@ func TestOpenSelf(t *testing.T) {
 		t.Skip("pidfd_open: ", err)
 	}
 	defer func() { _ = pidfd.Close() }()
-	exe, pid, err := ExeOfPidfd(int(pidfd.Fd()))
+	exe, pid, err := ExeFileOfPidfd(int(pidfd.Fd()))
 	runtime.KeepAlive(pidfd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exe != self || pid != os.Getpid() {
-		t.Fatalf("ExeOfPidfd = %q, %d; want %q, %d", exe, pid, self, os.Getpid())
+	if exe.Path != self || pid != os.Getpid() {
+		t.Fatalf("ExeFileOfPidfd = %q, %d; want %q, %d", exe.Path, pid, self, os.Getpid())
 	}
 }
 
@@ -71,64 +71,7 @@ func TestOpenMissingProcess(t *testing.T) {
 	}
 }
 
-// A process whose binary was removed is refused, and a peer that already
-// exited is never resolved from its (possibly recycled) pid.
-func TestExeOfPidfdDeletedAndExited(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "child")
-	src, err := os.ReadFile("/bin/sh")
-	if err != nil {
-		t.Skip("no /bin/sh")
-	}
-	if err := os.WriteFile(path, src, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stdinR, stdinW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stdinW.Close() }()
-	stdoutR, stdoutW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stdoutR.Close() }()
-	// The copied shell prints once it runs, then blocks reading stdin.
-	proc, err := os.StartProcess(path, []string{path, "-c", "echo ready; read _"}, &os.ProcAttr{Files: []*os.File{stdinR, stdoutW, nil}})
-	_ = stdinR.Close()
-	_ = stdoutW.Close()
-	if err != nil {
-		t.Skip("cannot run a copy of sh: ", err)
-	}
-	defer func() { _ = proc.Kill(); _, _ = proc.Wait() }()
-	_ = os.Remove(path)
-	pidfd, err := unix.PidfdOpen(proc.Pid, 0)
-	if err != nil {
-		t.Skip("pidfd_open: ", err)
-	}
-	defer func() { _ = unix.Close(pidfd) }()
-	// StartProcess may return before /proc/<pid>/exe names the copy; the
-	// line is written by the copied shell itself, so exec has completed.
-	line := make([]byte, len("ready\n"))
-	if _, err := io.ReadFull(stdoutR, line); err != nil || string(line) != "ready\n" {
-		// A renamed busybox sh exits without output (unknown applet).
-		t.Skipf("copied sh did not start: %q, %v", line, err)
-	}
-	if _, _, err := ExeOfPidfd(pidfd); !errors.Is(err, ErrExeDeleted) {
-		t.Fatalf("deleted executable not refused: %v", err)
-	}
-
-	if _, err := readExe(proc.Pid); !errors.Is(err, ErrExeDeleted) {
-		t.Fatalf("readExe: %v", err)
-	}
-	_ = proc.Kill()
-	_, _ = proc.Wait()
-	if exe, _, err := ExeOfPidfd(pidfd); err == nil {
-		t.Fatalf("exited peer resolved to %q", exe)
-	}
-}
-
-// The new lookup names the file of the own process the way os.Executable and
+// The lookup names the file of the own process the way os.Executable and
 // a stat of it do.
 func TestExeFileOfPidfdSelf(t *testing.T) {
 	self, err := os.Executable()
@@ -155,7 +98,7 @@ func TestExeFileOfPidfdSelf(t *testing.T) {
 	}
 }
 
-// A deleted executable and an exited peer are refused, as by ExeOfPidfd.
+// A deleted executable and an exited peer are refused.
 func TestExeFileOfPidfdDeletedAndExited(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "child")
 	src, err := os.ReadFile("/bin/sh")

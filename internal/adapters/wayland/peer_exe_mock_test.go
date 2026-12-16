@@ -7,6 +7,7 @@ package wayland
 import (
 	"os"
 
+	"github.com/bnema/neferwl/internal/adapters/peerexe"
 	mock "github.com/stretchr/testify/mock"
 )
 
@@ -47,23 +48,23 @@ func (_m *mockpeerExe) EXPECT() *mockpeerExe_Expecter {
 }
 
 // Exe provides a mock function for the type mockpeerExe
-func (_mock *mockpeerExe) Exe(pidfd *os.File) (string, int, error) {
+func (_mock *mockpeerExe) Exe(pidfd *os.File) (peerexe.ExeFile, int, error) {
 	ret := _mock.Called(pidfd)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Exe")
 	}
 
-	var r0 string
+	var r0 peerexe.ExeFile
 	var r1 int
 	var r2 error
-	if returnFunc, ok := ret.Get(0).(func(*os.File) (string, int, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(*os.File) (peerexe.ExeFile, int, error)); ok {
 		return returnFunc(pidfd)
 	}
-	if returnFunc, ok := ret.Get(0).(func(*os.File) string); ok {
+	if returnFunc, ok := ret.Get(0).(func(*os.File) peerexe.ExeFile); ok {
 		r0 = returnFunc(pidfd)
 	} else {
-		r0 = ret.Get(0).(string)
+		r0 = ret.Get(0).(peerexe.ExeFile)
 	}
 	if returnFunc, ok := ret.Get(1).(func(*os.File) int); ok {
 		r1 = returnFunc(pidfd)
@@ -102,12 +103,12 @@ func (_c *mockpeerExe_Exe_Call) Run(run func(pidfd *os.File)) *mockpeerExe_Exe_C
 	return _c
 }
 
-func (_c *mockpeerExe_Exe_Call) Return(exe string, pid int, err error) *mockpeerExe_Exe_Call {
+func (_c *mockpeerExe_Exe_Call) Return(exe peerexe.ExeFile, pid int, err error) *mockpeerExe_Exe_Call {
 	_c.Call.Return(exe, pid, err)
 	return _c
 }
 
-func (_c *mockpeerExe_Exe_Call) RunAndReturn(run func(pidfd *os.File) (string, int, error)) *mockpeerExe_Exe_Call {
+func (_c *mockpeerExe_Exe_Call) RunAndReturn(run func(pidfd *os.File) (peerexe.ExeFile, int, error)) *mockpeerExe_Exe_Call {
 	_c.Call.Return(run)
 	return _c
 }
