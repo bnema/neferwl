@@ -64,6 +64,7 @@ sudoedit /etc/neferwl/capture-allow
 ```
 
 - List the real file, as `/proc/<pid>/exe` shows it: `/usr/bin/python3.12`, not a `python3` symlink. No globs.
+- The client must run the listed file itself: the same device and inode, checked against the listed path as the compositor sees it, at every capture decision. A copy, or a bind mount over the listed path inside a private mount namespace, never matches. A listed file that is missing refuses the client. A package upgrade that replaces the file applies at once.
 - A line with only `*` lets every client capture.
 - Changes apply without a restart.
 - The file and every directory above it must be owned by root, not writable by group or others, and not symlinks.
@@ -74,6 +75,8 @@ sudoedit /etc/neferwl/capture-allow
 Never list an interpreter (`python`, `bash`, `node`): every script it runs could capture. Avoid listing files you own: any program running as you could replace them.
 
 The allowlist stops unknown programs, not a program running as you that drives a listed one. The indicator still shows.
+
+Limits that remain for a program running as you: it can `ptrace` a listed program or load code into it with `LD_PRELOAD`, and it can run a listed general-purpose program with arguments of its own choosing.
 
 ## Portals
 
