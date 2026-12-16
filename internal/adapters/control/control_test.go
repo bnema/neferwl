@@ -856,3 +856,121 @@ func TestGrantsUntilNeedsRead(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// startConnRig runs a server with the given options on a real socket.
+func startConnRig(t *testing.T, opts Options) (*Server, chan ports.ControlRequest) {
+	t.Helper()
+	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan ports.ControlRequest)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = s.Run(ctx, out)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = s.Close()
+		<-done
+	})
+	return s, out
+}
+
+//testpolicy:realtime real Unix socket disconnect and write timeout
+func nextRequest(t *testing.T, out <-chan ports.ControlRequest) ports.ControlRequest {
+	t.Helper()
+	select {
+	case req := <-out:
+		return req
+	case <-time.After(5 * time.Second):
+		t.Fatal("no request")
+		return nil
+	}
+}
+
+func TestConnectionCloseSendsControlClosed(t *testing.T) {
+	s, out := startConnRig(t, Options{})
+	conn, err := net.Dial("unix", s.listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte(`{"id":1,"op":"do","action":"none","wait":"settled","until":"focused app_id=x"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	do, ok := nextRequest(t, out).(ports.ControlDo)
+	if !ok || do.Conn == 0 {
+		t.Fatalf("request %+v", do)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed, ok := nextRequest(t, out).(ports.ControlClosed)
+	if !ok || closed.Conn != do.Conn {
+		t.Fatalf("closed %+v for conn %d", closed, do.Conn)
+	}
+}
+
+//testpolicy:realtime real Unix socket disconnect and write timeout
+func TestHalfCloseStillGetsReply(t *testing.T) {
+	s, out := startConnRig(t, Options{})
+	conn, err := net.Dial("unix", s.listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte(`{"id":1,"op":"query","what":"state"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.UnixConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	q, ok := nextRequest(t, out).(ports.ControlQuery)
+	if !ok {
+		t.Fatal("not a query")
+	}
+	// Past several watcher ticks: a half-close must not cancel the request.
+	select {
+	case req := <-out:
+		t.Fatalf("early %T before the reply", req)
+	case <-time.After(3 * watchInterval):
+	}
+	q.Reply <- ports.ControlReply{Done: domain.WaitCommitted}
+	data, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil || !strings.Contains(string(data), `"ok":true`) {
+		t.Fatalf("reply %q: %v", data, err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("expected EOF after the reply")
+	}
+	if closed, ok := nextRequest(t, out).(ports.ControlClosed); !ok || closed.Conn == 0 {
+		t.Fatalf("closed %+v", closed)
+	}
+}
+
+func TestWriteTimeoutClosesConnection(t *testing.T) {
+	s, out := startConnRig(t, Options{WriteTimeout: 50 * time.Millisecond})
+	conn, err := net.Dial("unix", s.listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write([]byte(`{"id":1,"op":"query","what":"state"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	q := nextRequest(t, out).(ports.ControlQuery)
+	// The client never reads: the reply is far larger than the socket buffers.
+	windows := make([]domain.WindowState, 20000)
+	for i := range windows {
+		windows[i] = domain.WindowState{ID: domain.WindowID(i + 1), AppID: "app.example.Long"}
+	}
+	q.Reply <- ports.ControlReply{Done: domain.WaitCommitted, State: domain.State{Windows: windows}}
+	if _, ok := nextRequest(t, out).(ports.ControlClosed); !ok {
+		t.Fatal("no ControlClosed after the write timeout")
+	}
+}

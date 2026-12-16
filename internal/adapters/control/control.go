@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/xkb"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
+	"golang.org/x/sys/unix"
 )
 
 // Server owns a control listener. Requests on each connection are processed in
@@ -41,23 +43,37 @@ type Options struct {
 
 	// resolver identifies peers when Grants is set; tests replace it.
 	resolver peerResolver
+
+	// WriteTimeout bounds every write to a connection; a peer that does not
+	// read is closed. Zero means 2 s.
+	WriteTimeout time.Duration
 }
 
+// defaultWriteTimeout bounds a write to a connection when Options.WriteTimeout
+// is 0.
+const defaultWriteTimeout = 2 * time.Second
+
+// watchInterval is how often a connection whose reader stopped is checked for
+// a full close.
+const watchInterval = 100 * time.Millisecond
+
 type Server struct {
-	framesDir   string
-	shooter     *Shooter
-	quitMu      sync.Mutex
-	quitReplies map[chan struct{}]struct{}
-	injectMu    sync.Mutex
-	injector    *injector
-	keymaps     <-chan *xkb.Keymap
-	grants      ports.ControlGrants
-	resolver    peerResolver
-	listener    *net.UnixListener
-	ids         *workspaceid.IDs
-	done        chan struct{}
-	once        sync.Once
-	err         error
+	framesDir    string
+	shooter      *Shooter
+	quitMu       sync.Mutex
+	quitReplies  map[chan struct{}]struct{}
+	injectMu     sync.Mutex
+	injector     *injector
+	keymaps      <-chan *xkb.Keymap
+	grants       ports.ControlGrants
+	resolver     peerResolver
+	listener     *net.UnixListener
+	ids          *workspaceid.IDs
+	done         chan struct{}
+	conns        atomic.Uint64 // last connection id handed out
+	writeTimeout time.Duration
+	once         sync.Once
+	err          error
 }
 
 // Listen creates a private socket using the same workspace IDs as statefile.
@@ -110,6 +126,10 @@ func listen(path string, ids *workspaceid.IDs, opts Options) (*Server, error) {
 	s.shooter = opts.Shooter
 	s.keymaps = opts.Keymaps
 	s.grants = opts.Grants
+	s.writeTimeout = opts.WriteTimeout
+	if s.writeTimeout <= 0 {
+		s.writeTimeout = defaultWriteTimeout
+	}
 	if s.shooter != nil {
 		s.shooter.security = opts.Security
 	}
@@ -220,7 +240,7 @@ func (s *Server) Run(ctx context.Context, out chan<- ports.ControlRequest) error
 			}
 			peer := newConnPeer(conn, s.grants, s.resolver, int(cred.Pid))
 			defer peer.close()
-			s.serve(connCtx, conn, out, peer)
+			s.serve(ctx, connCtx, cancel, conn, out, peer)
 		}()
 	}
 }
@@ -236,20 +256,22 @@ type request struct {
 	Raw        bool            `json:"raw"`
 	Shot       json.RawMessage `json:"shot"`
 	ID         json.RawMessage `json:"id"`
-	Op         string          `json:"op"`
-	Action     string          `json:"action"`
-	What       string          `json:"what"`
-	Wait       *string         `json:"wait"`
-	Until      *string         `json:"until"`
-	Target     *string         `json:"target"`
-	Timeout    *string         `json:"timeout"`
-	Kind       string          `json:"kind"`
-	Combo      string          `json:"combo"`
-	Text       string          `json:"text"`
-	Cmd        string          `json:"cmd"`
-	Args       []string        `json:"args"`
-	Fingers    int             `json:"fingers"`
-	Dir        string          `json:"dir"`
+	// conn is the connection id, set by serve; never on the wire.
+	conn    uint64
+	Op      string   `json:"op"`
+	Action  string   `json:"action"`
+	What    string   `json:"what"`
+	Wait    *string  `json:"wait"`
+	Until   *string  `json:"until"`
+	Target  *string  `json:"target"`
+	Timeout *string  `json:"timeout"`
+	Kind    string   `json:"kind"`
+	Combo   string   `json:"combo"`
+	Text    string   `json:"text"`
+	Cmd     string   `json:"cmd"`
+	Args    []string `json:"args"`
+	Fingers int      `json:"fingers"`
+	Dir     string   `json:"dir"`
 }
 
 type reply struct {
@@ -314,19 +336,58 @@ var nullID = json.RawMessage("null")
 // hold a request at most this long.
 const maxRequestTimeout = domain.MaxControlTimeout
 
-func (s *Server) serve(ctx context.Context, conn *net.UnixConn, out chan<- ports.ControlRequest, peer *connPeer) {
-	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 4096), 1024*1024)
+// serve runs one connection. A reader goroutine feeds request lines, so the
+// connection can notice a full close while a request waits in core: serve
+// stops on the connection's cancellation, and tells core (ControlClosed)
+// when it ends. runCtx is the server's, connCtx the connection's.
+func (s *Server) serve(runCtx, connCtx context.Context, cancel context.CancelFunc, conn *net.UnixConn, out chan<- ports.ControlRequest, peer *connPeer) {
+	id := s.conns.Add(1)
+	ctx := connCtx
+	defer s.closed(runCtx, out, id)
+	lines := make(chan []byte)
+	go func() {
+		scanner := bufio.NewScanner(conn)
+		scanner.Buffer(make([]byte, 4096), 1024*1024)
+		for scanner.Scan() {
+			select {
+			case lines <- append([]byte(nil), scanner.Bytes()...):
+			case <-ctx.Done():
+				close(lines)
+				return
+			}
+		}
+		close(lines)
+		// EOF may be only the peer's write side (printf | socat): its reply is
+		// still wanted. A full close cancels the request in flight.
+		watchClose(ctx, conn, cancel)
+	}()
 	encoder := json.NewEncoder(conn)
+	write := func(v any) error {
+		if err := conn.SetWriteDeadline(time.Now().Add(s.writeTimeout)); err != nil {
+			return err
+		}
+		return encoder.Encode(v)
+	}
 	announced := false
-	for scanner.Scan() {
+	for {
+		var line []byte
+		var ok bool
+		select {
+		case line, ok = <-lines:
+		case <-ctx.Done():
+			return
+		}
+		if !ok {
+			return
+		}
 		var req request
-		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
-			if encoder.Encode(reply{ID: nullID, Error: ports.ControlErrBadRequest}) != nil {
+		if err := json.Unmarshal(line, &req); err != nil {
+			if write(reply{ID: nullID, Error: ports.ControlErrBadRequest}) != nil {
 				return
 			}
 			continue
 		}
+		req.conn = id
 		// The id is optional: a request without one gets "id": null back.
 		if len(req.ID) == 0 {
 			req.ID = nullID
@@ -340,7 +401,7 @@ func (s *Server) serve(ctx context.Context, conn *net.UnixConn, out chan<- ports
 				}
 				commands = append(commands, command{spec.Name, spec.Arg, spec.Kind.String(), capNames(spec.Caps), spec.Summary})
 			}
-			if encoder.Encode(struct {
+			if write(struct {
 				ID       json.RawMessage `json:"id"`
 				OK       bool            `json:"ok"`
 				V        int             `json:"v"`
@@ -361,9 +422,48 @@ func (s *Server) serve(ctx context.Context, conn *net.UnixConn, out chan<- ports
 			finish()
 			return
 		}
-		err := encoder.Encode(response)
+		err := write(response)
 		finish()
 		if err != nil {
+			return
+		}
+	}
+}
+
+// closed tells core the connection is gone. It gives up when the server stops,
+// so a core that has exited never holds the connection goroutine.
+func (s *Server) closed(ctx context.Context, out chan<- ports.ControlRequest, id uint64) {
+	select {
+	case out <- ports.ControlClosed{Conn: id}:
+	case <-s.done:
+	case <-ctx.Done():
+	}
+}
+
+// watchClose waits until the peer has fully closed conn (POLLHUP) and then
+// cancels it. A half-close shows only POLLRDHUP and is left alone. A
+// net.Conn has no blocking HUP signal, so the descriptor is polled with a zero
+// timeout on a ticker until ctx ends.
+func watchClose(ctx context.Context, conn *net.UnixConn, cancel context.CancelFunc) {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return
+	}
+	ticker := time.NewTicker(watchInterval)
+	defer ticker.Stop()
+	for {
+		hup := false
+		if err := raw.Control(func(fd uintptr) {
+			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLRDHUP}}
+			n, err := unix.Poll(fds, 0)
+			hup = err == nil && n > 0 && fds[0].Revents&unix.POLLHUP != 0
+		}); err != nil || hup {
+			cancel()
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
 			return
 		}
 	}
@@ -450,7 +550,7 @@ func (s *Server) dispatch(ctx context.Context, req request, caps domain.Caps, ou
 			response.Detail = "edid_id applies to output-add only"
 			return response
 		}
-		message = ports.ControlOutput{Name: req.Name, Mode: mode, EDIDID: edidID, Remove: req.Op == "output-rm", Caps: caps, Reply: ch}
+		message = ports.ControlOutput{Name: req.Name, Mode: mode, EDIDID: edidID, Remove: req.Op == "output-rm", Caps: caps, Conn: req.conn, Reply: ch}
 
 	case "do", "inject", "shot":
 		shots, err := requestShots(req)
@@ -506,7 +606,7 @@ func (s *Server) dispatch(ctx context.Context, req request, caps domain.Caps, ou
 				return response
 			}
 			admission = make(chan ports.ControlAdmission, 1)
-			message = ports.ControlInject{Admission: admission, Shots: shots, Events: events, Wait: wait, Until: until, Timeout: timeout, Caps: caps, Reply: ch}
+			message = ports.ControlInject{Admission: admission, Shots: shots, Events: events, Wait: wait, Until: until, Timeout: timeout, Caps: caps, Conn: req.conn, Reply: ch}
 		} else {
 			if req.Op == "shot" {
 				req.Action = "none"
@@ -523,7 +623,7 @@ func (s *Server) dispatch(ctx context.Context, req request, caps domain.Caps, ou
 				}
 				target = name
 			}
-			message = ports.ControlDo{Target: target, Shots: shots, Action: req.Action, Wait: wait, Until: until, Timeout: timeout, Caps: caps, Reply: ch}
+			message = ports.ControlDo{Target: target, Shots: shots, Action: req.Action, Wait: wait, Until: until, Timeout: timeout, Caps: caps, Conn: req.conn, Reply: ch}
 		}
 	case "query":
 		if req.What == "" {
