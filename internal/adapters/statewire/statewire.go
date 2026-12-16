@@ -79,6 +79,21 @@ type Output struct {
 	Count       int                   `json:"count"`
 	Workspace   string                `json:"workspace"`
 	WorkspaceID string                `json:"workspace_id"`
+	// X, Y, Width and Height are the output's place in the global logical
+	// layout, Scale its scale factor.
+	X      int     `json:"x"`
+	Y      int     `json:"y"`
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
+	Scale  float64 `json:"scale"`
+}
+
+// Rect is a placed rectangle in logical pixels.
+type Rect struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 // Window is one mapped window.
@@ -125,13 +140,16 @@ type Window struct {
 	Hidden bool `json:"hidden"`
 	// Marks are the window's named marks, sorted; [] when none.
 	Marks []string `json:"marks"`
+	// Rect is the placed rect of a native or free float in its output's
+	// logical pixels; absent for tiles (see Column) and stashed windows.
+	Rect *Rect `json:"rect,omitempty"`
 }
 
 // FromDomain converts a domain snapshot to the script-facing JSON format.
 func FromDomain(st domain.State, ids *workspaceid.IDs) State {
 	out := State{Output: st.Output, Mode: st.Mode, Help: st.Help, StashScope: st.StashScope.String(), Outputs: make([]Output, 0, len(st.Outputs)), Windows: make([]Window, 0, len(st.Windows)), Workspaces: make([]Workspace, 0, len(st.Workspaces))}
 	for _, o := range st.Outputs {
-		out.Outputs = append(out.Outputs, Output{HDR: o.HDR, Name: o.Name, Active: o.Active, Count: o.Count, Workspace: o.Workspace, WorkspaceID: ids.ID(o.WorkspaceID, o.Workspace)})
+		out.Outputs = append(out.Outputs, Output{HDR: o.HDR, Name: o.Name, Active: o.Active, Count: o.Count, Workspace: o.Workspace, WorkspaceID: ids.ID(o.WorkspaceID, o.Workspace), X: o.X, Y: o.Y, Width: o.Width, Height: o.Height, Scale: o.Scale})
 	}
 	for _, w := range st.Windows {
 		out.Windows = append(out.Windows, window(w, ids))
@@ -159,7 +177,11 @@ func FromDomain(st domain.State, ids *workspaceid.IDs) State {
 }
 
 func window(w domain.WindowState, ids *workspaceid.IDs) Window {
-	return Window{SDRExpansion: expansion(w.SDRExpansion), ID: uint64(w.ID), AppID: w.AppID, PID: w.PID, Sandbox: w.Sandbox, ContentType: w.ContentType, Xwayland: w.Xwayland, Output: w.Output, Workspace: w.Workspace, WorkspaceID: ids.ID(w.WorkspaceID, w.WorkspaceName), Visible: w.Visible, IdleInhibit: w.IdleInhibit, ShortcutsInhibited: w.ShortcutsInhibited, PointerConstraint: w.PointerConstraint, Floating: w.Floating, Fullscreen: w.Fullscreen, StashIndex: w.StashIndex, StashCount: w.StashCount, Column: w.Column, Row: w.Row, Hidden: w.Hidden, Marks: w.Marks.Names()}
+	var rect *Rect
+	if w.Rect != (domain.Rect{}) {
+		rect = &Rect{X: w.Rect.X, Y: w.Rect.Y, Width: w.Rect.W, Height: w.Rect.H}
+	}
+	return Window{Rect: rect, SDRExpansion: expansion(w.SDRExpansion), ID: uint64(w.ID), AppID: w.AppID, PID: w.PID, Sandbox: w.Sandbox, ContentType: w.ContentType, Xwayland: w.Xwayland, Output: w.Output, Workspace: w.Workspace, WorkspaceID: ids.ID(w.WorkspaceID, w.WorkspaceName), Visible: w.Visible, IdleInhibit: w.IdleInhibit, ShortcutsInhibited: w.ShortcutsInhibited, PointerConstraint: w.PointerConstraint, Floating: w.Floating, Fullscreen: w.Fullscreen, StashIndex: w.StashIndex, StashCount: w.StashCount, Column: w.Column, Row: w.Row, Hidden: w.Hidden, Marks: w.Marks.Names()}
 }
 
 // SDRExpansion keeps active parameters absent when the decision is off.

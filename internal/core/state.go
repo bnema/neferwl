@@ -99,9 +99,7 @@ func (c *Core) stateInto(st domain.State) domain.State {
 				if !v.Floating {
 					v.Column, v.Row = w.Cell(id)
 				}
-				if v.StashCount == 0 {
-					v.Rect, _ = w.FloatRect(id)
-				}
+				v.Rect, _ = w.FloatRect(id)
 				st.Windows = append(st.Windows, v)
 			}
 		}

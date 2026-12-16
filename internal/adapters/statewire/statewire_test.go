@@ -189,3 +189,32 @@ func TestColumnTabbedJSON(t *testing.T) {
 		t.Fatalf("%s %v", data, err)
 	}
 }
+
+// An output carries its global placement; a float its rect, a tile none.
+func TestGeometryJSON(t *testing.T) {
+	ids := workspaceid.WithPrefix("0a1b2c3d")
+	st := domain.State{Outputs: []domain.OutputState{{Name: "A", X: 1920, Y: 10, Width: 1280, Height: 720, Scale: 1.5}}}
+	data, err := json.Marshal(FromDomain(st, ids).Outputs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"x":1920`, `"y":10`, `"width":1280`, `"height":720`, `"scale":1.5`} {
+		if !strings.Contains(string(data), key) {
+			t.Fatalf("%s missing %s", data, key)
+		}
+	}
+	data, err = json.Marshal(window(domain.WindowState{ID: 1, Floating: true, Rect: domain.Rect{X: 5, Y: 6, W: 7, H: 8}}, ids))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"rect":{"x":5,"y":6,"width":7,"height":8}`) {
+		t.Fatalf("%s", data)
+	}
+	data, err = json.Marshal(window(domain.WindowState{ID: 2, Column: 1, Row: 1}, ids))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"rect"`) {
+		t.Fatalf("tile has rect: %s", data)
+	}
+}
