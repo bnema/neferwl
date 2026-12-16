@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -275,18 +276,21 @@ func TestHeadlessSubscribe(t *testing.T) {
 	}
 
 	_, ddec, denc := dial()
+	var replied statewire.State
 	do := func(id int, action string) uint64 {
 		t.Helper()
 		if err := denc.Encode(map[string]any{"id": id, "op": "do", "action": action}); err != nil {
 			t.Fatal(err)
 		}
 		var reply struct {
-			OK  bool   `json:"ok"`
-			Rev uint64 `json:"rev"`
+			OK    bool            `json:"ok"`
+			Rev   uint64          `json:"rev"`
+			State statewire.State `json:"state"`
 		}
 		if err := ddec.Decode(&reply); err != nil || !reply.OK || reply.Rev == 0 {
 			t.Fatalf("do %s: %+v %v", action, reply, err)
 		}
+		replied = reply.State
 		return reply.Rev
 	}
 	// reach reads the stream until the reply's rev is shown or passed.
@@ -332,6 +336,20 @@ func TestHeadlessSubscribe(t *testing.T) {
 	}
 	if seen == nil || seen.Workspace != 2 {
 		t.Fatalf("window after the move: %+v", seen)
+	}
+	// The stream shows the window as the last reply described it: its marks
+	// and its place in the layout.
+	var want *statewire.Window
+	for i := range replied.Windows {
+		if replied.Windows[i].ID == window.ID {
+			want = &replied.Windows[i]
+		}
+	}
+	if want == nil || !slices.Contains(want.Marks, "agent") || want.Column == 0 || want.Row == 0 {
+		t.Fatalf("window in the last reply: %+v", want)
+	}
+	if !slices.Contains(seen.Marks, "agent") || seen.Column != want.Column || seen.Row != want.Row {
+		t.Fatalf("stream window marks %v cell %d,%d; reply marks %v cell %d,%d", seen.Marks, seen.Column, seen.Row, want.Marks, want.Column, want.Row)
 	}
 	cancel()
 	select {
