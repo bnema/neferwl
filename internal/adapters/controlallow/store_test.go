@@ -205,9 +205,9 @@ func TestStoreReloads(t *testing.T) {
 
 	write(a + " read\n")
 	waitFor(t, reloaded, "first grant", func() bool { return caps(a) == domain.CapRead })
-	write(a + " read,input\n" + b + " admin\n")
+	write(a + " read,act\n" + b + " admin\n")
 	waitFor(t, reloaded, "swap", func() bool { return caps(b) == domain.CapAdmin })
-	if got := caps(a); got != domain.CapRead|domain.CapInput {
+	if got := caps(a); got != domain.CapRead|domain.CapAct {
 		t.Fatalf("a = %v", got)
 	}
 	// An invalid file after a valid one denies everything: the old policy is not kept.

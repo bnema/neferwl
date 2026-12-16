@@ -197,7 +197,12 @@ func (s *Store) Caps(peer ports.ControlPeer) domain.Caps {
 // warnOnce logs msg for path the first time only: a client that keeps asking
 // must not flood the log.
 func (s *Store) warnOnce(path, msg string, err ...error) {
-	if _, seen := s.warned.LoadOrStore(path, struct{}{}); seen {
+	s.warnKeyed(path, path, msg, err...)
+}
+
+// warnKeyed is warnOnce with its own dedup key.
+func (s *Store) warnKeyed(key, path, msg string, err ...error) {
+	if _, seen := s.warned.LoadOrStore(key, struct{}{}); seen {
 		return
 	}
 	e := s.log.Warn().Str("path", path)
@@ -237,9 +242,19 @@ func (s *Store) reload(startup, quiet bool) {
 		}
 		e.Msg("control allowlist invalid, no client holds any control cap")
 	case startup:
+		s.warnUnsafeEntries(p)
 		s.log.Info().Str("path", s.path).Int("executables", p.Len()).Msg("control allowlist loaded")
 	default:
+		s.warnUnsafeEntries(p)
 		s.log.Info().Str("path", s.path).Int("executables", p.Len()).Msg("control allowlist reloaded")
+	}
+}
+
+// warnUnsafeEntries warns, once per path, about listed entries that are
+// symbolic links or missing. The file stays valid.
+func (s *Store) warnUnsafeEntries(p *Policy) {
+	for _, path := range p.UnsafeEntries() {
+		s.warnKeyed("lstat:"+path, path, "control allowlist entry is a symbolic link or missing, entries must be real paths")
 	}
 }
 

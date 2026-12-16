@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bnema/neferwl/internal/domain"
@@ -56,6 +58,22 @@ func (p *Policy) Caps(exe string) domain.Caps {
 	return p.grants[filepath.Clean(exe)]
 }
 
+// UnsafeEntries returns, sorted, the listed paths that are missing or are
+// symbolic links, stat'ed (Lstat) now in this process's namespace. Entries
+// must be real paths: a symlink is followed when peers are matched, but a
+// retargeted link or a missing file silently changes or voids a grant. It is
+// advice for a warning; it never invalidates the policy.
+func (p *Policy) UnsafeEntries() []string {
+	var out []string
+	for path := range p.grants {
+		if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // ParseError names the offending line of an invalid file.
 type ParseError struct {
 	Line int
@@ -73,6 +91,10 @@ func (e *ParseError) Error() string {
 //   - any other line is `<absolute exe path> <cap>[,<cap>...]`: the caps are
 //     the last white-space separated field, the path is the rest, trimmed;
 //   - caps are read, act, input, capture and admin;
+//   - input requires admin: injected input runs the user's key binds (spawn a
+//     terminal or launcher, quit the session) and types into a focused
+//     terminal, so it is admin-level in practice. A line listing input
+//     without admin is an error, not a silent upgrade or downgrade;
 //   - an executable listed twice, an unknown or empty cap, a relative path
 //     or a line without caps (a capture-allow line, `*`) is an error.
 //
@@ -108,6 +130,9 @@ func Parse(r io.Reader) (*Policy, error) {
 				return nil, &ParseError{Line: n, Text: clip(line), Msg: "unknown cap"}
 			}
 			caps |= c
+		}
+		if caps&domain.CapInput != 0 && caps&domain.CapAdmin == 0 {
+			return nil, &ParseError{Line: n, Text: clip(line), Msg: "input requires admin"}
 		}
 		path = filepath.Clean(path)
 		if _, dup := p.grants[path]; dup {
