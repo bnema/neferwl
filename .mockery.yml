@@ -18,6 +18,7 @@ packages:
       CastSink:
       Clock:
       ContentReturn:
+      ControlGrants:
       Copier:
       Notifier:
       OutputScaleStore:
