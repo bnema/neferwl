@@ -201,6 +201,10 @@ type Core struct {
 	// spawnBarred is set while a control request without CapAdmin runs: the
 	// action still runs, but no program starts (trySpawn).
 	spawnBarred bool
+	// termDenied holds the workspaces whose automatic terminal a barred
+	// control request refused. They get none until a show that is not barred
+	// (user input, an admin request) clears the set.
+	termDenied map[*Workspace]bool
 	// constrained is the constraint wayland activated; constraint is it
 	// resolved to global coordinates, as last sent to input.
 	constrained ports.PointerConstrained
@@ -555,7 +559,9 @@ func (c *Core) apply(cfg domain.Config) error {
 // just switched to another workspace), it also refills the empty slots of
 // the workspace now on screen.
 func (c *Core) spawnSlots(ctx context.Context, shown bool) error {
-	if c.protectionRequested() {
+	// A barred request starts nothing and queues nothing: the slots it
+	// would refill are refilled by the next show that is not barred.
+	if c.spawnBarred || c.protectionRequested() {
 		return nil
 	}
 	keys := c.toSpawn
@@ -1459,6 +1465,9 @@ func (c *Core) Run(ctx context.Context) error {
 // workspaceVisible settles guests and refills slots on a show. Publication
 // subsequently decides whether visible empty workspaces need terminals.
 func (c *Core) workspaceVisible(ctx context.Context, shown bool) error {
+	if shown && !c.spawnBarred {
+		clear(c.termDenied)
+	}
 	c.releaseSlots()
 	c.settleGuests()
 	return c.spawnSlots(ctx, shown)
@@ -1489,6 +1498,10 @@ func (c *Core) spawnEmpty(ctx context.Context) error {
 	}
 	first := c.firstTerminalResolved
 	terms := c.fillEmpty()
+	if c.spawnBarred {
+		c.denyTerminals(terms)
+		return nil
+	}
 	issued, err := c.dispatch(ctx, terms)
 	if len(terms) > 0 && issued == 0 {
 		c.firstTerminalResolved = first

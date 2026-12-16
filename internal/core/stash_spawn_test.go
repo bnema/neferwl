@@ -443,3 +443,103 @@ func TestControlActionSpawnNeedsAdmin(t *testing.T) {
 		}
 	}
 }
+
+// A request refused its spawns by the missing admin cap must not see them run
+// later: not at the next publish, not at the next unrelated event. Only a
+// later show that is not barred starts them again.
+func TestControlRefusedSpawnsDoNotRunLater(t *testing.T) {
+	powerCycle := func(t *testing.T, r *multiRig) {
+		t.Helper()
+		r.client <- ports.OutputPower{Output: "DP-1", On: false}
+		synctest.Wait()
+		r.client <- ports.OutputPower{Output: "DP-1", On: true}
+		synctest.Wait()
+		if r.terminal {
+			r.applyLayout(t) // wayland applied the layout: terminals may start
+		}
+		for len(r.scenes) > 0 {
+			<-r.scenes
+		}
+	}
+	drain := func(r *multiRig) {
+		synctest.Wait()
+		for len(r.spawn) > 0 {
+			<-r.spawn
+		}
+	}
+	act := func(t *testing.T, r *multiRig, control chan<- ports.ControlRequest, action string) {
+		t.Helper()
+		reply := make(chan ports.ControlReply, 1)
+		control <- ports.ControlDo{Action: action, Caps: domain.CapAct, Wait: domain.WaitCommitted, Reply: reply}
+		synctest.Wait()
+		if got := <-reply; got.Err != "" {
+			t.Fatalf("reply = %+v", got)
+		}
+		for len(r.scenes) > 0 {
+			<-r.scenes
+		}
+	}
+	t.Run("terminal", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			control := make(chan ports.ControlRequest)
+			r := startRigWithChannels(t, core.Options{Terminal: true}, func(c *domain.Config) {
+				c.Terminal.AutoOpen = "all"
+				c.Terminal.Command = []string{"foot"}
+			}, func(ch *core.Channels) { ch.Control = control }, left)
+			drain(r)
+			r.mapWindow(t, 1)
+			act(t, r, control, "focus-workspace-next")
+			drain(r)
+			if len(r.spawn) != 0 {
+				t.Fatal("spawned during the request")
+			}
+			powerCycle(t, r)
+			time.Sleep(termRetryWait)
+			powerCycle(t, r)
+			r.key(t, "Left", domain.ModAlt)
+			synctest.Wait()
+			if len(r.spawn) != 0 {
+				t.Fatal("refused terminal started later")
+			}
+			// A user show of the workspace starts it.
+			r.key(t, "Prior", domain.ModAlt)
+			r.key(t, "Next", domain.ModAlt)
+			synctest.Wait()
+			if len(r.spawn) == 0 {
+				t.Fatal("user show did not start the terminal")
+			}
+		})
+	})
+	t.Run("slots", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			control := make(chan ports.ControlRequest)
+			r := startRigWithChannels(t, core.Options{}, func(c *domain.Config) {
+				c.Workspaces = []domain.WorkspaceConfig{{Name: "dev", Slots: []domain.SlotConfig{{Index: 1, Cells: 1, Argv: []string{"code"}}}}}
+				c.Binds["Alt+d"] = "workspace dev"
+			}, func(ch *core.Channels) { ch.Control = control }, left)
+			r.mapWindow(t, 1)
+			r.key(t, "d", domain.ModAlt)
+			r.key(t, "d", domain.ModAlt)
+			drain(r)
+			act(t, r, control, "workspace dev")
+			if len(r.spawn) != 0 {
+				t.Fatal("spawned during the request")
+			}
+			powerCycle(t, r)
+			r.key(t, "Left", domain.ModAlt)
+			synctest.Wait()
+			if len(r.spawn) != 0 {
+				t.Fatal("refused slot started later")
+			}
+			// The user leaves and shows the workspace: the slot starts.
+			r.key(t, "d", domain.ModAlt)
+			r.key(t, "d", domain.ModAlt)
+			synctest.Wait()
+			if len(r.spawn) == 0 {
+				t.Fatal("user show did not start the slot")
+			}
+		})
+	})
+}
+
+const termRetryWait = 6 * time.Second

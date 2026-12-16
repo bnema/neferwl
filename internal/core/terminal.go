@@ -40,7 +40,7 @@ func (c *Core) fillEmpty() []domain.SpawnRequest {
 				continue
 			}
 		}
-		if s.name() == "" || !w.Empty() || c.hasSlots(w) || c.placement.workspacePending(w, spawnTerminal) || now.Sub(w.TermAt) < termRetry {
+		if s.name() == "" || !w.Empty() || c.hasSlots(w) || c.termDenied[w] || c.placement.workspacePending(w, spawnTerminal) || now.Sub(w.TermAt) < termRetry {
 			continue
 		}
 		c.firstTerminalResolved = true
@@ -59,6 +59,27 @@ func (c *Core) cancelClaim(req domain.SpawnRequest) {
 				if target.kind == spawnTerminal {
 					target.ws.TermAt = time.Time{}
 				}
+				delete(c.placement.pending, token)
+			}
+		}
+	}
+}
+
+// denyTerminals drops the terminal requests a barred control request may not
+// start: no claim stays, and no retry is due until a show that is not barred.
+func (c *Core) denyTerminals(reqs []domain.SpawnRequest) {
+	for _, req := range reqs {
+		for _, env := range req.Env {
+			token, ok := strings.CutPrefix(env, ports.SlotEnv+"=")
+			if !ok {
+				continue
+			}
+			if target, ok := c.placement.pending[token]; ok && target.kind == spawnTerminal {
+				if c.termDenied == nil {
+					c.termDenied = map[*Workspace]bool{}
+				}
+				c.termDenied[target.ws] = true
+				target.ws.TermAt = time.Time{}
 				delete(c.placement.pending, token)
 			}
 		}
