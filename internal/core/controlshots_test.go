@@ -163,3 +163,63 @@ func TestControlShotsOutputRemoved(t *testing.T) {
 		})
 	}
 }
+
+// A lone shot reaches core as the action "none": it needs only capture, and a
+// "none" without a shot needs act like any other action.
+func TestControlShotCapabilityOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var cfg domain.Config
+		cfg.Keyboard.CmdKey = "super"
+		cfg.Layout.MaxColumns = 2
+		c := newSizedCore(t, cfg)
+		control := make(chan ports.ControlRequest)
+		output := make(chan ports.OutputEvent)
+		c.ch.Control, c.ch.Output = control, output
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- c.Run(ctx) }()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		output <- ports.OutputAdded{Info: domain.OutputInfo{Name: "A", Width: 100, Height: 80}}
+		synctest.Wait()
+		reply := make(chan ports.ControlReply, 1)
+		send := func(m ports.ControlDo) ports.ControlReply {
+			t.Helper()
+			m.Reply = reply
+			control <- m
+			synctest.Wait()
+			select {
+			case r := <-reply:
+				return r
+			default:
+				return ports.ControlReply{Err: "no reply"}
+			}
+		}
+		shot := []domain.ShotRequest{{Output: "A"}}
+		// Capture-only: the shot is accepted (it waits for presentation).
+		if r := send(ports.ControlDo{Action: "none", Shots: shot, Caps: domain.CapCapture, Timeout: time.Second}); r.Err == ports.ControlErrForbidden {
+			t.Fatalf("capture-only shot forbidden: %+v", r)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		<-reply
+		// No caps at all: still forbidden, with or without a shot.
+		for _, shots := range [][]domain.ShotRequest{shot, nil} {
+			if r := send(ports.ControlDo{Action: "none", Shots: shots}); r.Err != ports.ControlErrForbidden {
+				t.Fatalf("zero caps: %+v", r)
+			}
+		}
+		// A none without a shot needs act; capture alone is not enough.
+		if r := send(ports.ControlDo{Action: "none", Caps: domain.CapCapture}); r.Err != ports.ControlErrForbidden {
+			t.Fatalf("none without shot: %+v", r)
+		}
+		// Capture does not let a real action ride along with the shot.
+		if r := send(ports.ControlDo{Action: "close-window", Shots: shot, Caps: domain.CapCapture}); r.Err != ports.ControlErrForbidden {
+			t.Fatalf("action with capture only: %+v", r)
+		}
+	})
+}

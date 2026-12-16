@@ -45,9 +45,14 @@ func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
 	// A "do" runs a bind chain: every action must be known before any runs.
 	segments := domain.SplitActions(r.Action)
 	// The chain needs every cap of its actions: spawning needs more than act.
-	need := domain.CapAct
+	// "none" needs none, so a lone shot needs only capture (checked in
+	// controlShots); a none without a shot still needs act.
+	var need domain.Caps
 	for _, seg := range segments {
 		need |= domain.ActionCaps(seg)
+	}
+	if need == 0 && len(r.Shots) == 0 {
+		need = domain.CapAct
 	}
 	if r.Caps&need != need {
 		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrForbidden})

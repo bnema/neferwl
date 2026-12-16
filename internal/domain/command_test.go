@@ -226,7 +226,7 @@ func TestActionCaps(t *testing.T) {
 		{"focus-mark a foot", CapAdmin}, {"  focus-mark a foot -e htop ", CapAdmin},
 		{"focus-mark a", CapAct}, {"focus-mark a  ", CapAct},
 		{"close-window", CapAct}, {"focus-workspace 2", CapAct},
-		{"unknown-action", CapAct}, {"state", CapAct}, {"shot", CapAct},
+		{"none", 0}, {"unknown-action", CapAct}, {"state", CapAct}, {"shot", CapAct},
 	} {
 		if got := ActionCaps(tc.action); got != tc.want {
 			t.Errorf("ActionCaps(%q) = %v, want %v", tc.action, got, tc.want)

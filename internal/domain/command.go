@@ -160,6 +160,10 @@ func LookupCommand(text string) (CommandSpec, bool) {
 // chain of actions needs the union of the caps of its SplitActions parts.
 func ActionCaps(action string) Caps {
 	action = strings.TrimSpace(action)
+	// "none" does nothing: a lone shot rides on it and needs only capture.
+	if action == "none" {
+		return 0
+	}
 	if rest, ok := strings.CutPrefix(action, "focus-mark "); ok && len(strings.Fields(rest)) > 1 {
 		return CapAdmin
 	}
