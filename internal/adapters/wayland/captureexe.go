@@ -16,9 +16,9 @@ type peerExe interface {
 	// while the file is open. peerexe.ErrNoPidfd means the kernel cannot give
 	// one.
 	Pidfd(sockFD int) (*os.File, error)
-	// Exe returns the path and file identity (device, inode) of the executable running as the process behind
-	// pidfd, and its pid. A deleted executable, or a process that has
-	// exited, is an error.
+	// Exe returns the path and file identity (device, inode) of the
+	// executable running as the process behind pidfd, and its pid. A deleted
+	// executable, or a process that has exited, is an error.
 	Exe(pidfd *os.File) (exe peerexe.ExeFile, pid int, err error)
 }
 

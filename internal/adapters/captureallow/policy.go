@@ -77,9 +77,10 @@ func (p *Policy) equal(o *Policy) bool {
 // must be listed and the peer must run the listed file itself: path is text
 // in the peer's own mount namespace, which a process of the same user can
 // shape with a bind mount, so the listed path is stat'ed here, in the
-// caller's namespace, on every call (nothing is cached: packages get
-// upgraded) and must have the peer's device and inode (dev, ino). A zero
-// identity, a stat error or a mismatch refuses.
+// caller's namespace, on every call, and must have the peer's device and
+// inode (dev, ino). A zero identity, a stat error or a mismatch refuses.
+// Allows itself caches nothing (packages get upgraded); a caller may reuse a
+// verdict only for the same *Policy (see wayland mayCaptureFrame).
 func (p *Policy) Allows(exe string, dev, ino uint64) bool {
 	switch p.mode {
 	case ModeDisabled:

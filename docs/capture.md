@@ -64,7 +64,7 @@ sudoedit /etc/neferwl/capture-allow
 ```
 
 - List the real file, as `/proc/<pid>/exe` shows it: `/usr/bin/python3.12`, not a `python3` symlink. No globs.
-- The client must run the listed file itself: the same device and inode, checked against the listed path as the compositor sees it, at every capture decision. A copy, or a bind mount over the listed path inside a private mount namespace, never matches. A listed file that is missing refuses the client. A package upgrade that replaces the file applies at once.
+- The client must run the listed file itself: the same device and inode, checked against the listed path as the compositor sees it. A copy, or a bind mount over the listed path inside a private mount namespace, never matches. A missing listed file refuses the client. The check runs when a capture starts (each wlr-screencopy frame request, each ext session creation, each portal call) and again after any allowlist change; the frames of a running ext session reuse that check.
 - A line with only `*` lets every client capture.
 - Changes apply without a restart.
 - The file and every directory above it must be owned by root, not writable by group or others, and not symlinks.

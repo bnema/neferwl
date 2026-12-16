@@ -63,13 +63,13 @@ type ExeFile struct {
 	Dev, Ino uint64
 }
 
-// ExeFileOfPidfd returns the executable file and the pid of the process behind pidfd:
-// the pid is read from /proc/self/fdinfo/<pidfd>, /proc/<pid>/exe as a path
-// and as a file. The
-// identity comes from a stat that follows /proc/<pid>/exe, so it names the
-// file the process really runs even when Path was shaped by a bind mount in
-// the peer's own mount namespace. The same pidfd proof ends the call, after
-// both reads.
+// ExeFileOfPidfd returns the executable file and the pid of the process
+// behind pidfd: the pid is read from /proc/self/fdinfo/<pidfd>, then
+// /proc/<pid>/exe as a path and as a file. The identity comes from a stat
+// that follows /proc/<pid>/exe, so it names the file the process really runs
+// even when Path was shaped by a bind mount in the peer's own mount
+// namespace. A pidfd_send_signal(pidfd, 0) proof ends the call, after both
+// reads: a process that exited meanwhile is refused.
 //
 // The path is read before and after the stat; if it changed, the process
 // executed another program meanwhile and the answer is refused.

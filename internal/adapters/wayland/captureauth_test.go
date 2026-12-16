@@ -511,51 +511,49 @@ func TestCaptureFrameReusesVerdict(t *testing.T) {
 }
 
 func frameVerdict(t *testing.T, reload bool) {
-	{
-		grim := listedExe(t, "grim")
-		peer := newMockpeerExe(t)
-		pidfd := devNull(t)
-		peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
-		peer.EXPECT().Exe(pidfd).Return(grim, 4242, nil)
-		h, _ := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
-		a := h.client(t)
-		req, ok := h.accepted(t, a.captureWlr(t))
-		if !ok {
-			t.Fatal("listed executable refused")
-		}
-		h.complete(t, req, 0)
-		// The file is replaced by another inode at the listed path.
-		other := grim.Path + ".new"
-		if err := os.WriteFile(other, []byte("new"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(other, grim.Path); err != nil {
-			t.Fatal(err)
-		}
-		h.s.display.Do(func() {
-			var c server.Client
-			for c = range h.s.peers {
-			}
-			for range 5 {
-				if !h.s.mayCaptureFrame(c) {
-					t.Error("frame refused: the session's verdict must be reused")
-				}
-			}
-			if reload {
-				h.s.captureAllow = allowStore(t, grim.Path+"\n")
-				if h.s.mayCaptureFrame(c) {
-					t.Error("frame allowed after a policy change: must be checked again")
-				}
-				return
-			}
-			if h.s.mayCapture(c) {
-				t.Error("full check allowed a replaced file")
-			}
-			if h.s.mayCaptureFrame(c) {
-				t.Error("frame allowed after a failed check")
-			}
-		})
+	grim := listedExe(t, "grim")
+	peer := newMockpeerExe(t)
+	pidfd := devNull(t)
+	peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
+	peer.EXPECT().Exe(pidfd).Return(grim, 4242, nil)
+	h, _ := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
+	a := h.client(t)
+	req, ok := h.accepted(t, a.captureWlr(t))
+	if !ok {
+		t.Fatal("listed executable refused")
 	}
+	h.complete(t, req, 0)
+	// The file is replaced by another inode at the listed path.
+	other := grim.Path + ".new"
+	if err := os.WriteFile(other, []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, grim.Path); err != nil {
+		t.Fatal(err)
+	}
+	h.s.display.Do(func() {
+		var c server.Client
+		for c = range h.s.peers {
+		}
+		for range 5 {
+			if !h.s.mayCaptureFrame(c) {
+				t.Error("frame refused: the session's verdict must be reused")
+			}
+		}
+		if reload {
+			h.s.captureAllow = allowStore(t, grim.Path+"\n")
+			if h.s.mayCaptureFrame(c) {
+				t.Error("frame allowed after a policy change: must be checked again")
+			}
+			return
+		}
+		if h.s.mayCapture(c) {
+			t.Error("full check allowed a replaced file")
+		}
+		if h.s.mayCaptureFrame(c) {
+			t.Error("frame allowed after a failed check")
+		}
+	})
 }
 
 // A frame decision allocates nothing.
