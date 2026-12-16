@@ -722,6 +722,16 @@ func (w *Workspace) floatRect(f Float) Rect {
 	return Rect{X: x, Y: y, W: fw, H: fh}
 }
 
+// FloatRect is the placed rect of a native or free float, in output-local
+// logical pixels. It is false for tiles and stash members.
+func (w *Workspace) FloatRect(id WindowID) (Rect, bool) {
+	i := w.floatIndex(id)
+	if i < 0 {
+		return Rect{}, false
+	}
+	return w.floatRect(w.Floats[i]), true
+}
+
 // ToggleWindowStash stashes the focused tile, or returns the focused
 // stashed window to its column. A native float becomes a new column.
 func (w *Workspace) ToggleWindowStash() {

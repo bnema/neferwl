@@ -68,6 +68,10 @@ type OutputState struct {
 	Workspace string // configured name of the workspace on screen, "" if unnamed
 	// WorkspaceID is the core ID of the workspace on screen (WorkspaceInfo.ID).
 	WorkspaceID uint64
+	// X, Y, Width and Height are the output's place in the global logical
+	// layout; Scale is its scale factor.
+	X, Y, Width, Height int
+	Scale               float64
 }
 
 // WindowState is one mapped window and where it is.
@@ -117,6 +121,10 @@ type WindowState struct {
 	Hidden bool
 	// Marks are the window's named marks.
 	Marks MarkSet `json:",omitempty"`
+	// Rect is the placed rect of a native or free float, in its output's
+	// logical pixels like tiles; zero for tiles and stash members (a tile's
+	// rect is in WorkspaceState.Columns).
+	Rect Rect
 }
 
 // OutputHDRState is the diagnostic projection of output facts and policy.

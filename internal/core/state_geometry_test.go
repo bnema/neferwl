@@ -125,3 +125,41 @@ func TestStateWorkspaceFocusChange(t *testing.T) {
 		}
 	})
 }
+
+// Outputs report their global placement; native floats report their placed
+// rect, tiles and stash members none.
+func TestStateOutputAndFloatGeometry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := domain.Config{}
+		cfg.Keyboard.CmdKey = "super"
+		cfg.Layout.MaxColumns = 2
+		c, err := New(cfg, Channels{Commands: make(chan ports.ClientCommand, 16), Scenes: make(chan []domain.Scene, 1)}, testOptions(t, Options{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.addScreen(domain.OutputInfo{Name: "OUT-1", Width: 1000, Height: 800})
+		w := c.cur().mon.Current()
+		w.Columns = []Column{{Windows: []WindowID{1}}}
+		w.Floats = []Float{{ID: 8, W: 200, H: 100}}
+		w.StashSpawned(7)
+		st := c.state()
+		pl := c.cur().placement()
+		o := st.Outputs[0]
+		if o.Width != 1000 || o.Height != 800 || o.Scale <= 0 || o.X != pl.X || o.Y != pl.Y || o.Scale != pl.Scale {
+			t.Fatalf("output %+v, placement %+v", o, pl)
+		}
+		want, ok := w.FloatRect(8)
+		if !ok || want.W == 0 {
+			t.Fatal(want, ok)
+		}
+		for _, v := range st.Windows {
+			exp := domain.Rect{}
+			if v.ID == 8 {
+				exp = want
+			}
+			if v.Rect != exp {
+				t.Errorf("window %d: rect %v, want %v", v.ID, v.Rect, exp)
+			}
+		}
+	})
+}

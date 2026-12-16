@@ -1148,7 +1148,7 @@ func TestStateSnapshot(t *testing.T) {
 		}
 		want := domain.State{
 			Output:  "DP-2",
-			Outputs: []domain.OutputState{{Name: "DP-1", Active: 1, Count: 1, WorkspaceID: 1}, {Name: "DP-2", Active: 1, Count: 1, WorkspaceID: 2}},
+			Outputs: []domain.OutputState{{Name: "DP-1", Active: 1, Count: 1, WorkspaceID: 1, Width: 200, Height: 100, Scale: 1}, {Name: "DP-2", Active: 1, Count: 1, WorkspaceID: 2, X: 200, Width: 400, Height: 200, Scale: 1}},
 			Windows: []domain.WindowState{
 				{ID: 1, AppID: "foot", PID: 100, Output: "DP-1", Workspace: 1, WorkspaceID: 1, Visible: true, Column: 1, Row: 1},
 				{ID: 2, AppID: "firefox", PID: 200, Sandbox: "org.mozilla.firefox", Xwayland: true, Output: "DP-2", Workspace: 1, WorkspaceID: 2, Visible: true, Column: 1, Row: 1},

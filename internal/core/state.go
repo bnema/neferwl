@@ -53,6 +53,8 @@ func (c *Core) stateInto(st domain.State) domain.State {
 		m := s.mon
 		cur := m.Current()
 		o := domain.OutputState{Name: s.name(), Count: numbered(m), Workspace: cur.Name, WorkspaceID: cur.ID}
+		pl := s.placement()
+		o.X, o.Y, o.Width, o.Height, o.Scale = pl.X, pl.Y, pl.Width, pl.Height, pl.Scale
 		o.HDR = domain.OutputHDRState{Tier: caps.Caps.Tier.String(), PeakNits: caps.Caps.PeakNits, PeakSource: caps.Caps.PeakSource.String(), Headroom: caps.Caps.Headroom, Active: caps.Active, SDRExpand: config.SDRExpand.String(), Expandable: caps.Caps.Expandable()}
 		if i := indexOf(m.Workspaces, cur); i >= 0 {
 			o.Active = i + 1
@@ -96,6 +98,9 @@ func (c *Core) stateInto(st domain.State) domain.State {
 				}
 				if !v.Floating {
 					v.Column, v.Row = w.Cell(id)
+				}
+				if v.StashCount == 0 {
+					v.Rect, _ = w.FloatRect(id)
 				}
 				st.Windows = append(st.Windows, v)
 			}

@@ -104,8 +104,8 @@ func zeroWindowWorkspace(w WindowState) WindowState {
 }
 
 // zeroWindowGeometry clears the fields that belong to the geometry category.
-// T2 adds WindowState.Rect here.
 func zeroWindowGeometry(w WindowState) WindowState {
+	w.Rect = Rect{}
 	return w
 }
 
@@ -124,22 +124,35 @@ func windowWorkspaceDiffers(a, b []WindowState) bool {
 	return false
 }
 
-// zeroOutputGeometry clears the output placement fields. T2 adds X, Y, Width,
-// Height and Scale here.
-func zeroOutputGeometry(o OutputState) OutputState { return o }
+// zeroOutputGeometry clears the output placement fields.
+func zeroOutputGeometry(o OutputState) OutputState {
+	o.X, o.Y, o.Width, o.Height, o.Scale = 0, 0, 0, 0, 0
+	return o
+}
 
 func zeroOutputHDR(o OutputState) OutputState {
 	o.HDR = OutputHDRState{}
 	return o
 }
 
-// outputGeometry is the geometry projection of an output. T2 returns X, Y,
-// Width, Height and Scale; until then outputs have no geometry.
-func outputGeometry(OutputState) struct{} { return struct{}{} }
+// outputGeometry is the geometry projection of an output.
+func outputGeometry(o OutputState) [5]float64 {
+	return [5]float64{float64(o.X), float64(o.Y), float64(o.Width), float64(o.Height), o.Scale}
+}
 
-// windowRectsDiffer compares the window rects. T2 compares WindowState.Rect;
-// until then windows have no rect.
-func windowRectsDiffer(a, b []WindowState) bool { return false }
+// windowRectsDiffer reports a window present on both sides whose Rect differs.
+func windowRectsDiffer(a, b []WindowState) bool {
+	byID := make(map[WindowID]Rect, len(a))
+	for _, w := range a {
+		byID[w.ID] = w.Rect
+	}
+	for _, w := range b {
+		if r, ok := byID[w.ID]; ok && r != w.Rect {
+			return true
+		}
+	}
+	return false
+}
 
 // windowsDiffer reports whether the window ID sets differ, or a window
 // differs once proj is applied to both sides.

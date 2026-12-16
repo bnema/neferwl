@@ -205,3 +205,27 @@ func TestFreeFloatKeyboard(t *testing.T) {
 
 	})
 }
+
+func TestFloatRect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := freeWorkspace()
+		w.Columns = []Column{{Windows: []WindowID{1}}}
+		w.Floats = []Float{
+			{ID: 2, W: 200, H: 100},
+			{ID: 3, W: 200, H: 100, free: true, cx: 0.25, cy: 0.75},
+		}
+		w.StashSpawned(4)
+		for _, id := range []WindowID{2, 3} {
+			r, ok := w.FloatRect(id)
+			i := w.floatIndex(id)
+			if !ok || r != w.floatRect(w.Floats[i]) || r.W != 200 || r.H != 100 {
+				t.Fatalf("float %d: %v %v", id, r, ok)
+			}
+		}
+		for _, id := range []WindowID{1, 4, 9} {
+			if r, ok := w.FloatRect(id); ok || r != (Rect{}) {
+				t.Fatalf("window %d: %v %v", id, r, ok)
+			}
+		}
+	})
+}
