@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -42,6 +43,8 @@ func Closed() *Policy { return &Policy{} }
 
 // Len is the number of listed executables.
 func (p *Policy) Len() int { return len(p.grants) }
+
+func (p *Policy) equal(o *Policy) bool { return maps.Equal(p.grants, o.grants) }
 
 // Caps returns the caps granted to the executable at path, 0 when it is not
 // listed or is not an absolute path. The comparison is exact, on the cleaned
