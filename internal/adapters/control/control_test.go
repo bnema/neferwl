@@ -394,6 +394,12 @@ func (r *grantsRig) grant(exe string, caps domain.Caps) {
 
 func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 	t.Helper()
+	return newGrantsRigEvents(t, pidfdErr, nil)
+}
+
+// newGrantsRigEvents is newGrantsRig with a subscription event source.
+func newGrantsRigEvents(t *testing.T, pidfdErr error, events <-chan domain.StateEvent) *grantsRig {
+	t.Helper()
 	r := &grantsRig{t: t, out: make(chan ports.ControlRequest), grants: map[string]domain.Caps{}, ino: 9}
 	resolver := newMockpeerResolver(t)
 	if pidfdErr != nil {
@@ -424,7 +430,7 @@ func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 		}
 		t.Fatal(err)
 	}
-	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{Grants: grants, resolver: resolver, Keymap: km})
+	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{Grants: grants, resolver: resolver, Keymap: km, Events: events})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +529,7 @@ func TestGrantsReadOnlyPeer(t *testing.T) {
 	r.setExe(exeReader)
 	r.grant(exeReader, domain.CapRead)
 	caps, commands := r.hello()
-	if !reflect.DeepEqual(caps, []string{"read"}) || !reflect.DeepEqual(commands, []string{"state"}) {
+	if !reflect.DeepEqual(caps, []string{"read"}) || !reflect.DeepEqual(commands, []string{"state", "subscribe"}) {
 		t.Fatalf("caps %v commands %v", caps, commands)
 	}
 	r.mu.Lock()

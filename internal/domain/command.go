@@ -128,6 +128,7 @@ var commandCatalog = []CommandSpec{
 	{Name: "set-column-width", Arg: "+N|-N", Summary: "Adjust column width in cells.", Kind: CommandActionArg, Caps: CapAct},
 	{Name: "set-window-height", Arg: "+N%|-N%", Summary: "Adjust window height in percent.", Kind: CommandActionArg, Caps: CapAct},
 	{Name: "state", Arg: "", Summary: "Read current state.", Kind: CommandQuery, Caps: CapRead},
+	{Name: "subscribe", Arg: "", Summary: "Stream state changes.", Kind: CommandQuery, Caps: CapRead},
 	{Name: "key", Arg: "KEY", Summary: "Inject a key.", Kind: CommandInject, Caps: CapInput},
 	{Name: "type", Arg: "TEXT", Summary: "Inject text.", Kind: CommandInject, Caps: CapInput},
 	{Name: "pointer", Arg: "POSITION", Summary: "Inject pointer input.", Kind: CommandInject, Caps: CapInput},

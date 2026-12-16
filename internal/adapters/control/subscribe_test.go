@@ -48,7 +48,7 @@ func join(t *testing.T, ctx context.Context, h *hub, caps *mockcapsSource) (*sub
 	t.Helper()
 	server, client := net.Pipe()
 	c := &subClient{r: bufio.NewReader(client), server: server, client: client, closed: make(chan struct{})}
-	err := h.subscribe(ctx, server, caps, func() { _ = server.Close(); close(c.closed) })
+	err := h.subscribe(ctx, server, caps, nil, func() { _ = server.Close(); close(c.closed) })
 	if err != nil {
 		_ = server.Close()
 		_ = client.Close()
@@ -311,4 +311,163 @@ func TestHubRunFeedsSubscribers(t *testing.T) {
 			t.Fatalf("%v", m)
 		}
 	})
+}
+
+// subRig is a real-socket server with an events source.
+func subRig(t *testing.T) (*Server, chan ports.ControlRequest, chan domain.StateEvent) {
+	t.Helper()
+	events := make(chan domain.StateEvent, 1)
+	s, out := startConnRig(t, Options{Events: events})
+	return s, out, events
+}
+
+func dialRead(t *testing.T, s *Server) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	conn, err := net.Dial("unix", s.listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	return conn, bufio.NewReader(conn)
+}
+
+func readObj(t *testing.T, r *bufio.Reader) map[string]json.RawMessage {
+	t.Helper()
+	data, err := r.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestSubscribeWire(t *testing.T) {
+	s, _, events := subRig(t)
+	conn, r := dialRead(t, s)
+	write := func(line string) {
+		t.Helper()
+		if _, err := conn.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"id":1,"op":"hello"}`)
+	var commands []command
+	hello := readObj(t, r)
+	if err := json.Unmarshal(hello["commands"], &commands); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, c := range commands {
+		if c.Name == "subscribe" {
+			found = true
+			if len(c.Caps) != 1 || c.Caps[0] != "read" {
+				t.Fatalf("caps %v", c.Caps)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("hello does not list subscribe")
+	}
+	write(`{"id":2,"op":"subscribe"}`)
+	if ack := readObj(t, r); string(ack["id"]) != "2" || string(ack["ok"]) != "true" {
+		t.Fatalf("ack %v", ack)
+	}
+	events <- rev(1, 7)
+	if m := readObj(t, r); string(m["event"]) != `"state"` || string(m["rev"]) != "1" || string(m["reset"]) != "true" {
+		t.Fatalf("first line %v", m)
+	}
+	// Lines after the ack are ignored.
+	write(`{"id":3,"op":"query","what":"state"}`)
+	events <- rev(2, 7, 8)
+	m := readObj(t, r)
+	if string(m["event"]) != `"state"` || string(m["rev"]) != "2" || string(m["prev"]) != "1" || string(m["changed"]) != `["window"]` {
+		t.Fatalf("event line %v", m)
+	}
+}
+
+func TestSubscribeSlotsFreedOnClose(t *testing.T) {
+	s, out, _ := subRig(t)
+	var conns []net.Conn
+	for range maxSubscribers {
+		conn, r := dialRead(t, s)
+		if _, err := conn.Write([]byte(`{"id":1,"op":"subscribe"}` + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		if ack := readObj(t, r); string(ack["ok"]) != "true" {
+			t.Fatalf("ack %v", ack)
+		}
+		conns = append(conns, conn)
+	}
+	conn, r := dialRead(t, s)
+	if _, err := conn.Write([]byte(`{"id":9,"op":"subscribe"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readObj(t, r); string(got["error"]) != `"busy"` {
+		t.Fatalf("ninth: %v", got)
+	}
+	// A refused connection stays in request mode.
+	if _, err := conn.Write([]byte(`{"id":10,"op":"hello"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readObj(t, r); string(got["ok"]) != "true" {
+		t.Fatalf("hello after busy: %v", got)
+	}
+	if err := conns[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The server frees the slot before it reports the connection closed.
+	if closed, ok := nextRequest(t, out).(ports.ControlClosed); !ok || closed.Conn == 0 {
+		t.Fatalf("closed %+v", closed)
+	}
+	if _, err := conn.Write([]byte(`{"id":11,"op":"subscribe"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readObj(t, r); string(got["ok"]) != "true" {
+		t.Fatalf("slot not freed: %v", got)
+	}
+}
+
+func TestSubscribeForbiddenWithoutRead(t *testing.T) {
+	events := make(chan domain.StateEvent, 1)
+	r := newGrantsRigEvents(t, nil, events)
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapAct)
+	r.forbidden(`{"id":1,"op":"subscribe"}`)
+	// Still in request mode.
+	if got := r.exchange(`{"id":2,"op":"hello"}`); string(got["ok"]) != "true" {
+		t.Fatal(got)
+	}
+}
+
+func TestReplyRevOnWire(t *testing.T) {
+	s, out, _ := subRig(t)
+	conn, r := dialRead(t, s)
+	if _, err := conn.Write([]byte(`{"id":1,"op":"query","what":"state"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	q := nextRequest(t, out).(ports.ControlQuery)
+	q.Reply <- ports.ControlReply{Done: domain.WaitCommitted, Rev: 42}
+	if got := readObj(t, r); string(got["rev"]) != "42" {
+		t.Fatalf("rev %v", got)
+	}
+	// Without read: the reply has no rev key.
+	g := newGrantsRigEvents(t, nil, nil)
+	g.setExe(exeReader)
+	g.grant(exeReader, domain.CapAct)
+	g.connect()
+	if _, err := g.conn.Write([]byte(`{"id":1,"op":"do","action":"none"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	do := (<-g.out).(ports.ControlDo)
+	do.Reply <- ports.ControlReply{Done: domain.WaitCommitted, Rev: 42}
+	data, err := g.reader.ReadBytes('\n')
+	if err != nil || strings.Contains(string(data), `"rev"`) {
+		t.Fatalf("%q %v", data, err)
+	}
 }

@@ -40,6 +40,9 @@ type Options struct {
 	// Grants decides the caps of each connection, per request. Nil gives every
 	// client domain.CapsAll, as a headless session does.
 	Grants ports.ControlGrants
+	// Events carries the core's published states to subscribers; nil
+	// refuses the subscribe op.
+	Events <-chan domain.StateEvent
 
 	// resolver identifies peers when Grants is set; tests replace it.
 	resolver peerResolver
@@ -69,6 +72,8 @@ type Server struct {
 	resolver     peerResolver
 	listener     *net.UnixListener
 	ids          *workspaceid.IDs
+	events       <-chan domain.StateEvent
+	hub          *hub
 	done         chan struct{}
 	conns        atomic.Uint64 // last connection id handed out
 	writeTimeout time.Duration
@@ -129,6 +134,15 @@ func listen(path string, ids *workspaceid.IDs, opts Options) (*Server, error) {
 	s.writeTimeout = opts.WriteTimeout
 	if s.writeTimeout <= 0 {
 		s.writeTimeout = defaultWriteTimeout
+	}
+	if opts.Events != nil {
+		// Only a desktop session (Grants set) suspends streams under a lock.
+		var security ports.SessionSecurity
+		if opts.Grants != nil {
+			security = opts.Security
+		}
+		s.events = opts.Events
+		s.hub = newHub(ids, security, s.writeTimeout)
 	}
 	if s.shooter != nil {
 		s.shooter.security = opts.Security
@@ -203,6 +217,9 @@ func (s *Server) Run(ctx context.Context, out chan<- ports.ControlRequest) error
 	var workers sync.WaitGroup
 	defer workers.Wait()
 	defer cancel()
+	if s.hub != nil {
+		workers.Go(func() { s.hub.run(ctx, s.events) })
+	}
 	log := logging.For(ctx, "control")
 	log.Info().Str("path", s.listener.Addr().String()).Msg("listening")
 	for {
@@ -281,6 +298,7 @@ type reply struct {
 	ID     json.RawMessage   `json:"id"`
 	OK     bool              `json:"ok"`
 	Done   string            `json:"done"`
+	Rev    uint64            `json:"rev,omitempty"`
 	Diff   diff              `json:"diff"`
 	State  statewire.State   `json:"state"`
 	Late   []domain.WindowID `json:"late"`
@@ -412,6 +430,26 @@ func (s *Server) serve(runCtx, connCtx context.Context, cancel context.CancelFun
 			}
 			continue
 		}
+		if req.Op == "subscribe" {
+			stopped := make(chan struct{})
+			if s.subscribe(ctx, func() { cancel(); close(stopped) }, conn, write, req, caps, peer) {
+				// The writer owns the connection now: lines are drained and
+				// ignored until it closes. serve ends only once the writer has
+				// freed its slot, so ControlClosed follows the release.
+				for {
+					select {
+					case _, ok := <-lines:
+						if !ok {
+							lines = nil // EOF: wait for a full close
+						}
+					case <-ctx.Done():
+						<-stopped
+						return
+					}
+				}
+			}
+			continue
+		}
 		finish := func() {}
 		if req.Op == "do" || req.Op == "inject" {
 			finish = s.trackQuit()
@@ -469,6 +507,30 @@ func watchClose(ctx context.Context, conn *net.UnixConn, cancel context.CancelFu
 	}
 }
 
+// subscribe starts the stream of req's connection and reports whether it
+// did; otherwise it has answered with the refusal.
+func (s *Server) subscribe(ctx context.Context, done func(), conn *net.UnixConn, write func(any) error, req request, caps domain.Caps, peer *connPeer) bool {
+	refuse := func(code string) {
+		_ = write(reply{ID: req.ID, Error: code, noState: caps&domain.CapRead == 0})
+	}
+	switch {
+	case caps&opCaps(req) != opCaps(req):
+		refuse(ports.ControlErrForbidden)
+	case s.hub == nil:
+		refuse(ports.ControlErrBadRequest)
+	default:
+		ack := struct {
+			ID json.RawMessage `json:"id"`
+			OK bool            `json:"ok"`
+		}{req.ID, true}
+		if s.hub.subscribe(ctx, conn, peer, ack, done) == nil {
+			return true
+		}
+		refuse(ports.ControlErrBusy)
+	}
+	return false
+}
+
 // opCaps is what an op needs before it reaches core; core still checks each
 // action and query on its own. An unknown op needs nothing here: it is a bad
 // request, unless the peer holds no cap at all.
@@ -482,7 +544,7 @@ func opCaps(req request) domain.Caps {
 		return domain.CapInput
 	case "shot":
 		return domain.CapCapture
-	case "query":
+	case "query", "subscribe":
 		return domain.CapRead
 	}
 	return 0
@@ -656,7 +718,7 @@ func (s *Server) dispatch(ctx context.Context, req request, caps domain.Caps, ou
 		return response
 	}
 	code := result.Err
-	response = reply{ID: req.ID, OK: code == "", Done: result.Done.String(), Diff: wireDiff(result.Diff), State: statewire.FromDomain(result.State, s.ids), Late: result.Late, Error: code}
+	response = reply{ID: req.ID, OK: code == "", Done: result.Done.String(), Rev: result.Rev, Diff: wireDiff(result.Diff), State: statewire.FromDomain(result.State, s.ids), Late: result.Late, Error: code}
 	if len(result.Shots) > 0 {
 		if s.shooter == nil {
 			response.OK = false

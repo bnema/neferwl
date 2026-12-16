@@ -82,14 +82,15 @@ func (h *hub) protected() bool {
 
 // subscribe starts a subscriber writing to w. done runs once its writer has
 // stopped (write error or timeout, lost caps, ctx): the caller closes the
-// connection there. A late joiner starts from the latest event.
-func (h *hub) subscribe(ctx context.Context, w deadlineWriter, peer capsSource, done func()) error {
+// connection there. ack, when non-nil, is the first line, written by the
+// subscriber's own writer so no event line can precede it. A late joiner starts from the latest event.
+func (h *hub) subscribe(ctx context.Context, w deadlineWriter, peer capsSource, ack any, done func()) error {
 	h.mu.Lock()
 	if len(h.subs) >= maxSubscribers {
 		h.mu.Unlock()
 		return errSubscribersBusy
 	}
-	s := &subscriber{h: h, w: w, peer: peer, done: done, wake: make(chan struct{}, 1), needReset: true}
+	s := &subscriber{h: h, w: w, peer: peer, ack: ack, done: done, wake: make(chan struct{}, 1), needReset: true}
 	h.subs[s] = struct{}{}
 	if h.has {
 		s.offer(h.last)
@@ -111,6 +112,7 @@ type subscriber struct {
 	h    *hub
 	w    deadlineWriter
 	peer capsSource
+	ack  any
 	done func()
 	wake chan struct{}
 
@@ -146,6 +148,9 @@ func (s *subscriber) run(ctx context.Context) {
 		s.h.remove(s)
 		s.done()
 	}()
+	if s.ack != nil && s.write(s.ack) != nil {
+		return
+	}
 	for {
 		select {
 		case <-s.wake:

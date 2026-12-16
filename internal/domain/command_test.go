@@ -42,7 +42,7 @@ func TestCommands(t *testing.T) {
 		kind CommandKind
 		caps Caps
 	}{
-		{"state", CommandQuery, CapRead}, {"key", CommandInject, CapInput},
+		{"state", CommandQuery, CapRead}, {"subscribe", CommandQuery, CapRead}, {"key", CommandInject, CapInput},
 		{"type", CommandInject, CapInput}, {"pointer", CommandInject, CapInput},
 		{"swipe", CommandInject, CapInput}, {"shot", CommandShot, CapCapture},
 	} {
@@ -51,7 +51,7 @@ func TestCommands(t *testing.T) {
 			t.Errorf("%s = %+v", tc.name, spec)
 		}
 	}
-	for _, text := range []string{"", "unknown", "focus-workspaceX 2", "focus-workspace ", "spawn\tfoot", "quit now", "state extra"} {
+	for _, text := range []string{"", "unknown", "focus-workspaceX 2", "focus-workspace ", "spawn\tfoot", "quit now", "state extra", "subscribe extra"} {
 		if _, ok := LookupCommand(text); ok {
 			t.Errorf("accepted %q", text)
 		}
