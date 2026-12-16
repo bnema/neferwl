@@ -120,8 +120,9 @@ func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
 	}
 	if quit {
 		// There is no subsequent settle/present pass after ErrQuit.
+		c.publishState()
 		now := c.state()
-		controlReply(r.Reply, ports.ControlReply{Done: domain.WaitCommitted, State: now, Diff: domain.DiffState(before, now)})
+		controlReply(r.Reply, ports.ControlReply{Done: domain.WaitCommitted, Rev: c.rev, State: now, Diff: domain.DiffState(before, now)})
 		return err
 	}
 	c.waitControl(before, baseline, r.Wait, r.Until, r.Timeout, r.Reply, shots)
@@ -139,7 +140,8 @@ func (c *Core) controlQuery(r ports.ControlQuery) {
 		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrBadRequest})
 	default:
 		// State contains no window titles, including while protected.
-		controlReply(r.Reply, ports.ControlReply{State: c.state(), Done: domain.WaitCommitted})
+		c.publishState()
+		controlReply(r.Reply, ports.ControlReply{State: c.state(), Rev: c.rev, Done: domain.WaitCommitted})
 	}
 }
 
@@ -173,8 +175,9 @@ func (c *Core) controlInject(ctx context.Context, r ports.ControlInject) error {
 			if errors.Is(err, errSecurityChanged) || c.protectionRequested() {
 				controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrLocked})
 			} else {
+				c.publishState()
 				now := c.state()
-				controlReply(r.Reply, ports.ControlReply{Done: domain.WaitCommitted, State: now, Diff: domain.DiffState(before, now)})
+				controlReply(r.Reply, ports.ControlReply{Done: domain.WaitCommitted, Rev: c.rev, State: now, Diff: domain.DiffState(before, now)})
 			}
 			return err
 		}

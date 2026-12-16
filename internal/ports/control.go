@@ -67,8 +67,11 @@ func (ControlQuery) controlRequest() {}
 type ControlReply struct {
 	// Err is empty on success; ControlErrTimeout reports a wait that ended
 	// before its condition, with the partial results below.
-	Err   string
-	Done  domain.WaitLevel
+	Err  string
+	Done domain.WaitLevel
+	// Rev numbers the published state State equals; 0 when the reply
+	// carries no state.
+	Rev   uint64
 	State domain.State
 	Diff  domain.StateDiff
 	Late  []domain.WindowID

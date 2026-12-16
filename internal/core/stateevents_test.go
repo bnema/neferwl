@@ -3,6 +3,7 @@ package core_test
 import (
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
@@ -120,6 +121,36 @@ func TestStateEventsHeadlessLock(t *testing.T) {
 		ev = r.mustNext(t)
 		if ev.Locked || ev.Rev != pre.Rev+2 || !hasWindow(ev.State, 2) {
 			t.Fatalf("event under headless lock %+v", ev)
+		}
+	})
+}
+
+// A reply's Rev is the Rev of the event carrying the same state.
+func TestControlRepliesCarryRev(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newLockRigOpts(t, domain.KindEphemeral, lockRigOpts{events: true})
+		ev := r.mustNext(t)
+		check := func(name string, got ports.ControlReply) {
+			t.Helper()
+			if got.Rev == 0 || got.Rev != ev.Rev || !hasWindow(got.State, 1) || len(got.State.Windows) != len(ev.State.Windows) || got.State.Output != ev.State.Output {
+				t.Fatalf("%s: reply rev %d, event rev %d", name, got.Rev, ev.Rev)
+			}
+		}
+		check("query", r.ask(ports.ControlQuery{What: "state", Caps: domain.CapRead, Reply: r.reply}))
+		check("committed", r.ask(ports.ControlDo{Action: "none", Caps: domain.CapAct, Wait: domain.WaitCommitted, Reply: r.reply}))
+		// A wait that ends on its timeout carries the state through waitPass.
+		r.control <- ports.ControlDo{Action: "none", Caps: domain.CapAct, Wait: domain.WaitSettled, Timeout: time.Second, Reply: r.reply}
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		got := <-r.reply
+		check("wait", got)
+		if extra, ok := r.next(); ok {
+			t.Fatalf("replies published %+v", extra)
+		}
+		// A refusal carries no state and no Rev.
+		if got := r.ask(ports.ControlQuery{What: "state", Reply: r.reply}); got.Err != ports.ControlErrForbidden || got.Rev != 0 {
+			t.Fatalf("forbidden reply %+v", got)
 		}
 	})
 }

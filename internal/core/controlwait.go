@@ -71,8 +71,9 @@ func (c *Core) waitControl(before domain.State, baseline map[string]uint64, leve
 		level = domain.WaitPresented
 	}
 	if level == domain.WaitCommitted && until == nil {
+		c.publishState()
 		now := c.state()
-		controlReply(reply, ports.ControlReply{Done: domain.WaitCommitted, State: now, Diff: domain.DiffState(before, now)})
+		controlReply(reply, ports.ControlReply{Done: domain.WaitCommitted, Rev: c.rev, State: now, Diff: domain.DiffState(before, now)})
 		return
 	}
 	if timeout <= 0 {
@@ -131,6 +132,8 @@ func (p *waitPass) settled() bool {
 }
 
 func (p *waitPass) reply(before domain.State, ch chan<- ports.ControlReply, r ports.ControlReply) {
+	p.c.publishState()
+	r.Rev = p.c.rev
 	r.State = p.State()
 	r.Diff = domain.DiffState(before, r.State)
 	controlReply(ch, r)
