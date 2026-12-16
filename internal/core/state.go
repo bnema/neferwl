@@ -121,7 +121,7 @@ func (c *Core) stateInto(st domain.State) domain.State {
 				if !v.Floating {
 					v.Column, v.Row = w.Cell(id)
 				}
-				v.Rect, _ = w.FloatRect(id)
+				v.Rect = c.floatRectState(w, id)
 				st.Windows = append(st.Windows, v)
 			}
 		}
@@ -134,6 +134,20 @@ func (c *Core) stateInto(st domain.State) domain.State {
 		}
 	}
 	return st
+}
+
+// floatRectState is the rect a float reports. While the pointer drags or
+// resizes it, the last published rect stays: the live one changes with every
+// motion, and publishing it would write the state, the file and an event per
+// frame. The final rect is published when the drag ends.
+func (c *Core) floatRectState(w *Workspace, id WindowID) Rect {
+	if d := c.drag; d != nil && d.float && d.id == id {
+		if i, ok := slices.BinarySearchFunc(c.sent.state.Windows, id, func(v domain.WindowState, id WindowID) int { return cmp.Compare(v.ID, id) }); ok {
+			return c.sent.state.Windows[i].Rect
+		}
+	}
+	r, _ := w.FloatRect(id)
+	return r
 }
 
 // contentTypeName returns the script-facing hint without allocating.

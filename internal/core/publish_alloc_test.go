@@ -589,3 +589,81 @@ func TestPublishExpansionAllocations(t *testing.T) {
 		}
 	})
 }
+
+// TestPublishFloatDragAllocations pins the state of a float under the
+// pointer: while it is dragged or resized the published rect stays the one
+// from before the drag, so a motion frame allocates nothing and sends neither
+// a state nor an event; the final rect is sent once, when the drag ends.
+func TestPublishFloatDragAllocations(t *testing.T) {
+	for _, resize := range []bool{false, true} {
+		name := "move"
+		if resize {
+			name = "resize"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := publishRig(t, 1)
+				c.ch.State = make(chan domain.State, 1)
+				c.ch.Events = make(chan domain.StateEvent, 1)
+				const id WindowID = 100
+				w := c.cur().mon.Current()
+				c.mapLineage(ports.WindowMapped{ID: id})
+				w.AddFloating(id, 80, 60)
+				c.publishState()
+				first := <-c.ch.State
+				ev := <-c.ch.Events
+				rectOf := func(st domain.State) Rect {
+					for _, v := range st.Windows {
+						if v.ID == id {
+							return v.Rect
+						}
+					}
+					t.Fatal("float missing from the state")
+					return Rect{}
+				}
+				start := rectOf(first)
+				if start.W == 0 || rectOf(ev.State) != start {
+					t.Fatalf("start rect %v, event %v", start, rectOf(ev.State))
+				}
+				_, from, _ := w.FloatAt(id)
+				d := &dragState{id: id, float: true, resize: resize, button: btnLeft, rect: from}
+				if resize {
+					d.edges = domain.ResizeRight | domain.ResizeBottom
+				}
+				c.drag = d
+				dx := 0
+				frame := func() {
+					dx = dx%40 + 1
+					if !w.DragFloat(id, d.rect, d.edges, dx, dx, d.resize) {
+						t.Fatal("DragFloat refused")
+					}
+					c.publishState()
+				}
+				frame()
+				if _, now, _ := w.FloatAt(id); now == from {
+					t.Fatal("the float did not move")
+				}
+				n := testing.AllocsPerRun(50, frame)
+				t.Logf("float %s allocs per frame = %v", name, n)
+				if n != 0 {
+					t.Errorf("float %s allocs per frame = %v, want 0", name, n)
+				}
+				if len(c.ch.State) != 0 || len(c.ch.Events) != 0 {
+					t.Fatal("a drag frame published a state")
+				}
+				c.drag = nil
+				c.publishState()
+				if len(c.ch.State) != 1 || len(c.ch.Events) != 1 {
+					t.Fatalf("drag end: %d states, %d events", len(c.ch.State), len(c.ch.Events))
+				}
+				_, final, _ := w.FloatAt(id)
+				if got := rectOf(<-c.ch.State); got != final || got == start {
+					t.Fatalf("final rect %v, float at %v, start %v", got, final, start)
+				}
+				if ev2 := <-c.ch.Events; ev2.Rev != ev.Rev+1 || rectOf(ev2.State) != final {
+					t.Fatalf("drag end event %+v", ev2.Rev)
+				}
+			})
+		})
+	}
+}
