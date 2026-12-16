@@ -15,7 +15,9 @@ handles one request at a time: the next line is read after the previous reply
 is sent. Open several connections for concurrent requests.
 
 `id` is optional and may be any JSON value; the reply echoes it, or carries
-`null` when it is missing or the line is not valid JSON.
+`null` when it is missing. A line that does not decode into a request (invalid
+JSON, or a field of the wrong type) is answered `bad-request` with `id: null`,
+even when it carried an `id`.
 
 ## Handshake
 
@@ -24,7 +26,9 @@ is sent. Open several connections for concurrent requests.
 {"id":1,"ok":true,"v":1,"caps":["read","act","input","capture","admin"],"commands":[{"name":"output-add","arg":"MODE","kind":"admin","caps":["admin"],"summary":"Add a runtime virtual output, optionally with an EDID identity."},...]}
 ```
 
-`commands` is the catalog: each entry has `name`, `arg`, `kind` (`action`,
+`hello` is optional: every op works on a fresh connection. `v` is always `1` and
+is not negotiated. The reply has no `done`, `diff` or `state`. `commands` is the
+catalog: each entry has `name`, `arg`, `kind` (`action`,
 `action-arg`, `query`, `inject`, `shot`, `admin`), `caps` and `summary`. Action
 names are the bind actions; `do` has no automation-only names. Additive changes
 keep `v: 1`; clients ignore unknown fields.
@@ -33,9 +37,9 @@ keep `v: 1`; clients ignore unknown fields.
 
 | `op` | Fields | Capability |
 |---|---|---|
-| `do` | `action` (name and arguments, e.g. `"focus-workspace 2"`), wait fields | `act` |
+| `do` | `action` (name and arguments, e.g. `"focus-workspace 2"`), `target`, wait fields | `act` |
 | `inject` | `kind` and its fields (below), wait fields | `input` |
-| `query` | `what`: `"state"` | `read` |
+| `query` | `what`: non-empty, passed to core, which answers only `"state"` (anything else is `bad-request`) | `read` |
 | `shot` | `outputs`, `inline`, `raw`, `timeout` | `capture` |
 | `shot` (continuous) | `every_frame` or `stop`, `outputs`, `dir`, `raw` | `capture` |
 | `output-add` | `mode` (`WxH[@Hz]`), optional `name` and `edid_id` (1–64 of `[0-9a-zA-Z._-]`) | `admin` |
@@ -48,7 +52,16 @@ Wait fields, on `do` and `inject`:
 | `wait` | `"committed"`, `"settled"`, `"presented"` | `"settled"` | Completion level |
 | `until` | string | none | State predicate |
 | `timeout` | Go duration string | `"10s"` | Bound on the wait, at most `5m` |
-| `shot` | `true`, `false` or a list of output names | none | Capture after the wait; implies `presented` |
+| `shot` | `true`, `false` or a list of output names | none | Capture after the wait; implies `presented`. Any other value is `bad-request` |
+
+`target` (`do` only) is `mark:NAME`, with `NAME` 1 to 64 characters of
+`[A-Za-z0-9_-]`: the action runs on the window holding the mark, without moving
+focus. A malformed target, a chain of several actions or an action that cannot
+be targeted is `bad-request`; a mark nobody holds is `no-target`. See
+[Session control](../control.md#act-on-a-marked-window).
+
+A `shot` request takes `timeout` too: it bounds the wait and the capture
+together.
 
 ### Inject kinds
 
@@ -82,7 +95,9 @@ device named `control` (for `output.<name>.input = control`).
 | Predicate | Holds when |
 |---|---|
 | `window-mapped app_id=APP` | A window with that app ID mapped after the request |
+| `window-mapped mark=NAME` | A window holds the mark now and did not before, a new window included |
 | `focused app_id=APP` | A window with that app ID has focus |
+| `focused mark=NAME` | The focused window holds the mark |
 | `unmapped id=N` | Window `N` is gone |
 
 `timeout` covers the wait and any capture together. A `timeout` above `5m` is
@@ -108,11 +123,25 @@ this.
 | `done` | Level reached: `committed`, `settled`, `presented` |
 | `diff` | Changes since the request: `mapped`, `unmapped` (window IDs), `focus_from`, `focus_to`, `focus_changed`, `workspaces` (`"OUTPUT:WS"` for each output whose shown workspace changed). Unchanged parts are omitted. |
 | `state` | State after the request, in the state file's shape, without window titles |
-| `late` | Window IDs still not settled at timeout |
+| `late` | Window IDs still not settled at timeout: `[]` or a list on a `timeout` reply, `null` otherwise |
 | `shots` | Captures: `{output, path, seq, png?}` |
 | `dir` | Continuous capture: requested directory of the recording started or stopped; on a successful stop, omitted when nothing was still recording or the outputs had different directories; absent from failed stops |
 | `error` | Error code, omitted on success |
 | `detail` | Human-readable detail for some errors |
+
+A failed reply has `ok: false` and `error`, and keeps every field of the
+shape: `diff: {}`, `late: null`, and a `state` that is empty (`null` or empty
+arrays) when the request did not run. A request the control adapter rejects
+(`bad-request`: invalid fields, undecodable line) has `done: ""`; one core
+rejects (`unknown-command`, `forbidden`, `locked`, `busy`, `no-target`,
+`bad-request` for an action chain) has `done: "committed"`. A `timeout` reply
+is different: `done` is the level reached, `late` is a list (possibly `[]`) and
+`state` is the partial state.
+
+```json
+{"id":5,"ok":false,"done":"committed","diff":{},"state":{"output":"","mode":"","outputs":[],"window":null,"windows":[],"workspaces":[],"stash_scope":"workspace"},"late":null,"error":"unknown-command"}
+{"id":null,"ok":false,"done":"","diff":{},"state":{"output":"","mode":"","outputs":null,"window":null,"windows":null,"workspaces":null,"stash_scope":""},"late":null,"error":"bad-request","detail":"unknown injection kind"}
+```
 
 ## Captures
 
@@ -157,6 +186,7 @@ The reply comes once core state lists or drops the output, within 10 seconds.
 |---|---|
 | `bad-request` | Invalid JSON, unknown `op`, or invalid fields |
 | `unknown-command` | `action` is not in the catalog |
+| `no-target` | No window holds the mark `target` names |
 | `forbidden` | The connection lacks the capability |
 | `locked` | The session is locked: actions other than `quit`, input and captures are refused |
 | `busy` | 64 requests are already waiting, or the capture backend is busy; retry later |
