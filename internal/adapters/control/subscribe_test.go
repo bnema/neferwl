@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/bnema/neferwl/internal/adapters/statewire"
 	"github.com/bnema/neferwl/internal/adapters/workspaceid"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
@@ -470,4 +472,135 @@ func TestReplyRevOnWire(t *testing.T) {
 	if err != nil || strings.Contains(string(data), `"rev"`) {
 		t.Fatalf("%q %v", data, err)
 	}
+}
+
+// realisticState is 4 outputs and 30 windows; variant moves one window so
+// consecutive states differ.
+func realisticState(variant int) domain.State {
+	st := domain.State{Output: "OUT-1", Mode: "", StashScope: domain.StashScopeWorkspace}
+	for i := range 4 {
+		st.Outputs = append(st.Outputs, domain.OutputState{Name: "OUT-" + string(rune('1'+i)), Active: 1, Count: 2, WorkspaceID: uint64(i + 1), Width: 1920, Height: 1080, Scale: 1})
+		st.Workspaces = append(st.Workspaces, domain.WorkspaceState{ID: uint64(i + 1), Number: 1, Output: st.Outputs[i].Name, Visible: true, Overflow: "scroll"})
+	}
+	for i := range 30 {
+		w := domain.WindowState{ID: domain.WindowID(i + 1), AppID: "org.example.App", PID: 100 + i, Output: st.Outputs[i%4].Name, Workspace: 1, WorkspaceID: uint64(i%4 + 1), Visible: true, Column: i/4 + 1, Row: 1}
+		if i == 0 && variant%2 == 1 {
+			w.Marks = "agent"
+		}
+		st.Windows = append(st.Windows, w)
+		ws := &st.Workspaces[i%4]
+		ws.Columns = append(ws.Columns, domain.ColumnState{Rect: domain.Rect{X: i * 10, W: 400, H: 800}, Windows: []domain.TileState{{ID: w.ID, Rect: domain.Rect{X: i * 10, W: 400, H: 800}}}})
+	}
+	st.Window = &st.Windows[0]
+	return st
+}
+
+// referenceLines encode the way each writer once did: one json.Encoder pass
+// of the whole line. The shared encoding must match them byte for byte.
+func referenceReset(ev domain.StateEvent, ids *workspaceid.IDs) string {
+	var b strings.Builder
+	_ = json.NewEncoder(&b).Encode(struct {
+		Event string          `json:"event"`
+		Rev   uint64          `json:"rev"`
+		Reset bool            `json:"reset"`
+		State statewire.State `json:"state"`
+	}{"state", ev.Rev, true, statewire.FromDomain(ev.State, ids)})
+	return b.String()
+}
+
+func referenceState(prev uint64, before domain.State, ev domain.StateEvent, ids *workspaceid.IDs) string {
+	var b strings.Builder
+	_ = json.NewEncoder(&b).Encode(struct {
+		Event   string          `json:"event"`
+		Rev     uint64          `json:"rev"`
+		Prev    uint64          `json:"prev"`
+		Changed []string        `json:"changed"`
+		State   statewire.State `json:"state"`
+	}{"state", ev.Rev, prev, domain.StateChanges(before, ev.State).Names(), statewire.FromDomain(ev.State, ids)})
+	return b.String()
+}
+
+func TestHubLinesMatchReferenceEncoding(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, ctx := hubRig(t, nil)
+		ids := workspaceid.WithPrefix("test")
+		a := domain.StateEvent{Rev: 1, State: realisticState(0)}
+		b := domain.StateEvent{Rev: 2, State: realisticState(1)}
+		same := domain.StateEvent{Rev: 3, State: realisticState(1)}
+		c, err := join(t, ctx, h, readCaps(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.publish(a)
+		if got, want := c.line(t), referenceReset(a, ids); got != want {
+			t.Fatalf("reset line differs:\n%s\n%s", got, want)
+		}
+		h.publish(b)
+		if got, want := c.line(t), referenceState(1, a.State, b, ids); got != want {
+			t.Fatalf("state line differs:\n%s\n%s", got, want)
+		}
+		// Nothing differs: changed renders as [].
+		h.publish(same)
+		got := c.line(t)
+		if want := referenceState(2, b.State, same, ids); got != want || !strings.Contains(got, `"changed":[]`) {
+			t.Fatalf("empty changed line differs:\n%s\n%s", got, want)
+		}
+	})
+}
+
+// A publish with nobody subscribed encodes nothing.
+func TestHubPublishWithoutSubscribersAllocations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := hubRig(t, nil)
+		ev := domain.StateEvent{Rev: 1, State: realisticState(0)}
+		n := testing.AllocsPerRun(100, func() { h.publish(ev) })
+		t.Logf("publish without subscribers allocs = %v", n)
+		if n != 0 {
+			t.Errorf("publish without subscribers allocs = %v, want 0", n)
+		}
+	})
+}
+
+// Allocation budgets of one published state (4 outputs, 30 windows) going to
+// one and to maxSubscribers subscribers. The state is converted and encoded
+// once for all of them (about 110 allocations); the rest is each writer's
+// deadline timer and the pipe it writes to. Measured: 206 and 375 (422 for
+// eight under -race); each
+// writer encoded the state itself before (1658 for eight).
+var hubFanOutAllocBudget = map[int]float64{1: 240, maxSubscribers: 440}
+
+// TestHubFanOutAllocations pins what one published state costs with one
+// and with every subscriber slot taken.
+func TestHubFanOutAllocations(t *testing.T) {
+	for _, subs := range []int{1, maxSubscribers} {
+		t.Run(strconv.Itoa(subs), func(t *testing.T) { fanOut(t, subs) })
+	}
+}
+
+func fanOut(t *testing.T, subs int) {
+	synctest.Test(t, func(t *testing.T) {
+		h, ctx := hubRig(t, nil)
+		for range subs {
+			c, err := join(t, ctx, h, readCaps(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _, _ = io.Copy(io.Discard, c.client) }()
+		}
+		states := [2]domain.State{realisticState(0), realisticState(1)}
+		rev := uint64(0)
+		step := func() {
+			rev++
+			h.publish(domain.StateEvent{Rev: rev, State: states[rev%2]})
+			synctest.Wait()
+		}
+		for range 3 {
+			step()
+		}
+		n := testing.AllocsPerRun(20, step)
+		t.Logf("fan-out allocs per published state with %d subscribers = %v", subs, n)
+		if n > hubFanOutAllocBudget[subs] {
+			t.Errorf("fan-out allocs per published state with %d subscribers = %v, budget %v", subs, n, hubFanOutAllocBudget[subs])
+		}
+	})
 }

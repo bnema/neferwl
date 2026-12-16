@@ -1,11 +1,11 @@
 package control
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"sync"
 	"time"
 
@@ -33,8 +33,67 @@ type deadlineWriter interface {
 	SetWriteDeadline(time.Time) error
 }
 
+// published is one event as the hub shares it with every subscriber. It is
+// immutable but for its lazy encodings, so each state is turned into JSON
+// once, whatever the number of subscribers.
+type published struct {
+	ev  domain.StateEvent
+	ids *workspaceid.IDs
+
+	once  sync.Once
+	state []byte // the state object, encoded on first use
+
+	mu      sync.Mutex
+	changed [4]changedSlot
+	nchange int
+}
+
+// changedSlot caches the categories between the state of revision prev and
+// this one: subscribers that follow each other share their prev.
+type changedSlot struct {
+	prev uint64
+	c    domain.StateChange
+}
+
+// stateJSON is the encoded state, made on first call.
+func (p *published) stateJSON() []byte {
+	p.once.Do(func() {
+		// A State holds nothing json cannot encode.
+		p.state, _ = json.Marshal(statewire.FromDomain(p.ev.State, p.ids))
+	})
+	return p.state
+}
+
+// changedSince is the categories in which this state differs from the state
+// of revision prev, which a subscriber holds as before.
+func (p *published) changedSince(prev uint64, before domain.State) domain.StateChange {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, slot := range p.changed[:p.nchange] {
+		if slot.prev == prev {
+			return slot.c
+		}
+	}
+	c := domain.StateChanges(before, p.ev.State)
+	if p.nchange < len(p.changed) {
+		p.changed[p.nchange] = changedSlot{prev, c}
+		p.nchange++
+	}
+	return c
+}
+
+// changedJSON is the `changed` array of each set of categories.
+var changedJSON = func() (table [1 << 5][]byte) {
+	for c := range table {
+		names, _ := json.Marshal(domain.StateChange(c).Names())
+		table[c] = names
+	}
+	return table
+}()
+
 // hub fans the core's state events out to subscribers. It never blocks on
-// one: each subscriber keeps only the latest event for its own writer.
+// one: each subscriber keeps only the latest event for its own writer. A
+// publish without subscribers does no work.
 type hub struct {
 	ids     *workspaceid.IDs
 	timeout time.Duration
@@ -42,10 +101,13 @@ type hub struct {
 	// before core's next publish reports the lock; nil on a headless one.
 	security ports.SessionSecurity
 
-	mu   sync.Mutex
-	last domain.StateEvent
-	has  bool
-	subs map[*subscriber]struct{}
+	mu sync.Mutex
+	// lastEv is the latest event; lastRec is its shared record, made when
+	// there is someone to share it with.
+	lastEv  domain.StateEvent
+	lastRec *published
+	has     bool
+	subs    map[*subscriber]struct{}
 }
 
 // newHub makes a hub. A desktop hub (security non-nil) suspends its streams
@@ -70,9 +132,14 @@ func (h *hub) run(ctx context.Context, events <-chan domain.StateEvent) {
 func (h *hub) publish(ev domain.StateEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.last, h.has = ev, true
+	h.lastEv, h.has = ev, true
+	if len(h.subs) == 0 {
+		h.lastRec = nil
+		return
+	}
+	h.lastRec = &published{ev: ev, ids: h.ids}
 	for s := range h.subs {
-		s.offer(ev)
+		s.offer(h.lastRec)
 	}
 }
 
@@ -93,7 +160,10 @@ func (h *hub) subscribe(ctx context.Context, w deadlineWriter, peer capsSource, 
 	s := &subscriber{h: h, w: w, peer: peer, ack: ack, done: done, wake: make(chan struct{}, 1), needReset: true}
 	h.subs[s] = struct{}{}
 	if h.has {
-		s.offer(h.last)
+		if h.lastRec == nil {
+			h.lastRec = &published{ev: h.lastEv, ids: h.ids}
+		}
+		s.offer(h.lastRec)
 	}
 	h.mu.Unlock()
 	go s.run(ctx)
@@ -117,23 +187,22 @@ type subscriber struct {
 	wake chan struct{}
 
 	mu   sync.Mutex
-	slot domain.StateEvent
-	has  bool
+	slot *published
 	// sawLock remembers a locked event the latest-wins slot has since
 	// replaced, so the stream still says locked before resetting.
 	sawLock bool
 
 	// Writer state.
-	lastRev    uint64
-	lastState  domain.State
-	needReset  bool // the next state line is a reset
+	last       *published // the state line sent last
+	buf        []byte     // reused for every line
+	needReset  bool       // the next state line is a reset
 	lockedSent bool
 }
 
-func (s *subscriber) offer(ev domain.StateEvent) {
+func (s *subscriber) offer(p *published) {
 	s.mu.Lock()
-	s.slot, s.has = ev, true
-	if ev.Locked {
+	s.slot = p
+	if p.ev.Locked {
 		s.sawLock = true
 	}
 	s.mu.Unlock()
@@ -158,28 +227,13 @@ func (s *subscriber) run(ctx context.Context) {
 			return
 		}
 		s.mu.Lock()
-		ev, has, sawLock := s.slot, s.has, s.sawLock
-		s.has, s.sawLock = false, false
+		p, sawLock := s.slot, s.sawLock
+		s.slot, s.sawLock = nil, false
 		s.mu.Unlock()
-		if has && !s.send(ev, sawLock) {
+		if p != nil && !s.send(p, sawLock) {
 			return
 		}
 	}
-}
-
-type stateLine struct {
-	Event   string          `json:"event"`
-	Rev     uint64          `json:"rev"`
-	Prev    uint64          `json:"prev"`
-	Changed []string        `json:"changed"`
-	State   statewire.State `json:"state"`
-}
-
-type resetLine struct {
-	Event string          `json:"event"`
-	Rev   uint64          `json:"rev"`
-	Reset bool            `json:"reset"`
-	State statewire.State `json:"state"`
 }
 
 type eventLine struct {
@@ -187,8 +241,9 @@ type eventLine struct {
 	Error string `json:"error,omitempty"`
 }
 
-// send writes what ev calls for; false ends the stream.
-func (s *subscriber) send(ev domain.StateEvent, sawLock bool) bool {
+// send writes what p calls for; false ends the stream.
+func (s *subscriber) send(p *published, sawLock bool) bool {
+	ev := p.ev
 	if s.peer.caps()&domain.CapRead == 0 {
 		_ = s.write(eventLine{Event: "end", Error: ports.ControlErrForbidden})
 		return false
@@ -207,31 +262,46 @@ func (s *subscriber) send(ev domain.StateEvent, sawLock bool) bool {
 			return true
 		}
 	}
-	if !s.needReset && ev.Rev <= s.lastRev {
+	if !s.needReset && ev.Rev <= s.last.ev.Rev {
 		return true
 	}
-	var line any
+	// The lines are the JSON the encoder gives for the same fields, in the
+	// same order, with the shared encoding of the state in place.
+	b := append(s.buf[:0], `{"event":"state","rev":`...)
+	b = strconv.AppendUint(b, ev.Rev, 10)
 	if s.needReset {
-		line = resetLine{Event: "state", Rev: ev.Rev, Reset: true, State: statewire.FromDomain(ev.State, s.h.ids)}
+		b = append(b, `,"reset":true`...)
 	} else {
-		line = stateLine{Event: "state", Rev: ev.Rev, Prev: s.lastRev, Changed: domain.StateChanges(s.lastState, ev.State).Names(), State: statewire.FromDomain(ev.State, s.h.ids)}
+		b = append(b, `,"prev":`...)
+		b = strconv.AppendUint(b, s.last.ev.Rev, 10)
+		b = append(b, `,"changed":`...)
+		b = append(b, changedJSON[p.changedSince(s.last.ev.Rev, s.last.ev.State)]...)
 	}
-	if s.write(line) != nil {
+	b = append(b, `,"state":`...)
+	b = append(b, p.stateJSON()...)
+	b = append(b, "}\n"...)
+	s.buf = b
+	if s.writeLine(b) != nil {
 		return false
 	}
-	s.lastRev, s.lastState, s.needReset, s.lockedSent = ev.Rev, ev.State, false, false
+	s.last, s.needReset, s.lockedSent = p, false, false
 	return true
 }
 
-// write sends one line within the write timeout.
+// write sends one small line, encoded from v, within the write timeout.
 func (s *subscriber) write(v any) error {
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(v); err != nil {
+	line, err := json.Marshal(v)
+	if err != nil {
 		return err
 	}
+	return s.writeLine(append(line, '\n'))
+}
+
+// writeLine sends one finished line within the write timeout.
+func (s *subscriber) writeLine(line []byte) error {
 	if err := s.w.SetWriteDeadline(time.Now().Add(s.h.timeout)); err != nil {
 		return err
 	}
-	_, err := s.w.Write(buf.Bytes())
+	_, err := s.w.Write(line)
 	return err
 }
