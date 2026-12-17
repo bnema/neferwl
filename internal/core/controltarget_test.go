@@ -384,3 +384,16 @@ func TestTargetedMarkMovesWithoutChangingFocusOrWorkspace(t *testing.T) {
 		}
 	})
 }
+
+func TestTargetMarkOnOutputlessPlaceholder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := runChainRig(t, "none")
+		r.mustDo(t, "mark a")
+		r.output <- ports.OutputRemoved{Name: "OUT-1"}
+		synctest.Wait()
+		// Like id:N, a mark only targets windows state.windows exposes.
+		if rep := r.doTarget(t, "a", "close-window"); rep.Err != ports.ControlErrNoTarget {
+			t.Fatalf("marked window on the placeholder: %+v, want no-target", rep)
+		}
+	})
+}

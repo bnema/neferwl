@@ -94,12 +94,13 @@ func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
 		return nil
 	}
 	// After the lock check: a locked session tells nothing about targets.
+	// Mark and ID targets both match only the windows state.windows shows.
 	target := r.TargetID
 	if targeted {
 		if r.Target != "" {
 			target = c.markHolder(r.Target)
 		}
-		if target == 0 || r.TargetID != 0 && !c.stateWindowTarget(target) {
+		if target == 0 || !c.stateWindowTarget(target) {
 			controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrNoTarget})
 			return nil
 		}
