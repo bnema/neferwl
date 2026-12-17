@@ -383,6 +383,10 @@ func (im *inputMethod) Commit(_ *inputmethod.ZwpInputMethodV2, serial uint32) {
 		t.res.SendDeleteSurroundingText(st.before, st.after)
 	}
 	t.res.SendDone(t.serial)
+	// Committed text is typed input, like a virtual key press; preedit is not.
+	if st.hasCommit {
+		s.emit(ports.VirtualKeyInput{})
+	}
 }
 
 // GetInputPopupSurface gives a surface the input_popup role. The popup

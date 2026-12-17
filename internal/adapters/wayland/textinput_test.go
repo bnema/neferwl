@@ -548,3 +548,39 @@ func TestKeyboardResetReleasesInputMethodGrab(t *testing.T) {
 		t.Fatalf("%d grab keys still tracked", held)
 	}
 }
+
+// A delivered commit_string reports user input; preedit, undelivered and
+// protected commits do not.
+func TestInputMethodCommitStringInputSignal(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t)
+	security := installSecurity(t, s)
+	ime := newIMEApp(t, s, dir)
+	app := newTextApp(t, s, events, commands, dir)
+	app.enable(t)
+	settle(t, app.c, ime.c)
+	commit := func(what string, want int, requests ...func()) {
+		t.Helper()
+		for _, r := range requests {
+			r()
+		}
+		ime.request(t, inputmethod.ZwpInputMethodV2RequestCommit, uint32(1))
+		settle(t, ime.c, app.c)
+		if got := len(eventsThroughBarrier[ports.VirtualKeyInput](t, s, events)); got != want {
+			t.Fatalf("%s: got %d input events, want %d", what, got, want)
+		}
+	}
+	preedit := func() {
+		ime.request(t, inputmethod.ZwpInputMethodV2RequestSetPreeditString, "nihon", int32(5), int32(5))
+	}
+	commitString := func() { ime.request(t, inputmethod.ZwpInputMethodV2RequestCommitString, "日本") }
+	commit("preedit", 0, preedit)
+	commit("commit string", 1, commitString)
+	commit("preedit and commit string", 1, preedit, commitString)
+	protect(t, s, security, 1, true)
+	commit("protected", 0, commitString)
+	protect(t, s, security, 1, false)
+	app.request(t, textinput.ZwpTextInputV3RequestDisable)
+	app.request(t, textinput.ZwpTextInputV3RequestCommit)
+	settle(t, app.c, ime.c)
+	commit("no active text input", 0, commitString)
+}
