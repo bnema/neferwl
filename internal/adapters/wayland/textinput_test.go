@@ -549,8 +549,9 @@ func TestKeyboardResetReleasesInputMethodGrab(t *testing.T) {
 	}
 }
 
-// A delivered commit_string reports user input; preedit, undelivered and
-// protected commits do not.
+// A delivered, non-empty commit_string without a keyboard grab reports
+// user input; preedit, empty, grabbed, undelivered and protected commits
+// do not.
 func TestInputMethodCommitStringInputSignal(t *testing.T) {
 	s, events, commands, dir := keyboardServer(t)
 	security := installSecurity(t, s)
@@ -576,6 +577,19 @@ func TestInputMethodCommitStringInputSignal(t *testing.T) {
 	commit("preedit", 0, preedit)
 	commit("commit string", 1, commitString)
 	commit("preedit and commit string", 1, preedit, commitString)
+	commit("empty commit string", 0, func() { ime.request(t, inputmethod.ZwpInputMethodV2RequestCommitString, "") })
+	// Under a keyboard grab, text follows seat keys, e.g. a control
+	// injected key core forwards to the grab: no signal of its own.
+	g, grab := ime.grab(t)
+	settle(t, ime.c)
+	grab.take()
+	commands <- ports.ForwardKey{ID: app.window, Key: ports.KeyEvent{Keycode: 30, Pressed: true}}
+	until(t, "grab did not get the injected key", func() bool { return len(grab.events) == 1 }, ime.c)
+	commit("commit under grab", 0, commitString)
+	commands <- ports.ForwardKey{ID: app.window, Key: ports.KeyEvent{Keycode: 30}}
+	requestProtocol(t, ime.c, g, inputmethod.ZwpInputMethodKeyboardGrabV2RequestRelease)
+	settle(t, ime.c)
+	commit("commit after grab release", 1, commitString)
 	protect(t, s, security, 1, true)
 	commit("protected", 0, commitString)
 	protect(t, s, security, 1, false)
