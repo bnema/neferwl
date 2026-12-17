@@ -144,6 +144,9 @@ func (c *Core) clientEvent(ctx context.Context, ev ports.ClientEvent) (publish, 
 		if c.warpPointer(ctx, v) != nil {
 			return false, true
 		}
+	case ports.VirtualKeyInput:
+		c.signalUserInput()
+		return false, false
 	case ports.VirtualPointerInput:
 		if err := c.virtualPointer(ctx, v); err != nil && !errors.Is(err, errSecurityChanged) {
 			return false, true

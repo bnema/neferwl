@@ -326,3 +326,41 @@ func TestVirtualKeymapWidenedForClients(t *testing.T) {
 		t.Fatalf("keymaps %q", proxy.keymaps)
 	}
 }
+
+func TestVirtualKeyboardInputSignal(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t)
+	security := installSecurity(t, s)
+	typer, kb := virtualTyper(t, s, dir)
+	sendVirtualKeymap(t, typer, kb, keymapText(t))
+	key := func(state uint32, want int) {
+		t.Helper()
+		requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), state)
+		roundtrip(t, typer)
+		if got := len(eventsThroughBarrier[ports.VirtualKeyInput](t, s, events)); got != want {
+			t.Fatalf("key state %d: got %d input events, want %d", state, got, want)
+		}
+	}
+	key(1, 0) // No focused keyboard to receive the press.
+	focusedTarget(t, s, events, commands, dir)
+	key(1, 1)
+	key(0, 0)
+	protect(t, s, security, 1, true)
+	key(1, 0)
+}
+
+func TestVirtualKeyboardInputEmitAllocations(t *testing.T) {
+	s := Server{
+		channels:   Channels{Events: make(chan ports.ClientEvent, 1)},
+		events:     make([]ports.ClientEvent, 0, 1),
+		eventReady: make(chan struct{}, 1),
+	}
+	if got := testing.AllocsPerRun(1000, func() {
+		s.emit(ports.VirtualKeyInput{})
+		// Reuse the queue slot so this measures emission, not queue growth.
+		s.events[0] = nil
+		s.events = s.events[:0]
+		<-s.eventReady
+	}); got != 0 {
+		t.Fatalf("virtual key input emit: got %g allocations, want 0", got)
+	}
+}

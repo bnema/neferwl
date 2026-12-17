@@ -9,6 +9,7 @@ import (
 	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
+	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"
 )
 
@@ -155,6 +156,9 @@ func (k *virtualKeyboard) Key(r *virtualkeyboard.ZwpVirtualKeyboardV1, msec, key
 	for _, kb := range keyboards {
 		k.server.stampKeyboard(kb, stamp)
 		kb.SendKey(k.server.serial, msec, key, state)
+	}
+	if state == 1 {
+		k.server.emit(ports.VirtualKeyInput{})
 	}
 }
 

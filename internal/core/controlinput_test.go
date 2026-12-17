@@ -2,6 +2,7 @@ package core
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bnema/neferwl/internal/domain"
@@ -105,6 +106,48 @@ func TestUserInputSignalAllocations(t *testing.T) {
 			if allocs != 0 {
 				t.Fatalf("got %g allocations per input event, want 0", allocs)
 			}
+		})
+	}
+}
+
+func TestVirtualKeyInputSignal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locked bool
+		want   int
+	}{
+		{"unlocked", false, 1},
+		{"locked", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				security := portsmocks.NewMockSessionSecurity(t)
+				security.EXPECT().Snapshot().Return(domain.SecurityState{Protected: tc.locked})
+				client := make(chan ports.ClientEvent, 1)
+				signals := make(chan struct{}, 1)
+				var cfg domain.Config
+				cfg.Layout.MaxColumns = 2
+				cfg.Keyboard.CmdKey = "super"
+				c, err := New(cfg, Channels{Client: client, UserInput: signals, Scenes: make(chan []domain.Scene, 1)}, testOptions(t, Options{Security: security}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() { done <- c.Run(t.Context()) }()
+				client <- ports.VirtualKeyInput{}
+				synctest.Wait()
+				select {
+				case err := <-done:
+					t.Fatalf("Core stopped before test completed: %v", err)
+				default:
+				}
+				if got := len(signals); got != tc.want {
+					t.Fatalf("got %d signals, want %d", got, tc.want)
+				}
+				if !c.activity.IsZero() {
+					t.Fatal("virtual key input changed idle activity")
+				}
+			})
 		})
 	}
 }
