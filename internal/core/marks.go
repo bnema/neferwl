@@ -178,10 +178,13 @@ func (c *Core) markMove(ctx context.Context, op MarkOp, id, holder WindowID) err
 	})
 }
 
-// targetAllowed reports whether a do request may run a on a marked window.
+// targetAllowed reports whether a do request may run a on a target window.
 func targetAllowed(a Action) bool {
 	switch a {
 	case ActionCloseWindow, ActionToggleFloating, ActionToggleFullscreen, ActionToggleWindowStash:
+		return true
+	}
+	if op, _, _, ok := MarkArg(a); ok && op == MarkSet {
 		return true
 	}
 	_, op, ok := WorkspaceArg(a)
@@ -193,11 +196,17 @@ func targetAllowed(a Action) bool {
 // workspace's selection for the action (Select, no scroll or unmaximize).
 // It does nothing while the target's overview is open, or when id cannot
 // take that selection (another window covers it fullscreen, or it is in a
-// hidden stash). close-window closes the target wherever it is.
+// hidden stash). mark and close-window do not borrow the selection.
 func (c *Core) runTargeted(ctx context.Context, id WindowID, a Action) error {
 	defer c.traceActionOn(a, id)()
 	s, w := c.screenOf(id)
 	if s == nil || s.mon.ov.open {
+		return nil
+	}
+	if op, name, _, ok := MarkArg(a); ok && op == MarkSet {
+		if c.setMark(id, name) {
+			return c.publish(ctx)
+		}
 		return nil
 	}
 	if a == ActionCloseWindow {

@@ -22,6 +22,7 @@ type chainRig struct {
 	state    chan domain.State
 	reload   chan domain.ConfigChanged
 	client   chan ports.ClientEvent
+	output   chan ports.OutputEvent
 	control  chan ports.ControlRequest
 	spawn    chan domain.SpawnRequest
 	binds    chan domain.InputTrace
@@ -54,6 +55,7 @@ func runChainRigWith(t *testing.T, chain string, edit func(*domain.Config)) chai
 	client := make(chan ports.ClientEvent, 8)
 	r.client = client
 	output := make(chan ports.OutputEvent, 1)
+	r.output = output
 	cfg := scrollDefaults()
 	cfg.Layout.MaxColumns = 5
 	cfg.Binds["Cmd+x"] = chain

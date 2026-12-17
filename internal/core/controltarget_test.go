@@ -153,7 +153,7 @@ func TestTargetErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := runChainRig(t, "none")
 		r.mustDo(t, "mark a")
-		for _, action := range []string{"focus-column-left", "close-window; close-window", "mark b"} {
+		for _, action := range []string{"focus-column-left", "close-window; close-window", "toggle-mark b"} {
 			if rep := r.doTarget(t, "a", action); rep.Err != ports.ControlErrBadRequest {
 				t.Fatalf("%q: %+v, want bad-request", action, rep)
 			}
@@ -346,7 +346,41 @@ func TestTargetWindowID(t *testing.T) {
 		r.client <- ports.WindowUnmapped{ID: 4}
 		synctest.Wait()
 		do(4, "close-window", ports.ControlErrNoTarget)
+		r.output <- ports.OutputRemoved{Name: "OUT-1"}
+		synctest.Wait()
+		if st := r.current(t); len(st.Windows) != 0 {
+			t.Fatalf("outputless state has windows: %+v", st.Windows)
+		}
+		do(5, "close-window", ports.ControlErrNoTarget)
 		r.epoch.Store(domain.SecurityState{Generation: 1, Protected: true})
 		do(4, "close-window", ports.ControlErrLocked)
+	})
+}
+
+func TestTargetedMarkMovesWithoutChangingFocusOrWorkspace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := runChainRig(t, "none")
+		r.mustDo(t, "mark shared; focus-column-left; mark target; move-window-to-workspace 2; focus-workspace 1")
+		before := r.current(t)
+		if !stateWindow(t, before, 5).Marks.Has("shared") {
+			t.Fatal("setup: window 5 must hold shared")
+		}
+		r.mustTarget(t, "target", "mark shared")
+		st := r.current(t)
+		if f, ws := where(st); f != stateFocus(before) || ws != before.Outputs[0].Active {
+			t.Fatalf("focus %d workspace %d changed", f, ws)
+		}
+		if w := stateWindow(t, st, 4); !w.Marks.Has("shared") || w.Workspace != 2 {
+			t.Fatalf("target did not keep its workspace and gain the mark: %+v", w)
+		}
+		for _, w := range st.Windows {
+			if w.ID != 4 && w.Marks.Has("shared") {
+				t.Fatalf("previous holder retained the mark: %+v", w)
+			}
+		}
+		r.mustDo(t, "focus-mark shared")
+		if f, ws := where(r.current(t)); f != 4 || ws != 2 {
+			t.Fatalf("focus-mark: focus %d workspace %d, want 4 and 2", f, ws)
+		}
 	})
 }

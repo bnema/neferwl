@@ -99,7 +99,7 @@ func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
 		if r.Target != "" {
 			target = c.markHolder(r.Target)
 		}
-		if c.windows.lookup(target).client.ID == 0 {
+		if target == 0 || r.TargetID != 0 && !c.stateWindowTarget(target) {
 			controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrNoTarget})
 			return nil
 		}
@@ -133,6 +133,16 @@ func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
 	}
 	c.waitControl(before, baseline, r.Wait, r.Until, r.Timeout, r.Reply, shots, r.Conn)
 	return err
+}
+
+// stateWindowTarget matches the mapped workspace windows on named outputs
+// that state.windows exposes. The outputless placeholder retains its windows.
+func (c *Core) stateWindowTarget(id WindowID) bool {
+	if c.windows.lookup(id).client.ID == 0 {
+		return false
+	}
+	s, _ := c.screenOf(id)
+	return s != nil && s.name() != ""
 }
 
 func (c *Core) controlQuery(r ports.ControlQuery) {
