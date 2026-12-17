@@ -8,6 +8,7 @@ import (
 
 // inputEvent is the common owner path for native and control input. Even
 // stale input is activity, but admission prevents it becoming client input.
+// Only admitted user input, never seat or device lifecycle, is signalled.
 func (c *Core) inputEvent(ctx context.Context, ev ports.InputEvent, user bool) error {
 	if err := c.securityCheckpoint(ctx); err != nil {
 		return err
@@ -19,12 +20,12 @@ func (c *Core) inputEvent(ctx context.Context, ev ports.InputEvent, user bool) e
 	if err := c.securityCheckpoint(ctx); err != nil {
 		return err
 	}
-	if user {
-		c.signalUserInput()
-	}
 	ev, admitted := c.admitInput(ev)
 	if !admitted {
 		return nil
+	}
+	if _, lifecycle := inputLifecycle(ev); user && !lifecycle {
+		c.signalUserInput()
 	}
 	return c.handleInput(ctx, ev)
 }

@@ -290,15 +290,23 @@ func (c *Core) suspendWindows(ctx context.Context) error {
 	return nil
 }
 
+// inputLifecycle reports whether ev, unwrapped from its security epoch, is
+// a seat or device lifecycle notification rather than input from a person.
+func inputLifecycle(ev ports.InputEvent) (ports.InputEvent, bool) {
+	if v, ok := ev.(ports.SecurityInput); ok {
+		ev = v.Event
+	}
+	switch ev.(type) {
+	case ports.SeatChanged, ports.InputDeviceAdded, ports.InputDeviceRemoved:
+		return ev, true
+	}
+	return nil, false
+}
+
 func (c *Core) admitInput(ev ports.InputEvent) (ports.InputEvent, bool) {
 	// Lifecycle notifications grant no input. Inventory must survive epoch
 	// changes too, otherwise later admitted input loses its device identity.
-	lifecycle := ev
-	if v, ok := ev.(ports.SecurityInput); ok {
-		lifecycle = v.Event
-	}
-	switch lifecycle.(type) {
-	case ports.SeatChanged, ports.InputDeviceAdded, ports.InputDeviceRemoved:
+	if lifecycle, ok := inputLifecycle(ev); ok {
 		return lifecycle, true
 	}
 	if v, ok := ev.(ports.SecurityInput); ok {
