@@ -677,6 +677,37 @@ func TestHubInputSuppressedByLock(t *testing.T) {
 	})
 }
 
+// Input pending when the unlock reset is written belongs to before that
+// reset's snapshot: the needReset gate drops it rather than sending it first.
+func TestHubInputPendingAtUnlockResetDropped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, ctx := hubRig(t, nil)
+		c, err := join(t, ctx, h, readCaps(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.publish(rev(1))
+		c.line(t)
+		h.publish(domain.StateEvent{Locked: true})
+		synctest.Wait() // The writer is parked writing locked.
+		unlock := rev(2)
+		unlock.Reset = true
+		h.publish(unlock)
+		h.input() // Pending together with the unlock reset.
+		if got := c.line(t); got != `{"event":"locked"}`+"\n" {
+			t.Fatalf("%q", got)
+		}
+		if m := c.decode(t); string(m["rev"]) != "2" || string(m["reset"]) != "true" {
+			t.Fatalf("expected the unlock reset, not input: %v", m)
+		}
+		synctest.Wait()
+		_ = c.client.SetReadDeadline(time.Now().Add(time.Second))
+		if data, err := c.r.ReadString('\n'); err == nil {
+			t.Fatalf("pending input survived the reset: %q", data)
+		}
+	})
+}
+
 func TestHubInputRequiresRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, ctx := hubRig(t, nil)
