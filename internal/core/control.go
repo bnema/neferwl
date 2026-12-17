@@ -172,7 +172,7 @@ func (c *Core) controlInject(ctx context.Context, r ports.ControlInject) error {
 	controlAdmission(r.Admission, "")
 	before, baseline := c.state(), c.sceneSeqs()
 	for _, ev := range r.Events {
-		if err := c.inputEvent(ctx, ev); err != nil {
+		if err := c.inputEvent(ctx, ev, false); err != nil {
 			// The batch stops here: answer it so the client does not hang.
 			if errors.Is(err, errSecurityChanged) || c.protectionRequested() {
 				controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrLocked})
