@@ -92,9 +92,9 @@ var changedJSON = func() (table [1 << 5][]byte) {
 	return table
 }()
 
-// hub fans the core's state events out to subscribers. It never blocks on
-// one: each subscriber keeps only the latest event for its own writer. A
-// publish without subscribers does no work.
+// hub fans the core's state and input events out to subscribers without
+// waiting for their writers. Each keeps only the latest state and one
+// pending input flag.
 type hub struct {
 	ids     *workspaceid.IDs
 	timeout time.Duration
@@ -118,11 +118,21 @@ func newHub(ids *workspaceid.IDs, security ports.SessionSecurity, timeout time.D
 }
 
 // run feeds the hub from the core's events until ctx ends.
-func (h *hub) run(ctx context.Context, events <-chan domain.StateEvent) {
+func (h *hub) run(ctx context.Context, events <-chan domain.StateEvent, input <-chan struct{}) {
 	for {
 		select {
-		case ev := <-events:
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
 			h.publish(ev)
+		case _, ok := <-input:
+			if !ok {
+				input = nil
+				continue
+			}
+			h.input()
 		case <-ctx.Done():
 			return
 		}
@@ -141,6 +151,21 @@ func (h *hub) publish(ev domain.StateEvent) {
 	h.lastRec = &published{ev: ev, ids: h.ids}
 	for s := range h.subs {
 		s.offer(h.lastRec)
+	}
+}
+
+// input schedules at most one pending input line per subscriber.
+func (h *hub) input() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.subs) == 0 || h.lastEv.Locked || h.protected() {
+		return
+	}
+	for s := range h.subs {
+		s.mu.Lock()
+		s.pendingInput = true
+		s.mu.Unlock()
+		s.notify()
 	}
 }
 
@@ -191,7 +216,8 @@ type subscriber struct {
 	slot *published
 	// sawLock remembers a locked event the latest-wins slot has since
 	// replaced, so the stream still says locked before resetting.
-	sawLock bool
+	sawLock      bool
+	pendingInput bool
 
 	// Writer state.
 	last       *published // the state line sent last
@@ -207,8 +233,13 @@ func (s *subscriber) offer(p *published) {
 	s.slot = p
 	if p.ev.Locked {
 		s.sawLock = true
+		s.pendingInput = false
 	}
 	s.mu.Unlock()
+	s.notify()
+}
+
+func (s *subscriber) notify() {
 	select {
 	case s.wake <- struct{}{}:
 	default:
@@ -230,10 +261,10 @@ func (s *subscriber) run(ctx context.Context) {
 			return
 		}
 		s.mu.Lock()
-		p, sawLock := s.slot, s.sawLock
-		s.slot, s.sawLock = nil, false
+		p, sawLock, input := s.slot, s.sawLock, s.pendingInput
+		s.slot, s.sawLock, s.pendingInput = nil, false, false
 		s.mu.Unlock()
-		if p != nil && !s.send(p, sawLock) {
+		if (p != nil || input) && !s.send(p, sawLock, input) {
 			return
 		}
 	}
@@ -244,15 +275,29 @@ type eventLine struct {
 	Error string `json:"error,omitempty"`
 }
 
-// send writes what p calls for; false ends the stream.
-func (s *subscriber) send(p *published, sawLock bool) bool {
-	ev := p.ev
+// send writes pending input before state, but only after the initial reset.
+// False ends the stream.
+func (s *subscriber) send(p *published, sawLock, input bool) bool {
 	if s.peer.caps()&domain.CapRead == 0 {
 		_ = s.write(eventLine{Event: "end", Error: ports.ControlErrForbidden})
 		return false
 	}
-	// No state byte leaves while locked, even before core reports the lock.
+	// Check the live guard even before core reports the lock.
 	guard := s.h.protected()
+	if input && !s.needReset && !sawLock && !guard && (p == nil || !p.ev.Locked) {
+		if s.writeLine(inputLine) != nil {
+			return false
+		}
+		// The input write may have blocked. Recheck caps and protection
+		// before writing a separate state line.
+		if p != nil {
+			return s.send(p, false, false)
+		}
+	}
+	if p == nil {
+		return true
+	}
+	ev := p.ev
 	if sawLock || ev.Locked || guard {
 		if !s.lockedSent {
 			if s.write(eventLine{Event: "locked"}) != nil {
@@ -302,6 +347,8 @@ func (s *subscriber) write(v any) error {
 	}
 	return s.writeLine(append(line, '\n'))
 }
+
+var inputLine = []byte("{\"event\":\"input\"}\n")
 
 // stateLineEnd closes a state line.
 var stateLineEnd = []byte("}\n")

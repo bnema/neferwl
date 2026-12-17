@@ -43,6 +43,8 @@ type Options struct {
 	// Events carries the core's published states to subscribers; nil
 	// refuses the subscribe op.
 	Events <-chan domain.StateEvent
+	// UserInput carries rate-limited non-control input to subscribers.
+	UserInput <-chan struct{}
 
 	// resolver identifies peers when Grants is set; tests replace it.
 	resolver peerResolver
@@ -73,6 +75,7 @@ type Server struct {
 	listener     *net.UnixListener
 	ids          *workspaceid.IDs
 	events       <-chan domain.StateEvent
+	userInput    <-chan struct{}
 	hub          *hub
 	done         chan struct{}
 	conns        atomic.Uint64 // last connection id handed out
@@ -142,6 +145,7 @@ func listen(path string, ids *workspaceid.IDs, opts Options) (*Server, error) {
 			security = opts.Security
 		}
 		s.events = opts.Events
+		s.userInput = opts.UserInput
 		s.hub = newHub(ids, security, s.writeTimeout)
 	}
 	if s.shooter != nil {
@@ -218,7 +222,7 @@ func (s *Server) Run(ctx context.Context, out chan<- ports.ControlRequest) error
 	defer workers.Wait()
 	defer cancel()
 	if s.hub != nil {
-		workers.Go(func() { s.hub.run(ctx, s.events) })
+		workers.Go(func() { s.hub.run(ctx, s.events, s.userInput) })
 	}
 	log := logging.For(ctx, "control")
 	log.Info().Str("path", s.listener.Addr().String()).Msg("listening")

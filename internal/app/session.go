@@ -159,6 +159,7 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	s.p = newPipes(s.plan.PersistScales, opts.Config.Hint.Enable)
 	if s.plan.Control {
 		s.p.events = make(chan domain.StateEvent, 1)
+		s.p.userInput = make(chan struct{}, 1)
 	}
 	if s.plan.Control {
 		s.p.control = make(chan ports.ControlRequest, 32)
@@ -621,7 +622,7 @@ func (s *session) openControl() (string, error) {
 	if s.grants != nil {
 		grants = s.grants
 	}
-	copts, err := controlOptionsFor(s.plan, grants, control.Options{FramesDir: filepath.Join(s.registry.Path(), "shots", "frames"), Keymap: controlMap, Keymaps: s.p.controlKeymaps, Security: s.security, Events: s.p.events})
+	copts, err := controlOptionsFor(s.plan, grants, control.Options{FramesDir: filepath.Join(s.registry.Path(), "shots", "frames"), Keymap: controlMap, Keymaps: s.p.controlKeymaps, Security: s.security, Events: s.p.events, UserInput: s.p.userInput})
 	if err != nil {
 		controlMap.Close()
 		s.controlDone = nil

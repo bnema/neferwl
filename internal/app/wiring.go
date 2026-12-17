@@ -34,6 +34,7 @@ type pipes struct {
 	// events is made only when the session serves control (see session): it
 	// feeds subscriptions, latest first.
 	events         chan domain.StateEvent
+	userInput      chan struct{}
 	workspaces     chan domain.Workspaces
 	cursorChanges  chan domain.CursorChange
 	keymaps        chan *xkb.Keymap
@@ -166,6 +167,7 @@ func (p *pipes) core() core.Channels {
 		Continuous:     p.continuous,
 		Client:         p.client,
 		Input:          p.input,
+		UserInput:      p.userInput,
 		Output:         p.output,
 		Config:         p.configured,
 		Commands:       p.commands,
