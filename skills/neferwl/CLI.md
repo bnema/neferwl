@@ -59,7 +59,7 @@ Shared flags (before or after arguments; `--` ends flags):
 | `-s ID` | | target |
 | `--wait L` | `settled` | `committed`, `settled`, `presented` |
 | `--until P` | | predicate, see below |
-| `--target mark:NAME` | | `do` only: act on the marked window |
+| `--target mark:NAME` or `--target id:N` | | `do` only: act on the window with that mark or ID |
 | `--timeout D` | `10s` | > 0 and <= `5m`, else usage error |
 | `--shot` | off | capture all outputs; implies `presented` |
 

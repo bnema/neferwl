@@ -140,7 +140,7 @@ var doCmd = Command{
 	Name: "do", Args: "<action> [arg...] [flags]", Summary: "Run a compositor action over the control socket.",
 	Setup: func(fs *flag.FlagSet) Runner {
 		session := addTargetFlag(fs)
-		target := fs.String("target", "", "Act on the window holding a mark: mark:NAME.")
+		target := fs.String("target", "", "Act on one window: mark:NAME or id:N.")
 		wf := addWaitFlags(fs)
 		return func(ctx context.Context, env Env, args []string) (runErr error) {
 			// flag stops at the first positional argument; accept options after
@@ -155,7 +155,7 @@ var doCmd = Command{
 			targetSet := false
 			fs.Visit(func(f *flag.Flag) { targetSet = targetSet || f.Name == "target" })
 			if targetSet && *target == "" {
-				return usagef("--target needs mark:NAME")
+				return usagef("--target needs mark:NAME or id:N")
 			}
 			req := map[string]any{"op": "do", "action": strings.Join(action, " ")}
 			if *target != "" {
