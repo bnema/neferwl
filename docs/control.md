@@ -162,9 +162,9 @@ SOCK=$XDG_RUNTIME_DIR/neferwl/sessions/demo/control.sock
 The stream also sends `{"event":"input"}` for non-control input, including
 physical input and Wayland virtual input. Control-socket injection does not
 produce this line. Pending input coalesces, and subscribers receive none while
-locked or without `read`. For privacy, it exposes only activity timing at
-100 ms granularity, the same rate limit as input-idle notifications; it carries
-no key, button or pointer data. The `hello` reply lists supported stream kinds
+locked or without `read`. For privacy, it exposes only activity timing: at
+most one line per 100 ms, the same rate limit as input-idle notifications. It
+carries no key, button or pointer data. The `hello` reply lists supported stream kinds
 in `events`; check for `input` before relying on it.
 
 A server holds 8 subscriptions at most (`busy`), and closes a subscriber
