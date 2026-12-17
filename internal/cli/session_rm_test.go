@@ -19,12 +19,6 @@ import (
 )
 
 func TestSessionRemove(t *testing.T) {
-	t.Run("reply", func(t *testing.T) { testSessionRemove(t, false) })
-	t.Run("reset", func(t *testing.T) { testSessionRemove(t, true) })
-}
-
-func testSessionRemove(t *testing.T, reset bool) {
-	t.Helper()
 	runtime := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	d, err := sessiondir.Create(runtime, "remove")
@@ -49,16 +43,6 @@ func testSessionRemove(t *testing.T, reset bool) {
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		if reset {
-			// Closing with unread request bytes resets the Unix stream.
-			var first [1]byte
-			if _, err := conn.Read(first[:]); err != nil {
-				result <- err
-				return
-			}
-			result <- d.Close()
-			return
-		}
 		var req map[string]any
 		if err := json.NewDecoder(conn).Decode(&req); err != nil {
 			result <- err
@@ -83,6 +67,83 @@ func testSessionRemove(t *testing.T, reset bool) {
 	}
 	if _, err := os.Stat(d.Path()); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestSessionRemoveReset(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr error
+	}{
+		{name: "held", args: []string{"-timeout", "200ms", "s"}, wantErr: context.DeadlineExceeded},
+		{name: "stale", args: []string{"s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime := t.TempDir()
+			t.Setenv("XDG_RUNTIME_DIR", runtime)
+			dir := filepath.Join(sessiondir.Root(runtime), "s")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Close() }()
+			fd := int(lock.Fd())
+			if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "ctl")
+			meta, err := json.Marshal(sessiondir.Meta{ID: "s", Control: path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "meta.json"), meta, 0600); err != nil {
+				t.Fatal(err)
+			}
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = listener.Close() }()
+			reset := make(chan error, 1)
+			go func() {
+				conn, err := listener.AcceptUnix()
+				if err != nil {
+					reset <- err
+					return
+				}
+				// Close with unread request bytes to reset the stream. For the
+				// stale case, release only the lock, leaving the directory behind.
+				var first [1]byte
+				_, err = conn.Read(first[:])
+				if err == nil && tc.wantErr == nil {
+					err = syscall.Flock(fd, syscall.LOCK_UN)
+				}
+				reset <- errors.Join(err, conn.Close())
+			}()
+
+			err = sessionRemove(t.Context(), Env{}, tc.args)
+			// Unblock Accept if rm returned before it dialed.
+			if closeErr := listener.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+			if resetErr := <-reset; resetErr != nil {
+				t.Fatalf("resetting the control socket: %v (rm: %v)", resetErr, err)
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("session rm: %v, want %v", err, tc.wantErr)
+			}
+			_, statErr := os.Stat(dir)
+			if tc.wantErr == nil && !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("stale directory should be gone, stat error: %v", statErr)
+			}
+			if tc.wantErr != nil && statErr != nil {
+				t.Fatalf("live directory should remain: %v", statErr)
+			}
+		})
 	}
 }
 
