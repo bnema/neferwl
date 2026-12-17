@@ -100,7 +100,7 @@ the arguments:
 |---|---|---|
 | `--wait LEVEL` | `settled` | `committed`: the action is applied. `settled`: animations are done and windows have committed their new sizes. `presented`: the result is on screen. |
 | `--until PREDICATE` | none | Also wait for `window-mapped app_id=APP`, `focused app_id=APP` or `unmapped id=N`. `window-mapped mark=NAME` holds once a window gains the mark, `focused mark=NAME` while the focused window holds it |
-| `--target mark:NAME` | none | `do` only: run the action on the window holding the mark (see [below](#act-on-a-marked-window)) |
+| `--target mark:NAME` or `--target id:N` | none | `do` only: run the action on the window with that mark or ID (see [below](#act-on-a-marked-window)) |
 | `--timeout DURATION` | `10s` | Wait at most this long, up to `5m` |
 | `--shot` | off | Capture every output once the result is presented |
 
@@ -118,17 +118,18 @@ There is no sleep command: hold keys with `press` and `release` and buttons with
 
 ### Act on a marked window
 
-`do --target mark:NAME ACTION` runs one action on the window holding a [mark](config.md#marks), on its own workspace, without moving the keyboard focus or the shown workspaces:
+`do --target mark:NAME ACTION` selects the window holding a [mark](config.md#marks). `do --target id:N ACTION` selects a mapped window by its positive decimal ID from `state.windows`. Both forms run one action on the target without moving keyboard focus or switching the shown workspaces:
 
 ```sh
 neferwl -s demo do 'spawn --mark music foot' --until 'window-mapped mark=music'
-neferwl -s demo do --target mark:music close-window
 neferwl -s demo state | jq '.windows[] | select(.marks | index("music")) | .id'
+neferwl -s demo do --target id:42 mark favorite # replace 42 with the reported ID
+neferwl -s demo do --target mark:favorite close-window
 ```
 
-- Allowed actions: `close-window`, `toggle-floating`, `toggle-fullscreen`, `toggle-window-stash`, `move-window-to-workspace N`. N is a workspace of the window's own output, clamped as for the bind; the focus does not follow.
-- Checks run in order: any other action, a chain or a malformed target returns `bad-request`; a locked session returns `locked`; no window holding the mark returns `no-target`.
-- `close-window` always closes the target, even in a hidden stash or under another window's fullscreen. The other actions do nothing, and reply ok, when the target cannot take its workspace's focus: it is in a hidden stash, under another window's fullscreen, or a held fullscreen member. A floating target is raised.
+- Allowed actions: `close-window`, `toggle-floating`, `toggle-fullscreen`, `toggle-window-stash`, `move-window-to-workspace N`, and `mark NAME`. N is a workspace of the window's own output, clamped as for the bind; the focus does not follow.
+- Checks run in order: any other action, a chain or a malformed target returns `bad-request`; a locked session returns `locked`; no window matching the mark or ID returns `no-target`.
+- `close-window` always closes the target, even in a hidden stash or under another window's fullscreen. `mark NAME` sets the mark on the target, removing it from any previous holder without changing focus or workspaces. The remaining actions do nothing, and reply ok, when the target cannot take its workspace's focus: it is in a hidden stash, under another window's fullscreen, or a held fullscreen member. A floating target is raised.
 - `move-window-to-workspace N` does nothing when workspace N has a fullscreen window or the target is fullscreen. It moves the window without changing the focus or scrolling either workspace; in a fixed layout, a maximized column on workspace N is restored, as for any new window there.
 - Targeted actions do not close the window switcher or take the keyboard from a launcher.
 - While the overview is open on the window's output, nothing happens.
@@ -147,7 +148,7 @@ and never contains window titles. It also gives every output's `x`, `y`,
 
 To follow changes, `subscribe` streams the state over the socket, one JSON line
 per change. The first line is the ack and the next one is the full state.
-Every later line has the `rev` of its state, the `prev` it follows and
+Every later state line has the `rev` of its state, the `prev` it follows and
 `changed`, the parts that differ (`focus`, `window`, `workspace`, `geometry`, `other`). A reply to an action
 carries the `rev` of the state it describes, so a script can wait for that
 `rev` on the stream.
@@ -157,6 +158,14 @@ SOCK=$XDG_RUNTIME_DIR/neferwl/sessions/demo/control.sock
 { echo '{"id":1,"op":"subscribe"}'; sleep infinity; } | socat - UNIX-CONNECT:$SOCK |
   jq -c 'select(.event == "state") | {rev, prev, changed}'
 ```
+
+The stream also sends `{"event":"input"}` for non-control input, including
+physical input and Wayland virtual input. Control-socket injection does not
+produce this line. Pending input coalesces, and subscribers receive none while
+locked or without `read`. For privacy, it exposes only activity timing at
+100 ms granularity, the same rate limit as input-idle notifications; it carries
+no key, button or pointer data. The `hello` reply lists supported stream kinds
+in `events`; check for `input` before relying on it.
 
 A server holds 8 subscriptions at most (`busy`), and closes a subscriber
 it cannot write a line to within 2 s. See

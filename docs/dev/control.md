@@ -32,7 +32,7 @@ even when it carried an `id`.
 
 ```json
 {"id":1,"op":"hello"}
-{"id":1,"ok":true,"v":1,"caps":["read","act","input","capture","admin"],"commands":[{"name":"output-add","arg":"MODE","kind":"admin","caps":["admin"],"summary":"Add a runtime virtual output, optionally with an EDID identity."},...]}
+{"id":1,"ok":true,"v":1,"caps":["read","act","input","capture","admin"],"commands":[{"name":"output-add","arg":"MODE","kind":"admin","caps":["admin"],"summary":"Add a runtime virtual output, optionally with an EDID identity."},...],"events":["state","locked","end","input"]}
 ```
 
 `hello` is optional: every op works on a fresh connection. `v` is always `1` and
@@ -42,7 +42,9 @@ catalog entries whose `caps` the caller holds in full. `commands` is the
 catalog: each entry has `name`, `arg`, `kind` (`action`,
 `action-arg`, `query`, `inject`, `shot`, `admin`), `caps` and `summary`. Action
 names are the bind actions; `do` has no automation-only names. Additive changes
-keep `v: 1`; clients ignore unknown fields.
+keep `v: 1`; clients ignore unknown fields. `events` lists the stream kinds the
+server supports, regardless of the caller’s caps. It is `[]` without
+subscriptions and omits `input` without a user-input source.
 
 ## Requests
 
@@ -66,10 +68,11 @@ Wait fields, on `do` and `inject`:
 | `timeout` | Go duration string | `"10s"` | Bound on the wait, at most `5m` |
 | `shot` | `true`, `false` or a list of output names | none | Capture after the wait; implies `presented`. Any other value is `bad-request` |
 
-`target` (`do` only) is `mark:NAME`, with `NAME` 1 to 64 characters of
-`[A-Za-z0-9_-]`: the action runs on the window holding the mark, without moving
-focus. A malformed target, a chain of several actions or an action that cannot
-be targeted is `bad-request`; a mark nobody holds is `no-target`. See
+`target` (`do` only) is `mark:NAME` (1 to 64 characters of `[A-Za-z0-9_-]`)
+or `id:N` (a positive decimal window ID from `state.windows`). The action
+runs on that window without moving focus. A malformed target, a chain of
+several actions or an action that cannot be targeted is `bad-request`; a
+missing target window is `no-target`. See
 [Session control](../control.md#act-on-a-marked-window).
 
 A `shot` request takes `timeout` too: it bounds the wait and the capture
@@ -173,6 +176,7 @@ event source.
 |---|---|
 | `{"event":"state","rev":N,"reset":true,"state":{...}}` | The full state. It is the first state line of a subscription, and the first after a `locked` line. It has no `prev` or `changed` |
 | `{"event":"state","rev":N,"prev":P,"changed":[...],"state":{...}}` | A later state. `prev` is the `rev` of the last state line sent to this subscriber; `changed` names what differs from that line's state |
+| `{"event":"input"}` | Non-control user input, with no key or pointer data and no revision. The server coalesces pending input per subscriber and never sends it while locked or without `read` |
 | `{"event":"locked"}` | The desktop is locked. No state follows until a `reset` line |
 | `{"event":"end","error":"forbidden"}` | The peer lost `read`. The server then closes the connection |
 
@@ -248,7 +252,7 @@ The reply comes once core state lists or drops the output, within 10 seconds.
 |---|---|
 | `bad-request` | Invalid JSON, unknown `op`, or invalid fields |
 | `unknown-command` | `action` is not in the catalog |
-| `no-target` | No window holds the mark `target` names |
+| `no-target` | No mapped window matches the target ID or mark |
 | `forbidden` | The connection lacks the capability, or holds none |
 | `locked` | The session is locked: actions other than `quit`, input and captures are refused. On the desktop `query` and `quit` too, and pending waits end with it |
 | `busy` | 64 requests are already waiting, 8 subscriptions are already active, or the capture backend is busy; retry later |

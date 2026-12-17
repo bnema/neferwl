@@ -10,6 +10,11 @@ NeferWL supports `zwlr_screencopy_manager_v1` (used by `grim`) and `ext_image_co
 
 With ext-image-copy-capture, a client can capture an output, a window, a workspace (even off screen, without bars) or a region of an output. The workspace and region sources use the NeferWL protocol in `internal/adapters/wayland/imagecapture/`.
 
+For window capture, the ext-foreign-toplevel identifier has the stable format
+`neferwl-<window id>-<mapping>`. The window ID matches `state.windows[].id`
+in [control state](control.md#observe-state). The mapping number changes when
+the window remaps, so the full identifier identifies one mapping.
+
 - Screenshots and recordings over these protocols are 8-bit sRGB. HDR content is tone-mapped. Screen sharing through the [portal](#portals) keeps HDR.
 - `zwlr_screencopy_manager_v1` offers shared-memory buffers and, when the GPU can write them, linux-dmabuf buffers (XRGB8888 or ARGB8888), so a recorder can keep frames on the GPU.
 - Screencopy includes the cursor when the client requests it (opt-in).
