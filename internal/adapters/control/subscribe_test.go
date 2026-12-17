@@ -45,8 +45,8 @@ func (c *subClient) decode(t *testing.T) map[string]json.RawMessage {
 	return m
 }
 
-// join subscribes a new pipe, with caps from the mock source.
-func join(t *testing.T, ctx context.Context, h *hub, caps *mockcapsSource) (*subClient, error) {
+// join subscribes a new pipe, with caps from caps.
+func join(t *testing.T, ctx context.Context, h *hub, caps capsSource) (*subClient, error) {
 	t.Helper()
 	server, client := net.Pipe()
 	c := &subClient{r: bufio.NewReader(client), server: server, client: client, closed: make(chan struct{})}
@@ -569,8 +569,7 @@ func TestHubPublishWithoutSubscribersAllocations(t *testing.T) {
 // Allocation budgets of one published state (4 outputs, 30 windows) going to
 // one and to maxSubscribers subscribers. The state is converted and encoded
 // once for all of them (about 110 allocations); the rest is each writer's
-// deadline timer and the pipe it writes to. Measured: 206 and 375 (422 for
-// eight under -race); each
+// deadline timer and the pipe it writes to. Measured: 184 and 198; each
 // writer encoded the state itself before (1658 for eight).
 var hubFanOutAllocBudget = map[int]float64{1: 240, maxSubscribers: 440}
 
@@ -586,7 +585,11 @@ func fanOut(t *testing.T, subs int) {
 	synctest.Test(t, func(t *testing.T) {
 		h, ctx := hubRig(t, nil)
 		for range subs {
-			c, err := join(t, ctx, h, readCaps(t))
+			// A peer without grants, as on a socket with no policy: the
+			// production caps source holds every cap and records nothing.
+			// A generated mock would add testify's per-call bookkeeping,
+			// whose cost depends on the caller's line numbers.
+			c, err := join(t, ctx, h, (*connPeer)(nil))
 			if err != nil {
 				t.Fatal(err)
 			}
