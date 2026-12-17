@@ -20,11 +20,11 @@ func (c *Core) inputEvent(ctx context.Context, ev ports.InputEvent, user bool) e
 	if err := c.securityCheckpoint(ctx); err != nil {
 		return err
 	}
-	ev, admitted := c.admitInput(ev)
+	ev, admitted, lifecycle := c.admitInput(ev)
 	if !admitted {
 		return nil
 	}
-	if _, lifecycle := inputLifecycle(ev); user && !lifecycle {
+	if user && !lifecycle {
 		c.signalUserInput()
 	}
 	return c.handleInput(ctx, ev)

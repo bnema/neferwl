@@ -70,7 +70,7 @@ func TestProtectedDropsPrivateOffscreenCaptureAndDesktopEffects(t *testing.T) {
 			t.Fatal("release did not reset input ownership")
 		}
 		for _, ev := range []ports.InputEvent{ports.KeyEvent{Keycode: 30}, ports.PointerButton{Button: 0x110}} {
-			if _, ok := c.admitInput(ports.SecurityInput{State: state, Event: ev}); ok {
+			if _, ok, _ := c.admitInput(ports.SecurityInput{State: state, Event: ev}); ok {
 				t.Fatalf("release crossed epoch: %T", ev)
 			}
 		}
@@ -138,10 +138,10 @@ func TestWiredZeroEpochRejectsRawInputAndCommandKeepsOwnerEpoch(t *testing.T) {
 		next := domain.SecurityState{Generation: 1, Protected: true}
 		gate.EXPECT().Snapshot().Return(next)
 		c.opts.Security = gate
-		if _, ok := c.admitInput(ports.KeyEvent{Pressed: true}); ok {
+		if _, ok, _ := c.admitInput(ports.KeyEvent{Pressed: true}); ok {
 			t.Fatal("raw wired input admitted")
 		}
-		if _, ok := c.admitInput(ports.SecurityInput{Event: ports.KeyEvent{Pressed: true}}); !ok {
+		if _, ok, _ := c.admitInput(ports.SecurityInput{Event: ports.KeyEvent{Pressed: true}}); !ok {
 			t.Fatal("zero epoch wrapped input rejected")
 		}
 		// Gate changes after selection must not relabel an old command as new.
@@ -153,7 +153,7 @@ func TestWiredZeroEpochRejectsRawInputAndCommandKeepsOwnerEpoch(t *testing.T) {
 			t.Fatalf("relabeled stale command: %+v", v)
 		}
 		c.syncSecurity()
-		if _, ok := c.admitInput(ports.SecurityInput{Event: ports.KeyEvent{Pressed: true}}); ok {
+		if _, ok, _ := c.admitInput(ports.SecurityInput{Event: ports.KeyEvent{Pressed: true}}); ok {
 			t.Fatal("stale input admitted")
 		}
 

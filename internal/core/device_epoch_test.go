@@ -19,7 +19,7 @@ func TestDeviceInventorySurvivesSecurityEpochChange(t *testing.T) {
 			if wrapped {
 				queued = ports.SecurityInput{State: old, Event: event}
 			}
-			got, ok := c.admitInput(queued)
+			got, ok, _ := c.admitInput(queued)
 			if !ok || got != event {
 				t.Fatalf("inventory rejected across epoch: %#v -> %#v, %v", queued, got, ok)
 			}
@@ -32,7 +32,7 @@ func TestDeviceInventorySurvivesSecurityEpochChange(t *testing.T) {
 		ports.PointerAxis{Device: 7},
 		ports.KeyEvent{Device: 7, Pressed: true},
 	} {
-		if _, ok := c.admitInput(ports.SecurityInput{State: old, Event: event}); ok {
+		if _, ok, _ := c.admitInput(ports.SecurityInput{State: old, Event: event}); ok {
 			t.Fatalf("stale input admitted: %T", event)
 		}
 	}

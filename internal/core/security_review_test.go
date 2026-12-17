@@ -75,11 +75,11 @@ func TestExactEpochAdmissionPreservesProducerModifierState(t *testing.T) {
 		c.opts.Security = gate
 		c.syncSecurity()
 		key := ports.KeyEvent{Keycode: 58, Keysym: "Control_L", Pressed: true, Mods: domain.ModCtrl, State: domain.ModState{Depressed: 1 << 19, Latched: 1 << 21, Locked: 1 << 23, Group: 2}}
-		ev, ok := c.admitInput(ports.SecurityInput{State: state, Event: key})
+		ev, ok, _ := c.admitInput(ports.SecurityInput{State: state, Event: key})
 		if !ok || ev.(ports.KeyEvent) != key {
 			t.Fatalf("producer state reinterpreted: %+v", ev)
 		}
-		if _, ok := c.admitInput(ports.SecurityInput{State: domain.SecurityState{Generation: 1}, Event: key}); ok {
+		if _, ok, _ := c.admitInput(ports.SecurityInput{State: domain.SecurityState{Generation: 1}, Event: key}); ok {
 			t.Fatal("stale producer epoch admitted")
 		}
 

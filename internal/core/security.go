@@ -292,6 +292,9 @@ func (c *Core) suspendWindows(ctx context.Context) error {
 
 // inputLifecycle reports whether ev, unwrapped from its security epoch, is
 // a seat or device lifecycle notification rather than input from a person.
+// A new InputEvent kind that reports device state without anyone acting
+// (switches, lid, tablet mode) belongs here: otherwise it signals user input.
+// TestInputEventKindsClassified fails until each kind is classified.
 func inputLifecycle(ev ports.InputEvent) (ports.InputEvent, bool) {
 	if v, ok := ev.(ports.SecurityInput); ok {
 		ev = v.Event
@@ -303,19 +306,21 @@ func inputLifecycle(ev ports.InputEvent) (ports.InputEvent, bool) {
 	return nil, false
 }
 
-func (c *Core) admitInput(ev ports.InputEvent) (ports.InputEvent, bool) {
+// admitInput unwraps ev for its epoch. lifecycle reports an admitted seat or
+// device notification, which is never input from a person.
+func (c *Core) admitInput(ev ports.InputEvent) (_ ports.InputEvent, admitted, lifecycle bool) {
 	// Lifecycle notifications grant no input. Inventory must survive epoch
 	// changes too, otherwise later admitted input loses its device identity.
-	if lifecycle, ok := inputLifecycle(ev); ok {
-		return lifecycle, true
+	if notice, ok := inputLifecycle(ev); ok {
+		return notice, true, true
 	}
 	if v, ok := ev.(ports.SecurityInput); ok {
 		if v.State != c.security || v.Event == nil {
-			return nil, false
+			return nil, false, false
 		}
 		ev = v.Event
 	} else if c.opts.Security != nil || c.security != (domain.SecurityState{}) {
-		return nil, false
+		return nil, false, false
 	}
 	// The producer resets native keymap state and quarantines physically held
 	// keys on transitions. Core preserves that keymap-aware modifier state;
@@ -324,7 +329,7 @@ func (c *Core) admitInput(ev ports.InputEvent) (ports.InputEvent, bool) {
 	// the desktop after unlock). Standalone legacy channel tests remain raw.
 	if c.opts.Security != nil {
 		if b, ok := ev.(ports.PointerButton); ok && !b.Pressed && !c.buttons[b.Button] {
-			return nil, false
+			return nil, false, false
 		}
 		if k, ok := ev.(ports.KeyEvent); ok {
 			held := heldKey(k)
@@ -332,13 +337,13 @@ func (c *Core) admitInput(ev ports.InputEvent) (ports.InputEvent, bool) {
 				c.inputKeys[held] = true
 			} else {
 				if !c.inputKeys[held] {
-					return nil, false
+					return nil, false, false
 				}
 				delete(c.inputKeys, held)
 			}
 		}
 	}
-	return ev, true
+	return ev, true, false
 }
 
 func (c *Core) protectedInput(ctx context.Context, ev ports.InputEvent) error {
