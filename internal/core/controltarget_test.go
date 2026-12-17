@@ -315,3 +315,38 @@ func TestTargetTileUnderCoverIsNoop(t *testing.T) {
 		}
 	})
 }
+
+func TestTargetWindowID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := runChainRig(t, "none")
+		do := func(id domain.WindowID, action string, want string) {
+			t.Helper()
+			reply := make(chan ports.ControlReply, 1)
+			r.control <- ports.ControlDo{Caps: domain.CapAct, Action: action, TargetID: id, Reply: reply}
+			synctest.Wait()
+			select {
+			case got := <-reply:
+				if got.Err != want {
+					t.Fatalf("target %d, action %q: error %q, want %q", id, action, got.Err, want)
+				}
+			default:
+				t.Fatal("no reply")
+			}
+		}
+		do(4, "move-window-to-workspace 2", "")
+		st := r.current(t)
+		if w := stateWindow(t, st, 4); w.Workspace != 2 {
+			t.Fatalf("target on workspace %d, want 2", w.Workspace)
+		}
+		if f, ws := where(st); f != 5 || ws != 1 {
+			t.Fatalf("focus %d workspace %d changed", f, ws)
+		}
+		do(4, "focus-column-left", ports.ControlErrBadRequest)
+		do(99, "close-window", ports.ControlErrNoTarget)
+		r.client <- ports.WindowUnmapped{ID: 4}
+		synctest.Wait()
+		do(4, "close-window", ports.ControlErrNoTarget)
+		r.epoch.Store(domain.SecurityState{Generation: 1, Protected: true})
+		do(4, "close-window", ports.ControlErrLocked)
+	})
+}

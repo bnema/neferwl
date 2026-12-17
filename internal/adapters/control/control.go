@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -429,9 +430,12 @@ func (s *Server) serve(runCtx, connCtx context.Context, cancel context.CancelFun
 				commands = append(commands, command{spec.Name, spec.Arg, spec.Kind.String(), capNames(spec.Caps), spec.Summary})
 			}
 			// Stream kinds describe the server, not this peer's grants.
-			events := streamEventKinds[:3]
-			if s.hub != nil && s.userInput != nil {
-				events = streamEventKinds[:]
+			events := streamEventKinds[:0]
+			if s.hub != nil {
+				events = streamEventKinds[:3]
+				if s.userInput != nil {
+					events = streamEventKinds[:]
+				}
 			}
 			if write(struct {
 				ID       json.RawMessage `json:"id"`
@@ -565,6 +569,22 @@ func opCaps(req request) domain.Caps {
 	return 0
 }
 
+func parseWindowTarget(value string) (mark string, id domain.WindowID, ok bool) {
+	kind, arg, found := strings.Cut(value, ":")
+	if !found {
+		return "", 0, false
+	}
+	switch kind {
+	case "mark":
+		return arg, 0, domain.ValidMarkName(arg)
+	case "id":
+		n, err := strconv.ParseUint(arg, 10, 64)
+		return "", domain.WindowID(n), err == nil && n != 0
+	default:
+		return "", 0, false
+	}
+}
+
 func (s *Server) dispatch(ctx context.Context, req request, caps domain.Caps, out chan<- ports.ControlRequest, announced *bool) reply {
 	// The request deadline covers the core wait and the capture together.
 	start := time.Now()
@@ -692,15 +712,16 @@ func (s *Server) dispatch(ctx context.Context, req request, caps domain.Caps, ou
 				return response
 			}
 			var target string
+			var targetID domain.WindowID
 			if req.Target != nil {
-				name, ok := strings.CutPrefix(*req.Target, "mark:")
-				if !ok || !domain.ValidMarkName(name) {
-					response.Detail = "target must be mark:NAME"
+				var ok bool
+				target, targetID, ok = parseWindowTarget(*req.Target)
+				if !ok {
+					response.Detail = "target must be mark:NAME or id:N (positive decimal window ID)"
 					return response
 				}
-				target = name
 			}
-			message = ports.ControlDo{Target: target, Shots: shots, Action: req.Action, Wait: wait, Until: until, Timeout: timeout, Caps: caps, Conn: req.conn, Reply: ch}
+			message = ports.ControlDo{Target: target, TargetID: targetID, Shots: shots, Action: req.Action, Wait: wait, Until: until, Timeout: timeout, Caps: caps, Conn: req.conn, Reply: ch}
 		}
 	case "query":
 		if req.What == "" {

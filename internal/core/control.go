@@ -79,7 +79,8 @@ func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
 			bad = bad || validAction(Action(seg), nil) != nil
 		}
 	}
-	if bad || r.Target != "" && (len(segments) != 1 || !targetAllowed(Action(segments[0]))) {
+	targeted := r.Target != "" || r.TargetID != 0
+	if bad || r.Target != "" && r.TargetID != 0 || targeted && (len(segments) != 1 || !targetAllowed(Action(segments[0]))) {
 		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrBadRequest})
 		return nil
 	}
@@ -92,10 +93,13 @@ func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
 		controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrLocked})
 		return nil
 	}
-	// After the lock check: a locked session tells nothing about marks.
-	var target WindowID
-	if r.Target != "" {
-		if target = c.markHolder(r.Target); target == 0 {
+	// After the lock check: a locked session tells nothing about targets.
+	target := r.TargetID
+	if targeted {
+		if r.Target != "" {
+			target = c.markHolder(r.Target)
+		}
+		if c.windows.lookup(target).client.ID == 0 {
 			controlReply(r.Reply, ports.ControlReply{Err: ports.ControlErrNoTarget})
 			return nil
 		}

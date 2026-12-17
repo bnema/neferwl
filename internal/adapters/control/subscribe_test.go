@@ -740,8 +740,8 @@ func TestHelloStreamEventKinds(t *testing.T) {
 	}{
 		{"state and input", Options{Events: make(chan domain.StateEvent, 1), UserInput: make(chan struct{}, 1)}, `["state","locked","end","input"]`},
 		{"state only", Options{Events: make(chan domain.StateEvent, 1)}, `["state","locked","end"]`},
-		{"input without subscriptions", Options{UserInput: make(chan struct{}, 1)}, `["state","locked","end"]`},
-		{"neither", Options{}, `["state","locked","end"]`},
+		{"input without subscriptions", Options{UserInput: make(chan struct{}, 1)}, `[]`},
+		{"neither", Options{}, `[]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := startConnRig(t, tc.opts)

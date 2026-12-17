@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -981,5 +982,31 @@ func TestWriteTimeoutClosesConnection(t *testing.T) {
 	q.Reply <- ports.ControlReply{Done: domain.WaitCommitted, State: domain.State{Windows: windows}}
 	if _, ok := nextRequest(t, out).(ports.ControlClosed); !ok {
 		t.Fatal("no ControlClosed after the write timeout")
+	}
+}
+
+func TestDoWindowIDTargetWire(t *testing.T) {
+	s, out := startConnRig(t, Options{})
+	conn, reader := dialRead(t, s)
+	write := func(target string) {
+		t.Helper()
+		if _, err := fmt.Fprintf(conn, "{\"op\":\"do\",\"action\":\"close-window\",\"target\":%q}\n", target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, target := range []string{"id:0", "id:x", "id:", "id:-1", "id:+1", "id:0x1", "id:18446744073709551616"} {
+		write(target)
+		if got := readObj(t, reader); string(got["error"]) != `"bad-request"` {
+			t.Fatalf("target %q: got %v, want bad-request", target, got)
+		}
+	}
+	write("id:18446744073709551615")
+	req, ok := nextRequest(t, out).(ports.ControlDo)
+	if !ok || req.TargetID != ^domain.WindowID(0) || req.Target != "" {
+		t.Fatalf("bad ID target request: %+v", req)
+	}
+	req.Reply <- ports.ControlReply{Err: ports.ControlErrNoTarget}
+	if got := readObj(t, reader); string(got["error"]) != `"no-target"` {
+		t.Fatalf("got %v, want no-target", got)
 	}
 }

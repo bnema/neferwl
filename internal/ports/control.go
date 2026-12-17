@@ -13,14 +13,15 @@ type ControlRequest interface{ controlRequest() }
 // ControlDo runs a catalog action and observes its completion.
 type ControlDo struct {
 	Action string
-	// Target is the mark of the window a targeted action acts on, "" for
-	// the focused window.
-	Target  string
-	Wait    domain.WaitLevel
-	Until   *domain.Until
-	Timeout time.Duration
-	Shots   []domain.ShotRequest
-	Caps    domain.Caps
+	// Target and TargetID select a mapped window by mark or ID. Set at
+	// most one; if neither is set, the action is untargeted.
+	Target   string
+	TargetID domain.WindowID
+	Wait     domain.WaitLevel
+	Until    *domain.Until
+	Timeout  time.Duration
+	Shots    []domain.ShotRequest
+	Caps     domain.Caps
 	// Conn identifies the requesting connection for ControlClosed; 0 is
 	// unknown and never matches.
 	Conn  uint64
