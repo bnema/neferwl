@@ -569,9 +569,10 @@ func TestHubPublishWithoutSubscribersAllocations(t *testing.T) {
 // Allocation budgets of one published state (4 outputs, 30 windows) going to
 // one and to maxSubscribers subscribers. The state is converted and encoded
 // once for all of them (about 110 allocations); the rest is each writer's
-// deadline timer and the pipe it writes to. Measured: 184 and 198; each
-// writer encoded the state itself before (1658 for eight).
-var hubFanOutAllocBudget = map[int]float64{1: 240, maxSubscribers: 440}
+// deadline timer and the pipe it writes to. Measured: 184 and 198 (at most
+// 194 and 207 under -race); each writer encoded the state itself before
+// (1658 for eight).
+var hubFanOutAllocBudget = map[int]float64{1: 220, maxSubscribers: 240}
 
 // TestHubFanOutAllocations pins what one published state costs with one
 // and with every subscriber slot taken.
