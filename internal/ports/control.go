@@ -101,7 +101,7 @@ const (
 	// ControlErrTimeout: the completion condition was not reached in time;
 	// the reply still carries the partial results.
 	ControlErrTimeout = "timeout"
-	// ControlErrNoTarget: no window holds the mark a request targets.
+	// ControlErrNoTarget: no mapped window matches the target mark or ID.
 	ControlErrNoTarget = "no-target"
 )
 
