@@ -19,6 +19,9 @@ import (
 // maxSubscribers is how many state subscriptions a server serves at once.
 const maxSubscribers = 8
 
+// streamEventKinds lists the base kinds followed by optional input.
+var streamEventKinds = [...]string{"state", "locked", "end", "input"}
+
 // errSubscribersBusy refuses a subscription beyond maxSubscribers.
 var errSubscribersBusy = errors.New("too many subscribers")
 

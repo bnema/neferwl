@@ -442,12 +442,12 @@ func TestSubscribeSlotsFreedOnClose(t *testing.T) {
 
 func TestSubscribeForbiddenWithoutRead(t *testing.T) {
 	events := make(chan domain.StateEvent, 1)
-	r := newGrantsRigEvents(t, nil, events)
+	r := newGrantsRigEvents(t, nil, events, make(chan struct{}, 1))
 	r.setExe(exeReader)
 	r.grant(exeReader, domain.CapAct)
 	r.forbidden(`{"id":1,"op":"subscribe"}`)
 	// Still in request mode.
-	if got := r.exchange(`{"id":2,"op":"hello"}`); string(got["ok"]) != "true" {
+	if got := r.exchange(`{"id":2,"op":"hello"}`); string(got["ok"]) != "true" || string(got["events"]) != `["state","locked","end","input"]` {
 		t.Fatal(got)
 	}
 }
@@ -464,7 +464,7 @@ func TestReplyRevOnWire(t *testing.T) {
 		t.Fatalf("rev %v", got)
 	}
 	// Without read: the reply has no rev key.
-	g := newGrantsRigEvents(t, nil, nil)
+	g := newGrantsRigEvents(t, nil, nil, nil)
 	g.setExe(exeReader)
 	g.grant(exeReader, domain.CapAct)
 	g.connect()
@@ -730,4 +730,28 @@ func TestHubInputRechecksLiveGuard(t *testing.T) {
 			t.Fatalf("expected state, not input: %v", m)
 		}
 	})
+}
+
+func TestHelloStreamEventKinds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts Options
+		want string
+	}{
+		{"state and input", Options{Events: make(chan domain.StateEvent, 1), UserInput: make(chan struct{}, 1)}, `["state","locked","end","input"]`},
+		{"state only", Options{Events: make(chan domain.StateEvent, 1)}, `["state","locked","end"]`},
+		{"input without subscriptions", Options{UserInput: make(chan struct{}, 1)}, `["state","locked","end"]`},
+		{"neither", Options{}, `["state","locked","end"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := startConnRig(t, tc.opts)
+			conn, r := dialRead(t, s)
+			if _, err := io.WriteString(conn, "{\"op\":\"hello\"}\n"); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(readObj(t, r)["events"]); got != tc.want {
+				t.Fatalf("hello events = %s, want %s", got, tc.want)
+			}
+		})
+	}
 }

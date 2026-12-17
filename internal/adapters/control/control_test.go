@@ -396,11 +396,11 @@ func (r *grantsRig) grant(exe string, caps domain.Caps) {
 
 func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 	t.Helper()
-	return newGrantsRigEvents(t, pidfdErr, nil)
+	return newGrantsRigEvents(t, pidfdErr, nil, nil)
 }
 
 // newGrantsRigEvents is newGrantsRig with a subscription event source.
-func newGrantsRigEvents(t *testing.T, pidfdErr error, events <-chan domain.StateEvent) *grantsRig {
+func newGrantsRigEvents(t *testing.T, pidfdErr error, events <-chan domain.StateEvent, input <-chan struct{}) *grantsRig {
 	t.Helper()
 	r := &grantsRig{t: t, out: make(chan ports.ControlRequest), grants: map[string]domain.Caps{}, ino: 9}
 	resolver := newMockpeerResolver(t)
@@ -432,7 +432,7 @@ func newGrantsRigEvents(t *testing.T, pidfdErr error, events <-chan domain.State
 		}
 		t.Fatal(err)
 	}
-	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{Grants: grants, resolver: resolver, Keymap: km, Events: events})
+	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{Grants: grants, resolver: resolver, Keymap: km, Events: events, UserInput: input})
 	if err != nil {
 		t.Fatal(err)
 	}

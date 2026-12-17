@@ -428,13 +428,19 @@ func (s *Server) serve(runCtx, connCtx context.Context, cancel context.CancelFun
 				}
 				commands = append(commands, command{spec.Name, spec.Arg, spec.Kind.String(), capNames(spec.Caps), spec.Summary})
 			}
+			// Stream kinds describe the server, not this peer's grants.
+			events := streamEventKinds[:3]
+			if s.hub != nil && s.userInput != nil {
+				events = streamEventKinds[:]
+			}
 			if write(struct {
 				ID       json.RawMessage `json:"id"`
 				OK       bool            `json:"ok"`
 				V        int             `json:"v"`
 				Caps     []string        `json:"caps"`
 				Commands []command       `json:"commands"`
-			}{req.ID, true, 1, capNames(caps), commands}) != nil {
+				Events   []string        `json:"events"`
+			}{req.ID, true, 1, capNames(caps), commands, events}) != nil {
 				return
 			}
 			continue
