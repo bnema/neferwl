@@ -71,8 +71,9 @@ Wait fields, on `do` and `inject`:
 `target` (`do` only) is `mark:NAME` (1 to 64 characters of `[A-Za-z0-9_-]`)
 or `id:N` (a positive decimal window ID from `state.windows`). The action
 runs on that window without moving focus. A malformed target, a chain of
-several actions or an action that cannot be targeted is `bad-request`; a
-missing target window is `no-target`. See
+several actions or an action that cannot be targeted is `bad-request`. Both
+forms only match windows listed in `state.windows`; any other target is
+`no-target`. See
 [Session control](../control.md#act-on-a-marked-window).
 
 A `shot` request takes `timeout` too: it bounds the wait and the capture

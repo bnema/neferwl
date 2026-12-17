@@ -118,7 +118,7 @@ There is no sleep command: hold keys with `press` and `release` and buttons with
 
 ### Act on a marked window
 
-`do --target mark:NAME ACTION` selects the window holding a [mark](config.md#marks). `do --target id:N ACTION` selects a mapped window by its positive decimal ID from `state.windows`. Both forms run one action on the target without moving keyboard focus or switching the shown workspaces:
+`do --target mark:NAME ACTION` selects the window holding a [mark](config.md#marks). `do --target id:N ACTION` selects a mapped window by its positive decimal ID from `state.windows`. Both forms only match windows listed in `state.windows`; any other target is `no-target`. They run one action on the target without moving keyboard focus or switching the shown workspaces:
 
 ```sh
 neferwl -s demo do 'spawn --mark music foot' --until 'window-mapped mark=music'
