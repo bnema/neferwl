@@ -231,6 +231,7 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	}, s.p.wayland(), logging.For(ctx, "wayland")); err != nil {
 		return s, err
 	}
+	s.permissions.OnChange(s.server.PermissionsChanged)
 	s.childEnv = launcher.ChildEnv(os.Environ(), s.server.SocketName(), runtimeDir, xcursor.CursorSize())
 	controlPath, err := s.openControl()
 	if err != nil {

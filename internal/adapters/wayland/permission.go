@@ -271,9 +271,8 @@ func (s *Server) onPermissionWatch(f func()) {
 }
 
 // onPermissionsChanged runs every registered revalidator. It runs on the
-// display goroutine; it will be woken by the store's change callback
-// (PermissionsChanged) through the display's eventfd, wired in a later
-// change.
+// display goroutine, woken by the store's change callback (PermissionsChanged)
+// through the display's eventfd.
 func (s *Server) onPermissionsChanged() {
 	for _, f := range s.permissionWatchers {
 		f()

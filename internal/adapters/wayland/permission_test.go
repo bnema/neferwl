@@ -763,3 +763,62 @@ func TestPermissionWatchers(t *testing.T) {
 		t.Fatalf("watchers ran %v", got)
 	}
 }
+
+//testpolicy:realtime a real eventfd wakes the libwayland display loop through kernel epoll
+func TestPermissionsChangedWake(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, err := New(Options{RuntimeDir: t.TempDir()}, Channels{}, logging.For(ctx, "wayland"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	var runErr error
+	go func() {
+		runErr = s.Run(ctx)
+		close(stopped)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+		if runErr != nil {
+			t.Error(runErr)
+		}
+	})
+
+	woke := make(chan int, 1)
+	var displayThread int
+	if !s.display.Do(func() {
+		// Display.Run locks the display goroutine to this OS thread.
+		displayThread = unix.Gettid()
+		s.onPermissionWatch(func() {
+			select {
+			case woke <- unix.Gettid():
+			default:
+			}
+		})
+	}) {
+		t.Fatal("display stopped before registering watcher")
+	}
+
+	checked := make(chan int, 1)
+	go func() {
+		s.PermissionsChanged()
+		select {
+		case tid := <-woke:
+			cancel()
+			<-stopped
+			s.PermissionsChanged()
+			checked <- tid
+		case <-ctx.Done():
+		}
+	}()
+	select {
+	case tid := <-checked:
+		if tid != displayThread {
+			t.Fatalf("watcher ran on thread %d, want display thread %d", tid, displayThread)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher did not run or PermissionsChanged blocked")
+	}
+}

@@ -2,11 +2,13 @@ package wayland
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"bnema.dev/purego-libwayland/server"
@@ -187,6 +189,7 @@ type Server struct {
 	peer               peerExe
 	peers              map[server.Client]*peerID
 	permissionWatchers []func()
+	permissionsWake    syscall.RawConn // immutable after New; pins the fd across concurrent close
 	// noPidfdWarned: the missing SO_PEERPIDFD is logged once.
 	noPidfdWarned bool
 	// sandboxed are the clients that connected through a security context
@@ -523,7 +526,11 @@ func New(opts Options, ch Channels, log zerowrap.Logger) (*Server, error) {
 	s.foreignExports = map[string]*foreignExport{}
 	s.syncWait.log = log
 	s.syncWait.src, s.syncWait.pace = displayAcquireSource{d}, s.acquireSignalled
+	var permissionsWakeFile *os.File
 	s.cleanup = func() {
+		if permissionsWakeFile != nil {
+			logging.CloseFile(log, permissionsWakeFile, "permissions wake eventfd")
+		}
 		if s.paceReady {
 			logging.CloseFD(log, s.paceFD, "pace timer")
 		}
@@ -562,6 +569,9 @@ func New(opts Options, ch Channels, log zerowrap.Logger) (*Server, error) {
 	if err = s.openPaceTimer(); err != nil {
 		return abort(err)
 	}
+	if permissionsWakeFile, err = s.openPermissionsWake(); err != nil {
+		return abort(err)
+	}
 	d.SetGlobalFilter(s.globalVisible)
 	// Disconnect reports are warnings: below that level, trace nothing.
 	if s.wireTracing = s.log.Warn().Enabled(); s.wireTracing {
@@ -592,6 +602,50 @@ func (s *Server) openPaceTimer() error {
 	}
 	s.paceFD, s.paceReady = fd, true
 	return nil
+}
+
+// openPermissionsWake registers the permissions eventfd before Run, as AddFD requires.
+func (s *Server) openPermissionsWake() (*os.File, error) {
+	fd, err := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), "permissions wake eventfd")
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	if _, err = s.display.AddFD(fd, s.onPermissionsWake); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	s.permissionsWake = raw
+	return f, nil
+}
+
+// PermissionsChanged schedules revalidation on the display goroutine. It is
+// safe to call from any goroutine, including after the server has stopped.
+// Multiple notifications can coalesce; revalidators use the current policy.
+func (s *Server) PermissionsChanged() {
+	if s.permissionsWake == nil {
+		return
+	}
+	// Control pins the descriptor against close and reuse without waiting for
+	// I/O readiness. EAGAIN means the eventfd already has a pending wake.
+	_ = s.permissionsWake.Control(func(fd uintptr) {
+		var buf [8]byte
+		binary.NativeEndian.PutUint64(buf[:], 1)
+		_, _ = unix.Write(int(fd), buf[:])
+	})
+}
+
+func (s *Server) onPermissionsWake() {
+	_ = s.permissionsWake.Control(func(fd uintptr) {
+		var buf [8]byte
+		if _, err := unix.Read(int(fd), buf[:]); err != nil && !errors.Is(err, unix.EAGAIN) {
+			s.log.Warn().Err(err).Msg("read permissions wake eventfd")
+		}
+	})
+	s.onPermissionsChanged()
 }
 
 func (s *Server) SocketName() string { return s.name }
