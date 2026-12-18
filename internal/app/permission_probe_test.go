@@ -20,11 +20,11 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/config"
 )
 
-// TestPermissionProbe inventories privileged requests from the installed tools.
+// TestPermissionProbeDiagnostic reports observed denials from installed tools.
 // A denial can make a tool exit before it attempts other privileged requests.
 //
 //testpolicy:realtime bounds real Wayland and external process I/O
-func TestPermissionProbe(t *testing.T) {
+func TestPermissionProbeDiagnostic(t *testing.T) {
 	runtime, home := t.TempDir(), t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -95,10 +95,10 @@ func TestPermissionProbe(t *testing.T) {
 	}
 
 	var table strings.Builder
-	table.WriteString("tool\tresolved exe\tcaps denied\n")
+	table.WriteString("tool\tresolved exe\toutcome\tcaps denied\n")
 	probe := func(label, exe string, args ...string) {
 		before := len(logs.String())
-		runPermissionProbe(t, ctx, env, exe, args...)
+		outcome := runPermissionProbe(t, ctx, env, exe, args...)
 		var caps []string
 		for _, line := range strings.Split(logs.String()[before:], "\n") {
 			var entry struct{ Level, Message, Exe, Cap string }
@@ -113,8 +113,9 @@ func TestPermissionProbe(t *testing.T) {
 		denied := strings.Join(slices.Compact(caps), ",")
 		if denied == "" {
 			denied = "(none)"
+			t.Errorf("%s: no permission denial for %s (%s)", label, exe, outcome)
 		}
-		table.WriteString(label + "\t" + exe + "\t" + denied + "\n")
+		table.WriteString(label + "\t" + exe + "\t" + outcome + "\t" + denied + "\n")
 	}
 	probe("grim", grim, filepath.Join(home, "x.png"))
 	if strings.Contains(string(usage), "-T <") {
@@ -125,6 +126,7 @@ func TestPermissionProbe(t *testing.T) {
 	probe("nefercap screenshot", permissionProbeExe(t, "nefercap"), "screenshot", "-file", filepath.Join(home, "nefercap.png"))
 	probe("wayvnc", permissionProbeExe(t, "wayvnc"), "-L", "info", "-S", filepath.Join(runtime, "wayvncctl"), "127.0.0.1", port)
 	probe("wtype", permissionProbeExe(t, "wtype"), "a")
+	probe("wl-copy", permissionProbeExe(t, "wl-copy"), "--foreground", "permission probe")
 	probe("wl-paste --watch", permissionProbeExe(t, "wl-paste"), "--watch", "true")
 	t.Logf("\n%s", table.String())
 }
@@ -147,7 +149,7 @@ func permissionProbeExe(t *testing.T, name string) string {
 }
 
 //testpolicy:realtime bounds a real external probe and stops wayvnc once listening
-func runPermissionProbe(t *testing.T, parent context.Context, env []string, exe string, args ...string) {
+func runPermissionProbe(t *testing.T, parent context.Context, env []string, exe string, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
@@ -167,12 +169,21 @@ func runPermissionProbe(t *testing.T, parent context.Context, env []string, exe 
 		}
 		select {
 		case err := <-done:
+			outcome := "exited successfully"
 			var exit *exec.ExitError
-			if err != nil && !errors.As(err, &exit) {
+			switch {
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				outcome = "timed out"
+			case ctx.Err() != nil:
+				outcome = "canceled"
+			case errors.As(err, &exit):
+				outcome = exit.Error()
+			case err != nil:
+				outcome = "wait failed"
 				t.Errorf("%s: %v", exe, err)
 			}
-			t.Logf("%s %v: %v\n%s", exe, args, err, out.String())
-			return
+			t.Logf("%s %v: %s (%v)\n%s", exe, args, outcome, err, out.String())
+			return outcome
 		case <-out.changed:
 		}
 	}
