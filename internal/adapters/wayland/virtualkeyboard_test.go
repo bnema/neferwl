@@ -431,8 +431,8 @@ func checkCreateDenial(t *testing.T, denials chan domain.PermissionDenial, want 
 }
 
 // Revoking CapKeyboard mid-press releases the held key, restores the seat
-// keymap, and leaves the keyboard inert: later keys and its destruction
-// send nothing.
+// keymap, and leaves the keyboard inert for the rest of its life: granting
+// again does not revive it, and its destruction sends no second release.
 func TestVirtualKeyboardRevokeReleases(t *testing.T) {
 	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	target, proxy := focusedTarget(t, s, events, commands, dir)
@@ -445,58 +445,106 @@ func TestVirtualKeyboardRevokeReleases(t *testing.T) {
 	if !slices.Equal(proxy.opcodes, []uint16{k, m, key}) {
 		t.Fatalf("press events %v", proxy.opcodes)
 	}
-	proxy.opcodes, proxy.keymaps = nil, nil
+	if want := [][2]uint32{{30, 1}}; !slices.Equal(proxy.keys, want) {
+		t.Fatalf("press keys %v, want %v", proxy.keys, want)
+	}
+	if got := eventsThroughBarrier[ports.VirtualKeyInput](t, s, events); len(got) != 1 {
+		t.Fatalf("press reported %d virtual key inputs, want 1", len(got))
+	}
+	proxy.opcodes, proxy.keymaps, proxy.keys = nil, nil, nil
 
 	swapPolicy(t, s, domain.CapPointer)
 	roundtrip(t, target)
 	if want := []uint16{key, k, m}; !slices.Equal(proxy.opcodes, want) {
 		t.Fatalf("revoke events %v, want release then seat keymap %v", proxy.opcodes, want)
 	}
+	if want := [][2]uint32{{30, uint32(wayland.KeyboardKeyStateReleased)}}; !slices.Equal(proxy.keys, want) {
+		t.Fatalf("revoke keys %v, want the held key released %v", proxy.keys, want)
+	}
 	if len(proxy.keymaps) != 1 || proxy.keymaps[0] != keymapText(t) {
 		t.Fatal("seat keymap not restored on revoke")
 	}
-	proxy.opcodes, proxy.keymaps = nil, nil
+	proxy.opcodes, proxy.keymaps, proxy.keys = nil, nil, nil
 
-	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(2), uint32(31), uint32(1))
+	// Granting again while the revoked resource lives does not revive it:
+	// the client must create a new one.
+	swapPolicy(t, s, domain.CapKeyboard)
 	sendVirtualKeymap(t, typer, kb, virtual)
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestModifiers, uint32(1), uint32(0), uint32(0), uint32(0))
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(2), uint32(30), uint32(0))
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(3), uint32(31), uint32(1))
+	roundtrip(t, typer, target)
+	if len(proxy.opcodes) != 0 {
+		t.Fatalf("revoked keyboard typed after the regrant: %v", proxy.opcodes)
+	}
+	if got := eventsThroughBarrier[ports.VirtualKeyInput](t, s, events); len(got) != 0 {
+		t.Fatalf("revoked keyboard reported %d virtual key inputs", len(got))
+	}
+
+	// Key 30 was released at revoke and the press of 31 was dropped, so
+	// destruction releases nothing: no duplicate release, no release of 31.
 	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestDestroy)
 	roundtrip(t, typer, target)
 	if len(proxy.opcodes) != 0 {
-		t.Fatalf("revoked keyboard still typed: %v", proxy.opcodes)
-	}
-	// Granting again does not revive it: the client must create a new one.
-	swapPolicy(t, s, domain.CapKeyboard)
-	roundtrip(t, target)
-	if len(proxy.opcodes) != 0 {
-		t.Fatalf("revalidation sent %v", proxy.opcodes)
+		t.Fatalf("destroying the revoked keyboard sent %v (keys %v)", proxy.opcodes, proxy.keys)
 	}
 }
 
-// A Key on a cached verdict allocates nothing: the per-request check reuses
-// the client's verdict (mayUseCached). No stat is proven here: that would
-// need a seam over the cached path.
+// A balanced press and release on a cached verdict allocates nothing: the
+// per-request check reuses the client's verdict (mayUseCached), the press
+// queues its VirtualKeyInput on a preallocated queue drained every cycle, and
+// both keys reach the focused client. No stat is proven here: that would need
+// a seam over the cached path.
 func TestVirtualKeyboardPermissionAllocations(t *testing.T) {
 	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
-	target, _ := focusedTarget(t, s, events, commands, dir)
+	target, proxy := focusedTarget(t, s, events, commands, dir)
 	typer, kb := virtualTyper(t, s, dir)
 	sendVirtualKeymap(t, typer, kb, keymapText(t))
 	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), uint32(1))
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(2), uint32(30), uint32(0))
 	roundtrip(t, typer, target)
+	eventsThroughBarrier[ports.VirtualKeyInput](t, s, events)
+	proxy.opcodes, proxy.keymaps, proxy.keys = nil, nil, nil
+	const runs = 100
+	queue := make([]ports.ClientEvent, 0, 4)
 	var n float64
-	if !s.display.Do(func() {
+	var allowed bool
+	onDisplay(t, s, func() {
 		k := s.seat.keymapOwner
 		if k == nil {
 			t.Error("virtual keyboard does not own the keymap")
 			return
 		}
-		// Releases: a press would queue a VirtualKeyInput event.
-		n = testing.AllocsPerRun(100, func() { k.Key(nil, 2, 30, 0) })
-	}) {
-		t.Fatal("display stopped")
+		allowed = true
+		n = testing.AllocsPerRun(runs, func() {
+			allowed = allowed && k.allowed()
+			k.Key(nil, 3, 30, 1)
+			k.Key(nil, 4, 30, 0)
+			// Drain the queue into its preallocated slot so this measures
+			// the cycle, not queue growth; forward may have taken it already.
+			s.eventMu.Lock()
+			clear(s.events)
+			s.events = queue[:0]
+			s.eventMu.Unlock()
+		})
+	})
+	if !allowed {
+		t.Fatal("cached verdict refused the granted keyboard")
 	}
 	if n != 0 {
-		t.Fatalf("%v allocations per virtual key", n)
+		t.Fatalf("%v allocations per virtual press and release", n)
 	}
+	roundtrip(t, target)
+	// AllocsPerRun runs the cycle once more as a warm-up.
+	if len(proxy.keys) != 2*(runs+1) {
+		t.Fatalf("focused client got %d keys, want %d", len(proxy.keys), 2*(runs+1))
+	}
+	for i, key := range proxy.keys {
+		if want := [2]uint32{30, uint32(1 - i%2)}; key != want {
+			t.Fatalf("key %d = %v, want %v", i, key, want)
+		}
+	}
+	eventsThroughBarrier[ports.VirtualKeyInput](t, s, events)
 }
 
 func TestVirtualKeyboardRevokeDropsKeymapState(t *testing.T) {

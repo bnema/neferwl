@@ -138,6 +138,7 @@ type eventsProxy struct {
 	depress []uint32      // depressed modifiers of each modifiers event
 	repeat  chan struct{} // optional protocol barrier notification
 	enters  [][]byte      // keys array of each enter event
+	keys    [][2]uint32   // keycode and state of each key event
 }
 
 func (p *eventsProxy) Dispatch(e *wlturbo.Event) {
@@ -149,6 +150,13 @@ func (p *eventsProxy) Dispatch(e *wlturbo.Event) {
 		e.Uint32() // serial
 		e.Uint32() // surface
 		p.enters = append(p.enters, slices.Clone(e.Array()))
+		return
+	}
+	if e.Opcode == uint16(wayland.KeyboardEventKey) {
+		e.Uint32() // serial
+		e.Uint32() // time
+		key := e.Uint32()
+		p.keys = append(p.keys, [2]uint32{key, e.Uint32()})
 		return
 	}
 	if e.Opcode == uint16(wayland.KeyboardEventModifiers) {

@@ -792,16 +792,24 @@ func TestCaptureFrameVerdictExpires(t *testing.T) {
 	})
 }
 
-// A frame decision allocates nothing.
+// The per-frame permission decision of a granted client allocates nothing
+// and allows every frame. This budgets the authorization check only, not the
+// whole capture frame.
 func TestCaptureFrameAllocations(t *testing.T) {
 	grim := listedExe(t, "grim")
 	h := listedClient(t, grim, permLine(grim.Path, domain.CapCapture))
+	var n float64
+	allowed := true
 	onDisplay(t, h.s, func() {
 		c := h.onlyPeer()
-		if n := testing.AllocsPerRun(100, func() { _ = h.s.mayCaptureFrame(c) }); n != 0 {
-			t.Errorf("%v allocs per frame decision", n)
-		}
+		n = testing.AllocsPerRun(100, func() { allowed = h.s.mayCaptureFrame(c) && allowed })
 	})
+	if !allowed {
+		t.Fatal("frame decision refused a granted client")
+	}
+	if n != 0 {
+		t.Fatalf("%v allocs per frame decision", n)
+	}
 }
 
 func TestPermissionIdentityRefresh(t *testing.T) {
