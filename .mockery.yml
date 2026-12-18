@@ -285,6 +285,14 @@ packages:
           pkgname: controlallow
           filename: watch_installer_mock_test.go
 
+  github.com/bnema/neferwl/internal/adapters/permissions:
+    interfaces:
+      watchInstaller:
+        config:
+          dir: internal/adapters/permissions
+          pkgname: permissions
+          filename: watch_installer_mock_test.go
+
   github.com/bnema/neferwl/internal/adapters/outputkit/cursors:
     interfaces:
       cursor:
