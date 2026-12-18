@@ -7,11 +7,11 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
+	"bnema.dev/purego-libwayland/server"
 	ext "github.com/bnema/go-wayland-bindings/server/extworkspace"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/wayland/imagecapture"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/purego-libwayland/server"
 )
 
 type workspaceManager struct {
@@ -69,8 +69,6 @@ func (s *Server) revalidateWorkspaceManagers() {
 		if !m.res.Alive() || s.mayUse(m.res.Client(), domain.CapWindows) {
 			continue
 		}
-		s.workspaceManagers = removeItem(s.workspaceManagers, m)
-		m.pending = nil
 		m.finish()
 		revoked = true
 	}
@@ -78,8 +76,8 @@ func (s *Server) revalidateWorkspaceManagers() {
 		s.updateWorkspaceFrames()
 	}
 }
-func (m *workspaceManager) Commit(*ext.ExtWorkspaceManagerV1) {
-	if m.s.protected() {
+func (m *workspaceManager) Commit(r *ext.ExtWorkspaceManagerV1) {
+	if !m.res.Alive() || m.s.protected() || !m.s.mayUseCached(r.Client(), domain.CapWindows) {
 		m.pending = nil
 		return
 	}
@@ -98,13 +96,15 @@ func (m *workspaceManager) Stop(*ext.ExtWorkspaceManagerV1) { m.finish() }
 
 // finish ends the manager: finished, then the server destroys it.
 func (m *workspaceManager) finish() {
+	m.pending = nil
+	clear(m.handles)
 	m.res.SendFinished()
 	m.res.Destroy()
 }
 func (*workspaceManager) CreateWorkspace(*ext.ExtWorkspaceGroupHandleV1, string) {}
 func (*workspaceManager) Destroy(*ext.ExtWorkspaceGroupHandleV1)                 {}
 func (m *workspaceManager) Activate(r *ext.ExtWorkspaceHandleV1) {
-	if m.s.protected() {
+	if !m.res.Alive() || m.s.protected() {
 		return
 	}
 	for id, h := range m.handles {

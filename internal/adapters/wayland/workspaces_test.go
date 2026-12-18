@@ -9,11 +9,11 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
+	"bnema.dev/wlturbo"
 	ext "github.com/bnema/go-wayland-bindings/server/extworkspace"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/workspaceid"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/wlturbo"
 )
 
 // workspaceEventOrder records dispatch order across manager and child objects.
@@ -407,5 +407,65 @@ func TestWorkspaceConfiguredIDAndBatchDone(t *testing.T) {
 	}
 	if recreated != 2 {
 		t.Fatalf("new group and workspace after disappearance: %d", recreated)
+	}
+}
+
+func TestWorkspaceRetainedHandleAndCommitPermission(t *testing.T) {
+	for _, name := range []string{"stop then revoke", "commit before watcher"} {
+		t.Run(name, func(t *testing.T) {
+			s, events, _, dir := lifecycleServer(t)
+			c := protocolClient(t, s, dir)
+			snapshot := domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{{ID: 42, Name: "1", Active: true}}}}}
+			if !s.display.Do(func() { s.updateWorkspaces(snapshot) }) {
+				t.Fatal("display stopped")
+			}
+			id := bindVersion(t, c, "ext_workspace_manager_v1", 1)
+			p := &workspaceEvents{client: c, events: make(chan [2]uint32, 32), idEvents: make(chan string, 2)}
+			p.SetID(id)
+			registerWireProxy(c, p)
+			roundtrip(t, c)
+			var handle uint32
+			for len(p.events) > 0 {
+				if ev := <-p.events; ev[0] == ext.ExtWorkspaceManagerV1EventWorkspace {
+					handle = ev[1]
+				}
+			}
+			if handle == 0 {
+				t.Fatal("no workspace handle")
+			}
+			requestProtocol(t, c, handle, ext.ExtWorkspaceHandleV1RequestActivate)
+			roundtrip(t, c)
+			var m *workspaceManager
+			if !s.display.Do(func() {
+				m = s.workspaceManagers[0]
+				if len(m.pending) != 1 {
+					t.Error("activation was not queued")
+				}
+			}) {
+				t.Fatal("display stopped")
+			}
+			if name == "stop then revoke" {
+				requestProtocol(t, c, id, ext.ExtWorkspaceManagerV1RequestStop)
+				roundtrip(t, c)
+				setPermissions(t, s, permStore(t, ""), true)
+				requestProtocol(t, c, handle, ext.ExtWorkspaceHandleV1RequestActivate)
+			} else {
+				setPermissions(t, s, permStore(t, ""), false)
+				requestProtocol(t, c, id, ext.ExtWorkspaceManagerV1RequestCommit)
+			}
+			roundtrip(t, c)
+			if !s.display.Do(func() {
+				if len(m.pending) != 0 || (name == "stop then revoke" && len(m.handles) != 0) {
+					t.Errorf("manager retains %d pending activations and %d handles", len(m.pending), len(m.handles))
+				}
+			}) {
+				t.Fatal("display stopped")
+			}
+			for len(events) > 0 {
+				if ev, ok := (<-events).(ports.WorkspaceActivate); ok {
+					t.Fatalf("unauthorized workspace activation: %v", ev)
+				}
+			}
+		})
 	}
 }
