@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -45,34 +46,128 @@ const writableWarning = "Warning: your user can modify this file; any program yo
 
 // commandRunner finds and runs the prompt's helper programs.
 type commandRunner interface {
-	// LookPath resolves name in the PATH of env.
-	LookPath(name string, env []string) (string, error)
-	// Run runs path with args and env until it exits or ctx ends. exitCode
-	// is the exit status of a process that exited; err reports a process
-	// that could not start or did not exit by itself.
-	Run(ctx context.Context, path string, args, env []string) (stdout string, exitCode int, err error)
+	Resolve(name string) (string, error)
+	// Run returns an exit status for a process that exited, or an error
+	// for a failed start or abnormal termination. Nil stdout discards it.
+	Run(ctx context.Context, path string, args, env []string, stdout io.Writer) (exitCode int, err error)
 }
 
 // execRunner runs real processes.
 type execRunner struct{}
 
-func (execRunner) LookPath(name string, env []string) (string, error) {
-	return childLookPath(name, env)
+func (execRunner) Resolve(name string) (string, error) {
+	if name != "notify-send" && name != "pkexec" {
+		return "", fs.ErrNotExist
+	}
+	for _, dir := range [...]string{"/usr/bin", "/bin", "/usr/local/bin"} {
+		path := filepath.Join(dir, name)
+		if trustedHelper(path) {
+			return path, nil
+		}
+	}
+	return "", fs.ErrNotExist
 }
 
-func (execRunner) Run(ctx context.Context, path string, args, env []string) (string, int, error) {
+// trustedHelper checks every component, including symlinks and their target
+// chains. Linux symlink permission bits are not meaningful; ownership and
+// the containing directory's permissions protect the link itself.
+func trustedHelper(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	dir := "/"
+	info, err := os.Lstat(dir)
+	if err != nil || !rootOwned(info) || info.Mode().Perm()&0o022 != 0 {
+		return false
+	}
+	parts := strings.Split(path[1:], "/")
+	links := 0
+	for len(parts) != 0 {
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+		next := filepath.Join(dir, part)
+		info, err := os.Lstat(next)
+		if err != nil || !rootOwned(info) {
+			return false
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			links++
+			if links > 40 {
+				return false
+			}
+			target, err := os.Readlink(next)
+			if err != nil {
+				return false
+			}
+			if filepath.IsAbs(target) {
+				dir = "/"
+			}
+			parts = append(strings.Split(target, "/"), parts...)
+			continue
+		}
+		if info.Mode().Perm()&0o022 != 0 {
+			return false
+		}
+		if len(parts) == 0 {
+			return info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+		}
+		if !info.IsDir() {
+			return false
+		}
+		dir = next
+	}
+	return false
+}
+
+func rootOwned(info fs.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == 0
+}
+
+func (execRunner) Run(ctx context.Context, path string, args, env []string, stdout io.Writer) (int, error) {
+	if !filepath.IsAbs(path) {
+		return -1, errors.New("permission helper path must be absolute")
+	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = env
+	cmd.Stdout = stdout
 	cmd.WaitDelay = 2 * time.Second
-	out, err := cmd.Output()
+	err := cmd.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.Exited() {
-		return string(out), exit.ExitCode(), nil
+		return exit.ExitCode(), nil
 	}
 	if err != nil {
-		return string(out), -1, err
+		return -1, err
 	}
-	return string(out), 0, nil
+	return 0, nil
+}
+
+const promptOutputLimit = 64
+
+var errPromptOutputTooLong = errors.New("permission prompt output exceeded 64 bytes")
+
+type promptOutput struct {
+	buf      [promptOutputLimit]byte
+	n        int
+	overflow bool
+}
+
+func (o *promptOutput) Write(p []byte) (int, error) {
+	n := copy(o.buf[o.n:], p)
+	o.n += n
+	if n < len(p) {
+		o.overflow = true
+		return n, errPromptOutputTooLong
+	}
+	return n, nil
 }
 
 // capPrompt describes a cap to the user. Grantable caps get grant buttons;
@@ -101,10 +196,11 @@ var capPrompts = map[domain.Caps]capPrompt{
 // PermissionPrompter turns permission denials into desktop notifications
 // offering to grant the denied capabilities through pkexec.
 type PermissionPrompter struct {
-	log    zerowrap.Logger
-	clock  ports.Clock
-	runner commandRunner
-	env    []string
+	log      zerowrap.Logger
+	clock    ports.Clock
+	runner   commandRunner
+	env      []string
+	security ports.SessionSecurity
 }
 
 type promptKey struct {
@@ -113,9 +209,10 @@ type promptKey struct {
 }
 
 type promptGroup struct {
-	key  promptKey
-	caps domain.Caps
-	due  time.Time
+	key      promptKey
+	caps     domain.Caps
+	due      time.Time
+	security domain.SecurityState
 }
 
 type promptHistoryEntry struct {
@@ -154,11 +251,22 @@ func (h *promptHistory) record(key promptKey, now time.Time) {
 // NewPermissionPrompter runs notify-send and pkexec with the child
 // environment env, which carries the session bus address. A nil runner runs
 // real processes.
-func NewPermissionPrompter(log zerowrap.Logger, clock ports.Clock, runner commandRunner, env []string) *PermissionPrompter {
+func NewPermissionPrompter(log zerowrap.Logger, clock ports.Clock, runner commandRunner, env []string, security ports.SessionSecurity) *PermissionPrompter {
 	if runner == nil {
 		runner = execRunner{}
 	}
-	return &PermissionPrompter{log: log, clock: clock, runner: runner, env: append([]string(nil), env...)}
+	return &PermissionPrompter{log: log, clock: clock, runner: runner, env: append([]string(nil), env...), security: security}
+}
+
+func (p *PermissionPrompter) securityState() domain.SecurityState {
+	if p.security == nil {
+		return domain.SecurityState{}
+	}
+	return p.security.Snapshot()
+}
+
+func (p *PermissionPrompter) admitted(expected domain.SecurityState) bool {
+	return !expected.Protected && p.securityState() == expected
 }
 
 // Run collects denials by executable identity until ctx ends or denials
@@ -171,7 +279,7 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 	slots := make(chan struct{}, promptsInFlight)
 	var history promptHistory
 	recent := make([]time.Time, 0, promptRateLimit)
-	pending := make(map[promptKey]*promptGroup)
+	pending := make(map[promptKey]*list.Element)
 	var queue list.List // groups are appended in deadline order
 	var timer ports.Timer
 	var tick <-chan time.Time
@@ -190,9 +298,10 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 	}
 	notifySend := ""
 	disabled := false
+	var pkexecMissing sync.Once
 	show := func(group promptGroup, now time.Time) {
 		log := p.log.WithFields(map[string]any{"exe": group.key.exe, "cap": strings.Join(group.caps.Names(), ",")})
-		if disabled || ctx.Err() != nil {
+		if disabled || ctx.Err() != nil || !p.admitted(group.security) {
 			return
 		}
 		for len(recent) > 0 && now.Sub(recent[0]) >= promptRateWindow {
@@ -203,7 +312,7 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 			return
 		}
 		if notifySend == "" {
-			path, err := p.runner.LookPath("notify-send", p.env)
+			path, err := p.runner.Resolve("notify-send")
 			if err != nil {
 				log.Warn().Err(err).Msg("permission prompts disabled: notify-send not found")
 				disabled = true
@@ -221,7 +330,7 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 		recent = append(recent, now)
 		wg.Go(func() {
 			defer func() { <-slots }()
-			p.prompt(ctx, log, notifySend, group.key.exe, group.caps)
+			p.prompt(ctx, log, notifySend, group, &pkexecMissing)
 		})
 	}
 	for {
@@ -246,6 +355,10 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 			if !ok {
 				return nil
 			}
+			security := p.securityState()
+			if security.Protected {
+				continue
+			}
 			log := p.log.WithFields(map[string]any{"exe": d.Exe, "cap": strings.Join(d.Cap.Names(), ",")})
 			switch {
 			case d.Dev == 0 || d.Ino == 0:
@@ -268,17 +381,21 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 				log.Debug().Msg("permission denied; prompted recently")
 				continue
 			}
-			if group := pending[key]; group != nil {
-				group.caps |= d.Cap
-				continue
+			if entry := pending[key]; entry != nil {
+				group := entry.Value.(*promptGroup)
+				if group.security == security {
+					group.caps |= d.Cap
+					continue
+				}
+				queue.Remove(entry)
+				delete(pending, key)
 			}
 			if len(pending) >= promptPendingLimit {
 				log.Debug().Msg("permission denied; too many pending prompt groups")
 				continue
 			}
-			group := &promptGroup{key: key, caps: d.Cap, due: now.Add(promptGroupWindow)}
-			pending[key] = group
-			queue.PushBack(group)
+			group := &promptGroup{key: key, caps: d.Cap, due: now.Add(promptGroupWindow), security: security}
+			pending[key] = queue.PushBack(group)
 			if tick == nil {
 				arm(promptGroupWindow)
 			}
@@ -287,9 +404,10 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 }
 
 // prompt shows one group and grants its grantable caps together.
-func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, notifySend, exe string, denied domain.Caps) {
+func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, notifySend string, group promptGroup, pkexecMissing *sync.Once) {
+	exe, denied, security := group.key.exe, group.caps, group.security
 	if utf8.RuneCountInString(exe) > promptExeRunes {
-		p.notify(ctx, log, notifySend, longPathHint)
+		p.notify(ctx, log, security, notifySend, longPathHint)
 		return
 	}
 	shown := notificationEscape(filepath.Base(exe)) + " (" + notificationEscape(exe) + ")"
@@ -316,27 +434,34 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		manualHint = "\nFor other denied permissions, run: " + sudoHint(grantArgs(exe, manual, ""))
 	}
 	if grantable == 0 {
-		p.notify(ctx, log, notifySend, shown+" was blocked.\nRun: "+sudoHint(grantArgs(exe, manual, ""))+warning)
+		p.notify(ctx, log, security, notifySend, shown+" was blocked.\nRun: "+sudoHint(grantArgs(exe, manual, ""))+warning)
 		return
 	}
 	desc := " " + descriptions[0] + "."
 	if len(descriptions) > 1 {
 		desc = "\n• " + strings.Join(descriptions, "\n• ")
 	}
-	out, code, err := p.run(ctx, notifySend, []string{
+	var out promptOutput
+	code, err := p.run(ctx, security, notifySend, []string{
 		"--app-name=neferwl", "--wait",
 		"-A", "1h=Allow for 1 hour",
 		"-A", "24h=Allow for 24 hours",
 		"-A", "always=Always allow",
 		"--", promptSummary, shown + " was denied access to:" + desc + warning + manualHint,
-	})
+	}, &out)
+	if out.overflow {
+		err = errPromptOutputTooLong
+	}
+	if errors.Is(err, errPromptStale) {
+		return
+	}
 	if err != nil || code != 0 {
 		if ctx.Err() == nil {
 			log.Warn().Err(err).Int("exit_code", code).Msg("permission prompt failed")
 		}
 		return
 	}
-	action := strings.TrimSpace(out)
+	action := strings.TrimSpace(string(out.buf[:out.n]))
 	switch action {
 	case "1h", "24h", "always":
 	case "":
@@ -348,40 +473,45 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 	}
 	args := grantArgs(exe, strings.Join(grantable.Names(), ","), action)
 	fallback := shown + " was blocked.\nCould not grant: run " + sudoHint(args) + warning
-	pkexec, err := p.runner.LookPath("pkexec", p.env)
+	pkexec, err := p.runner.Resolve("pkexec")
 	if err != nil {
-		log.Warn().Err(err).Msg("permission grant failed: pkexec not found")
-		p.notify(ctx, log, notifySend, fallback)
+		pkexecMissing.Do(func() { log.Warn().Err(err).Msg("permission grant failed: pkexec not found") })
+		p.notify(ctx, log, security, notifySend, fallback)
 		return
 	}
-	_, code, err = p.run(ctx, pkexec, args)
+	code, err = p.run(ctx, security, pkexec, args, nil)
 	switch {
-	case ctx.Err() != nil:
+	case ctx.Err() != nil || errors.Is(err, errPromptStale):
 	case err == nil && code == 0:
 		log.Info().Msg("permission granted")
 	case err == nil && code == 126:
 		log.Debug().Msg("permission grant not authorized")
 	default:
 		log.Warn().Err(err).Int("exit_code", code).Msg("permission grant failed")
-		p.notify(ctx, log, notifySend, fallback)
+		p.notify(ctx, log, security, notifySend, fallback)
 	}
 }
 
 // notify shows a notification without actions.
-func (p *PermissionPrompter) notify(ctx context.Context, log zerowrap.Logger, notifySend, body string) {
-	_, code, err := p.run(ctx, notifySend, []string{"--app-name=neferwl", "--", promptSummary, body})
-	if (err != nil || code != 0) && ctx.Err() == nil {
+func (p *PermissionPrompter) notify(ctx context.Context, log zerowrap.Logger, security domain.SecurityState, notifySend, body string) {
+	code, err := p.run(ctx, security, notifySend, []string{"--app-name=neferwl", "--", promptSummary, body}, nil)
+	if (err != nil || code != 0) && ctx.Err() == nil && !errors.Is(err, errPromptStale) {
 		log.Warn().Err(err).Int("exit_code", code).Msg("permission notification failed")
 	}
 }
 
+var errPromptStale = errors.New("permission prompt security epoch changed")
+
 // run runs path with the child environment, killing it after promptTimeout.
-func (p *PermissionPrompter) run(ctx context.Context, path string, args []string) (string, int, error) {
+func (p *PermissionPrompter) run(ctx context.Context, security domain.SecurityState, path string, args []string, stdout io.Writer) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	timer := p.clock.AfterFunc(promptTimeout, cancel)
 	defer timer.Stop()
-	return p.runner.Run(ctx, path, args, p.env)
+	if !p.admitted(security) {
+		return -1, errPromptStale
+	}
+	return p.runner.Run(ctx, path, args, p.env, stdout)
 }
 
 // promptableExe checks whether exe can safely be displayed as notification text.

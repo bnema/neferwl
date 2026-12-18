@@ -473,7 +473,7 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 			logDenials(ctx, s.denials, logging.For(ctx, "permissions"))
 			return
 		}
-		prompter := launcher.NewPermissionPrompter(logging.For(ctx, "permissions"), s.clock, nil, childEnv)
+		prompter := launcher.NewPermissionPrompter(logging.For(ctx, "permissions"), s.clock, nil, childEnv, s.security)
 		_ = prompter.Run(ctx, s.denials)
 	}()
 	// Without hints or control the outputs reply on the wayland channel

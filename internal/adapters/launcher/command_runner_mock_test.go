@@ -6,6 +6,7 @@ package launcher
 
 import (
 	"context"
+	"io"
 
 	mock "github.com/stretchr/testify/mock"
 )
@@ -46,102 +47,90 @@ func (_m *mockcommandRunner) EXPECT() *mockcommandRunner_Expecter {
 	return &mockcommandRunner_Expecter{mock: &_m.Mock}
 }
 
-// LookPath provides a mock function for the type mockcommandRunner
-func (_mock *mockcommandRunner) LookPath(name string, env []string) (string, error) {
-	ret := _mock.Called(name, env)
+// Resolve provides a mock function for the type mockcommandRunner
+func (_mock *mockcommandRunner) Resolve(name string) (string, error) {
+	ret := _mock.Called(name)
 
 	if len(ret) == 0 {
-		panic("no return value specified for LookPath")
+		panic("no return value specified for Resolve")
 	}
 
 	var r0 string
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, []string) (string, error)); ok {
-		return returnFunc(name, env)
+	if returnFunc, ok := ret.Get(0).(func(string) (string, error)); ok {
+		return returnFunc(name)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, []string) string); ok {
-		r0 = returnFunc(name, env)
+	if returnFunc, ok := ret.Get(0).(func(string) string); ok {
+		r0 = returnFunc(name)
 	} else {
 		r0 = ret.Get(0).(string)
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, []string) error); ok {
-		r1 = returnFunc(name, env)
+	if returnFunc, ok := ret.Get(1).(func(string) error); ok {
+		r1 = returnFunc(name)
 	} else {
 		r1 = ret.Error(1)
 	}
 	return r0, r1
 }
 
-// mockcommandRunner_LookPath_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LookPath'
-type mockcommandRunner_LookPath_Call struct {
+// mockcommandRunner_Resolve_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Resolve'
+type mockcommandRunner_Resolve_Call struct {
 	*mock.Call
 }
 
-// LookPath is a helper method to define mock.On call
+// Resolve is a helper method to define mock.On call
 //   - name string
-//   - env []string
-func (_e *mockcommandRunner_Expecter) LookPath(name any, env any) *mockcommandRunner_LookPath_Call {
-	return &mockcommandRunner_LookPath_Call{Call: _e.mock.On("LookPath", name, env)}
+func (_e *mockcommandRunner_Expecter) Resolve(name any) *mockcommandRunner_Resolve_Call {
+	return &mockcommandRunner_Resolve_Call{Call: _e.mock.On("Resolve", name)}
 }
 
-func (_c *mockcommandRunner_LookPath_Call) Run(run func(name string, env []string)) *mockcommandRunner_LookPath_Call {
+func (_c *mockcommandRunner_Resolve_Call) Run(run func(name string)) *mockcommandRunner_Resolve_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 []string
-		if args[1] != nil {
-			arg1 = args[1].([]string)
-		}
 		run(
 			arg0,
-			arg1,
 		)
 	})
 	return _c
 }
 
-func (_c *mockcommandRunner_LookPath_Call) Return(s string, err error) *mockcommandRunner_LookPath_Call {
+func (_c *mockcommandRunner_Resolve_Call) Return(s string, err error) *mockcommandRunner_Resolve_Call {
 	_c.Call.Return(s, err)
 	return _c
 }
 
-func (_c *mockcommandRunner_LookPath_Call) RunAndReturn(run func(name string, env []string) (string, error)) *mockcommandRunner_LookPath_Call {
+func (_c *mockcommandRunner_Resolve_Call) RunAndReturn(run func(name string) (string, error)) *mockcommandRunner_Resolve_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Run provides a mock function for the type mockcommandRunner
-func (_mock *mockcommandRunner) Run(ctx context.Context, path string, args []string, env []string) (string, int, error) {
-	ret := _mock.Called(ctx, path, args, env)
+func (_mock *mockcommandRunner) Run(ctx context.Context, path string, args []string, env []string, stdout io.Writer) (int, error) {
+	ret := _mock.Called(ctx, path, args, env, stdout)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Run")
 	}
 
-	var r0 string
-	var r1 int
-	var r2 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, []string, []string) (string, int, error)); ok {
-		return returnFunc(ctx, path, args, env)
+	var r0 int
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, []string, []string, io.Writer) (int, error)); ok {
+		return returnFunc(ctx, path, args, env, stdout)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, []string, []string) string); ok {
-		r0 = returnFunc(ctx, path, args, env)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, []string, []string, io.Writer) int); ok {
+		r0 = returnFunc(ctx, path, args, env, stdout)
 	} else {
-		r0 = ret.Get(0).(string)
+		r0 = ret.Get(0).(int)
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string, []string, []string) int); ok {
-		r1 = returnFunc(ctx, path, args, env)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, []string, []string, io.Writer) error); ok {
+		r1 = returnFunc(ctx, path, args, env, stdout)
 	} else {
-		r1 = ret.Get(1).(int)
+		r1 = ret.Error(1)
 	}
-	if returnFunc, ok := ret.Get(2).(func(context.Context, string, []string, []string) error); ok {
-		r2 = returnFunc(ctx, path, args, env)
-	} else {
-		r2 = ret.Error(2)
-	}
-	return r0, r1, r2
+	return r0, r1
 }
 
 // mockcommandRunner_Run_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Run'
@@ -154,11 +143,12 @@ type mockcommandRunner_Run_Call struct {
 //   - path string
 //   - args []string
 //   - env []string
-func (_e *mockcommandRunner_Expecter) Run(ctx any, path any, args any, env any) *mockcommandRunner_Run_Call {
-	return &mockcommandRunner_Run_Call{Call: _e.mock.On("Run", ctx, path, args, env)}
+//   - stdout io.Writer
+func (_e *mockcommandRunner_Expecter) Run(ctx any, path any, args any, env any, stdout any) *mockcommandRunner_Run_Call {
+	return &mockcommandRunner_Run_Call{Call: _e.mock.On("Run", ctx, path, args, env, stdout)}
 }
 
-func (_c *mockcommandRunner_Run_Call) Run(run func(ctx context.Context, path string, args []string, env []string)) *mockcommandRunner_Run_Call {
+func (_c *mockcommandRunner_Run_Call) Run(run func(ctx context.Context, path string, args []string, env []string, stdout io.Writer)) *mockcommandRunner_Run_Call {
 	_c.Call.Run(func(args1 mock.Arguments) {
 		var arg0 context.Context
 		if args1[0] != nil {
@@ -176,22 +166,27 @@ func (_c *mockcommandRunner_Run_Call) Run(run func(ctx context.Context, path str
 		if args1[3] != nil {
 			arg3 = args1[3].([]string)
 		}
+		var arg4 io.Writer
+		if args1[4] != nil {
+			arg4 = args1[4].(io.Writer)
+		}
 		run(
 			arg0,
 			arg1,
 			arg2,
 			arg3,
+			arg4,
 		)
 	})
 	return _c
 }
 
-func (_c *mockcommandRunner_Run_Call) Return(stdout string, exitCode int, err error) *mockcommandRunner_Run_Call {
-	_c.Call.Return(stdout, exitCode, err)
+func (_c *mockcommandRunner_Run_Call) Return(exitCode int, err error) *mockcommandRunner_Run_Call {
+	_c.Call.Return(exitCode, err)
 	return _c
 }
 
-func (_c *mockcommandRunner_Run_Call) RunAndReturn(run func(ctx context.Context, path string, args []string, env []string) (string, int, error)) *mockcommandRunner_Run_Call {
+func (_c *mockcommandRunner_Run_Call) RunAndReturn(run func(ctx context.Context, path string, args []string, env []string, stdout io.Writer) (int, error)) *mockcommandRunner_Run_Call {
 	_c.Call.Return(run)
 	return _c
 }

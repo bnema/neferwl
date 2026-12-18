@@ -6,10 +6,12 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,6 +21,8 @@ import (
 
 	"github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/domain"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
+	"github.com/bnema/neferwl/internal/ports"
 )
 
 const (
@@ -68,7 +72,7 @@ type promptHarness struct {
 }
 
 // newPromptHarness starts Run; reply answers each runner call.
-func newPromptHarness(t *testing.T, reply func(ctx context.Context, h *promptHarness, path string, args []string) (string, int, error)) *promptHarness {
+func newPromptHarness(t *testing.T, reply func(ctx context.Context, h *promptHarness, path string, args []string) (string, int, error), security ...ports.SessionSecurity) *promptHarness {
 	t.Helper()
 	h := &promptHarness{
 		t:       t,
@@ -77,18 +81,31 @@ func newPromptHarness(t *testing.T, reply func(ctx context.Context, h *promptHar
 		denials: make(chan domain.PermissionDenial),
 		done:    make(chan error, 1),
 	}
-	h.runner.EXPECT().Run(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
-		func(ctx context.Context, path string, args, env []string) (string, int, error) {
+	h.runner.EXPECT().Run(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		func(ctx context.Context, path string, args, env []string, stdout io.Writer) (int, error) {
 			if strings.Join(env, "\n") != strings.Join(testEnv, "\n") {
 				t.Errorf("env %q, want %q", env, testEnv)
 			}
 			h.mu.Lock()
 			h.calls = append(h.calls, call{path, append([]string(nil), args...)})
 			h.mu.Unlock()
-			return reply(ctx, h, path, args)
+			out, code, err := reply(ctx, h, path, args)
+			if path == testPkexec && stdout != nil {
+				t.Error("pkexec stdout was not discarded")
+			}
+			if stdout != nil {
+				// Ignore the write error deliberately: overflow must reject the action
+				// even if the runner reports success.
+				_, _ = io.WriteString(stdout, out)
+			}
+			return code, err
 		}).Maybe()
 	log := zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: h.log}).WithField("component", "launcher")
-	p := NewPermissionPrompter(log, clock.System{}, h.runner, testEnv)
+	var gate ports.SessionSecurity
+	if len(security) > 0 {
+		gate = security[0]
+	}
+	p := NewPermissionPrompter(log, clock.System{}, h.runner, testEnv, gate)
 	ctx, cancel := context.WithCancel(t.Context())
 	h.cancel = cancel
 	go func() { h.done <- p.Run(ctx, h.denials) }()
@@ -96,7 +113,7 @@ func newPromptHarness(t *testing.T, reply func(ctx context.Context, h *promptHar
 }
 
 func (h *promptHarness) lookPath(name, path string, err error) {
-	h.runner.EXPECT().LookPath(name, testEnv).Return(path, err)
+	h.runner.EXPECT().Resolve(name).Return(path, err)
 }
 
 // deny sends a denial and waits until the prompter is idle again.
@@ -429,7 +446,7 @@ func TestUserWritable(t *testing.T) {
 func TestPermissionPromptNotifySendMissing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newPromptHarness(t, answer(""))
-		h.runner.EXPECT().LookPath("notify-send", testEnv).Return("", errors.New("not found")).Once()
+		h.runner.EXPECT().Resolve("notify-send").Return("", errors.New("not found")).Once()
 		h.deny(testExe, domain.CapCapture)
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
@@ -570,6 +587,98 @@ func TestPermissionPromptRateLimit(t *testing.T) {
 		synctest.Wait()
 		if got := h.stop(); len(got) != 7 || !strings.Contains(got[6].args[len(got[6].args)-1], "/usr/bin/test-6") {
 			t.Fatalf("dropped key was not retried after rate window: %v", got)
+		}
+	})
+}
+
+func TestPromptHelperIgnoresPATH(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"notify-send", "pkexec"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+	for _, name := range []string{"notify-send", "pkexec"} {
+		got, err := (execRunner{}).Resolve(name)
+		want := ""
+		for _, sysDir := range []string{"/usr/bin", "/bin", "/usr/local/bin"} {
+			candidate := filepath.Join(sysDir, name)
+			if trustedHelper(candidate) {
+				want = candidate
+				break
+			}
+		}
+		if got != want || (err != nil) != (want == "") {
+			t.Fatalf("Resolve(%q) = %q, %v; want %q", name, got, err, want)
+		}
+		if trustedHelper(filepath.Join(dir, name)) {
+			t.Fatal("accepted helper under untrusted temporary directory")
+		}
+	}
+}
+
+func TestPermissionPromptBoundsActionOutput(t *testing.T) {
+	for _, n := range []int{64, 65} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newPromptHarness(t, answer("always"+strings.Repeat(" ", n-7)))
+				h.lookPath("notify-send", testNotifySend, nil)
+				if n == 64 {
+					h.lookPath("pkexec", testPkexec, nil)
+				}
+				h.deny(testExe, domain.CapCapture)
+				<-time.After(promptGroupWindow)
+				synctest.Wait()
+				calls := h.stop()
+				if n == 64 && (len(calls) != 2 || calls[1].path != testPkexec) {
+					t.Fatalf("64-byte action not accepted: %v", calls)
+				}
+				if n == 65 && (len(calls) != 1 || !strings.Contains(h.log.String(), "output exceeded 64 bytes")) {
+					t.Fatalf("oversized action not rejected: %v; %s", calls, h.log)
+				}
+			})
+		})
+	}
+}
+
+func TestPermissionPromptSuppressesProtectedAndStaleGroups(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := portsmocks.NewMockSessionSecurity(t)
+		var state atomic.Value
+		state.Store(domain.SecurityState{Protected: true, Generation: 1})
+		gate.EXPECT().Snapshot().RunAndReturn(func() domain.SecurityState { return state.Load().(domain.SecurityState) })
+		h := newPromptHarness(t, answer("always"), gate)
+		h.deny(testExe, domain.CapCapture)
+		state.Store(domain.SecurityState{Generation: 1})
+		h.deny("/usr/bin/other", domain.CapCapture)
+		state.Store(domain.SecurityState{Protected: true, Generation: 2})
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		assertCalls(t, h.stop())
+	})
+}
+
+func TestPermissionPromptRejectsActionAfterLockEpoch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := portsmocks.NewMockSessionSecurity(t)
+		var state atomic.Value
+		state.Store(domain.SecurityState{})
+		gate.EXPECT().Snapshot().RunAndReturn(func() domain.SecurityState { return state.Load().(domain.SecurityState) })
+		h := newPromptHarness(t, answer("1h"), gate)
+		h.lookPath("notify-send", testNotifySend, nil)
+		h.runner.EXPECT().Resolve("pkexec").RunAndReturn(func(string) (string, error) {
+			// Lock and unlock while resolving pkexec. The last check must be
+			// after resolution and compare epochs, not just Protected.
+			state.Store(domain.SecurityState{Protected: true, Generation: 1})
+			state.Store(domain.SecurityState{Generation: 1})
+			return testPkexec, nil
+		}).Once()
+		h.deny(testExe, domain.CapCapture)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		if calls := h.stop(); len(calls) != 1 || calls[0].path != testNotifySend {
+			t.Fatalf("stale action reached a helper: %v", calls)
 		}
 	})
 }
