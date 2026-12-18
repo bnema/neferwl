@@ -35,8 +35,14 @@ func xwaylandRestricted(iface string) bool {
 }
 
 // globalVisible is the display's global filter: the Xwayland-only globals
-// are visible to, and bindable by, the Xwayland client alone.
+// are visible to, and bindable by, the Xwayland client alone, and sandboxed
+// clients do not see the privileged ones (sandboxHidden).
 func (s *Server) globalVisible(c server.Client, g *server.Global) bool {
+	if s.sandboxed[c] != nil {
+		if _, hidden := sandboxHidden[g.Interface()]; hidden {
+			return false
+		}
+	}
 	if g.Interface() == "wl_output" {
 		if _, retired := s.retiredPrivateOutputs[g]; retired {
 			return c == s.xwayland.client && c != (server.Client{})
@@ -59,10 +65,6 @@ func (s *Server) globalVisible(c server.Client, g *server.Global) bool {
 	}
 	if g == s.xdgPublic {
 		return c != s.xwayland.client
-	}
-	if g.Interface() == virtualPointerInterface {
-		// Sandboxed clients never drive the seat pointer.
-		return s.sandboxed[c] == nil
 	}
 	if xwaylandRestricted(g.Interface()) {
 		return s.xwayland.client != (server.Client{}) && c == s.xwayland.client

@@ -187,8 +187,9 @@ func (h *admissionHarness) sandboxedCount() int {
 	return n
 }
 
-// A client that connects through a committed context is sandboxed: it cannot
-// capture, while a client of the main socket still can (the test binary is listed here).
+// A client that connects through a committed context is sandboxed: it does
+// not see the capture globals, while a client of the main socket still
+// captures (the test binary is listed here).
 func TestSecurityContextSandboxedClientCannotCapture(t *testing.T) {
 	h := newAdmissionHarnessWith(t, maxCaptureInflight+2, Options{Permissions: allowAllForTest(t, domain.CapCapture)}, logging.For(context.Background(), "wayland"))
 	plain := h.client(t)
@@ -200,8 +201,8 @@ func TestSecurityContextSandboxedClientCannotCapture(t *testing.T) {
 	cc := newContextClient(t, h)
 	cc.commit(t, l, "org.flatpak", "org.example.App")
 
-	sandboxed := h.clientOn(t, l.connect(t))
-	if w := toplevelMapper(t, sandboxed.c, h.events)(); w.Sandbox != "org.example.App" {
+	sandboxed := l.connect(t)
+	if w := toplevelMapper(t, sandboxed, h.events)(); w.Sandbox != "org.example.App" {
 		t.Fatalf("sandbox = %q", w.Sandbox)
 	}
 	if _, ok := h.accepted(t, plain.captureWlr(t)); !ok {
@@ -213,43 +214,36 @@ func TestSecurityContextSandboxedClientCannotCapture(t *testing.T) {
 		t.Fatalf("sandboxed clients = %d, want 1", n)
 	}
 	gone := h.onDestroy(t, h.onlySandboxed(t))
-	for i := 0; i < 2; i++ {
-		if _, ok := h.accepted(t, sandboxed.captureWlr(t)); ok {
-			t.Fatal("sandboxed wlr capture allowed")
+	for _, iface := range []string{"zwlr_screencopy_manager_v1", "ext_image_copy_capture_manager_v1"} {
+		if _, ok := sandboxed.Registry().FindGlobal(iface); ok {
+			t.Fatalf("sandboxed client sees %s", iface)
 		}
-	}
-	if !sandboxed.extSessionStopped(t) {
-		t.Fatal("sandboxed ext capture allowed")
 	}
 	// The committing client is not sandboxed by it, and is unaffected.
 	if _, ok := h.accepted(t, plain.captureWlr(t)); !ok {
 		t.Fatal("plain client refused after the context")
 	}
 	// The tag goes with the client.
-	_ = sandboxed.c.Close()
+	_ = sandboxed.Close()
 	<-gone // the tag's own OnDestroy was registered first and has run
 	if n := h.sandboxedCount(); n != 0 {
 		t.Fatalf("sandboxed clients after hangup = %d, want 0", n)
 	}
 }
 
-// Sandboxed clients refuse even when the permissions file lists them, and
-// report no denial: granting would not help.
+// Sandboxed clients cannot bind a hidden global even when the permissions
+// file lists them, and report no denial: granting would not help.
 func TestSecurityContextOverridesPermissions(t *testing.T) {
 	denials := make(chan domain.PermissionDenial, 8)
-	h, out := authHarnessWith(t, Options{Permissions: allowAllForTest(t, domain.CapCapture), Denials: denials})
+	h, _ := authHarnessWith(t, Options{Permissions: allowAllForTest(t, domain.CapCapture), Denials: denials})
+	plain := protocolClient(t, h.s, h.dir)
 	l := newSandboxListener(t)
 	newContextClient(t, h).commit(t, l, "org.flatpak", "")
-	c := h.clientOn(t, l.connect(t))
-	if w := toplevelMapper(t, c.c, h.events)(); w.Sandbox != "org.flatpak" {
+	c := l.connect(t)
+	if w := toplevelMapper(t, c, h.events)(); w.Sandbox != "org.flatpak" {
 		t.Fatalf("sandbox engine fallback = %q", w.Sandbox)
 	}
-	if _, ok := h.accepted(t, c.captureWlr(t)); ok {
-		t.Fatal("sandboxed client captured while listed")
-	}
-	if !strings.Contains(out.String(), `"reason":"sandboxed client"`) {
-		t.Fatalf("log = %s", out.String())
-	}
+	expectHiddenBind(t, plain, c, "zwlr_screencopy_manager_v1")
 	if d := drainDenials(denials); len(d) != 0 {
 		t.Fatalf("denials = %+v", d)
 	}
@@ -267,13 +261,13 @@ func TestSecurityContextListenerLifecycle(t *testing.T) {
 	creatorGone := h.onDestroy(t, creator)
 	_ = cc.c.Close() // the protocol: the listener outlives the client that made it
 	<-creatorGone
-	a, b := h.clientOn(t, l.connect(t)), h.clientOn(t, l.connect(t))
+	a, b := l.connect(t), l.connect(t)
 	if n := h.sandboxedCount(); n != 2 {
 		t.Fatalf("sandboxed clients = %d, want 2", n)
 	}
-	for _, c := range []*admissionClient{a, b} {
-		if _, ok := h.accepted(t, c.captureWlr(t)); ok {
-			t.Fatal("sandboxed client captured")
+	for _, c := range []*wlturbo.Display{a, b} {
+		if _, ok := c.Registry().FindGlobal("zwlr_screencopy_manager_v1"); ok {
+			t.Fatal("sandboxed client sees the capture global")
 		}
 	}
 	if h.s.securityLive.Load() != 1 {
@@ -285,7 +279,7 @@ func TestSecurityContextListenerLifecycle(t *testing.T) {
 		t.Fatalf("listener left behind: live=%d refused=%v", h.s.securityLive.Load(), l.refused())
 	}
 	// Clients already connected are untouched.
-	if err := a.c.Roundtrip(); err != nil {
+	if err := a.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -445,28 +439,33 @@ func mustPipe(t *testing.T) (r, w int) {
 	return p[0], p[1]
 }
 
-// A sandboxed client may bind the manager (binding every global is common)
-// but create_listener is the nested error.
+// A sandboxed client does not see the manager and cannot bind it: it cannot
+// nest a context.
 func TestSecurityContextNestedForbidden(t *testing.T) {
 	h := newAdmissionHarness(t, 2)
+	cc := newContextClient(t, h)
 	l := newSandboxListener(t)
-	newContextClient(t, h).commit(t, l, "org.flatpak", "")
+	cc.commit(t, l, "org.flatpak", "")
 	c := l.connect(t)
-	manager := bindProtocol(t, c, "wp_security_context_manager_v1")
 	if n := h.sandboxedCount(); n != 1 {
 		t.Fatalf("sandboxed clients = %d, want 1", n)
 	}
-	inner := newSandboxListener(t)
-	id := c.AllocateID()
-	if err := wireRequest(c, manager, uint16(securitycontext.WpSecurityContextManagerV1RequestCreateListener), []int{inner.listen, inner.closeR}, id); err != nil {
+	expectHiddenBind(t, cc.c, c, "wp_security_context_manager_v1")
+}
+
+// expectHiddenBind binds, from the sandboxed client, the global named iface
+// that plain sees: the display refuses it as an invalid global.
+func expectHiddenBind(t *testing.T, plain, sandboxed *wlturbo.Display, iface string) {
+	t.Helper()
+	if _, ok := sandboxed.Registry().FindGlobal(iface); ok {
+		t.Fatalf("sandboxed client sees %s", iface)
+	}
+	g, ok := plain.Registry().FindGlobal(iface)
+	if !ok {
+		t.Fatalf("plain client lacks %s", iface)
+	}
+	if _, err := sandboxed.Registry().BindID(g.Name, g.Interface, 1); err != nil {
 		t.Fatal(err)
 	}
-	expectProtocolError(t, c, manager, uint32(securitycontext.WpSecurityContextManagerV1ErrorNested))
-	// The compositor closed its copies: nothing listens on the inner socket
-	// once ours goes too.
-	inner.handOver()
-	// CreateListener closes its copies before it posts the error.
-	if !inner.refused() {
-		t.Fatal("inner socket still listening")
-	}
+	expectProtocolError(t, sandboxed, sandboxed.Registry().ID(), 0) // WL_DISPLAY_ERROR_INVALID_OBJECT
 }

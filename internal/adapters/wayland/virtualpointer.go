@@ -55,8 +55,9 @@ type virtualPointer struct {
 	warned     bool // a dropped button was logged
 }
 
-// registerVirtualPointer exposes the global to unsandboxed clients
-// (globalVisible); a sandboxed bind is refused anyway.
+// registerVirtualPointer exposes the global. Sandboxed clients do not see it
+// (sandboxHidden), and creating a pointer requires a permission
+// (/etc/neferwl/permissions); a sandboxed client is refused anyway.
 func registerVirtualPointer(d *server.Display, s *Server) error {
 	return wlrvirtualpointer.NewZwlrVirtualPointerManagerV1Global(d, 2, func(c server.Client, v, id uint32) {
 		_, _ = wlrvirtualpointer.NewZwlrVirtualPointerManagerV1(c, int32(v), id, virtualPointerManager{s})

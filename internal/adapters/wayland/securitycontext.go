@@ -17,13 +17,13 @@ import (
 // capture the screen (mayCapture): it asks the desktop portal, whose own
 // connection is not sandboxed. Sandboxed clients cannot nest a context.
 //
-// The display has no per-client global filter, so the capture globals stay
-// advertised to sandboxed clients and their requests are refused; so does
-// the manager global, which a sandboxed client may bind (binding every global
-// is common) but not use: create_listener is the nested protocol error. Only capture is
-// restricted for sandboxed clients so far: other privileged protocols
-// (virtual keyboard, output management, data control, foreign toplevels...)
-// are not.
+// Sandboxed clients do not see the privileged globals (sandboxHidden), as in
+// sway: the display's global filter (globalVisible) neither advertises them
+// nor lets them be bound. That covers the security-context manager itself, so
+// a sandboxed client cannot nest a context; create_listener from one is still
+// the nested protocol error. The gated globals among them also require a
+// permission (/etc/neferwl/permissions) for unsandboxed clients, checked on
+// use (mayUse), which refuses sandboxed clients too.
 //
 // Each committed context runs one goroutine that polls its listening socket
 // (the event loop of the display is not reachable from Go), accepts, and hands
@@ -36,6 +36,33 @@ import (
 // instance ids are the sandbox's own claims; they label logs and window state.
 type sandbox struct {
 	engine, appID, instanceID string
+}
+
+// sandboxHidden are the interfaces of the globals sandboxed clients do not
+// see: the privileged protocols (sway's is_privileged) and every global gated
+// by a permission. Unsandboxed clients see them all.
+var sandboxHidden = map[string]struct{}{
+	"zwlr_layer_shell_v1":                       {},
+	"ext_session_lock_manager_v1":               {},
+	"wp_drm_lease_device_v1":                    {},
+	"zwp_keyboard_shortcuts_inhibit_manager_v1": {},
+	"wp_security_context_manager_v1":            {},
+	// Gated globals.
+	"zwp_virtual_keyboard_manager_v1":                      {},
+	virtualPointerInterface:                                {},
+	"zwp_input_method_manager_v2":                          {},
+	"ext_data_control_manager_v1":                          {},
+	"zwlr_foreign_toplevel_manager_v1":                     {},
+	"ext_foreign_toplevel_list_v1":                         {},
+	"ext_workspace_manager_v1":                             {},
+	"zwlr_output_manager_v1":                               {},
+	"zwlr_output_power_manager_v1":                         {},
+	"zwlr_screencopy_manager_v1":                           {},
+	"ext_image_copy_capture_manager_v1":                    {},
+	"ext_output_image_capture_source_manager_v1":           {},
+	"ext_foreign_toplevel_image_capture_source_manager_v1": {},
+	"neferwl_image_capture_source_manager_v1":              {},
+	"neferwl_capture_exclusion_manager_v1":                 {},
 }
 
 const (

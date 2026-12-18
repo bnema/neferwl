@@ -112,7 +112,7 @@ neferwl pointer move 200 -50 click right
 - Absolute motion maps into the whole layout, or into one output when the tool binds it (`create_virtual_pointer_with_output`).
 - `ydotool` writes to `/dev/uinput` through `ydotoold` and does not use this protocol; prefer `neferwl pointer`.
 - Nothing is injected while the session is locked. Buttons a tool still held when it disconnects are released.
-- Flatpak and other sandboxed clients (those on a `wp_security_context_v1` socket) do not see the virtual pointer global.
+- Flatpak and other sandboxed clients (those on a `wp_security_context_v1` socket) do not see the virtual pointer global, nor any other privileged global (layer shell, session lock, capture, data control, foreign toplevels, output management, virtual keyboard, input method...).
 
 ### wayvnc
 
