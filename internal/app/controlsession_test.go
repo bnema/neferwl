@@ -80,8 +80,7 @@ func TestControlOptionsForGrants(t *testing.T) {
 	}
 }
 
-// Until the prompter exists, queued denials are logged at Debug with the
-// executable and the cap name, and the worker stops with its context.
+// Headless denials are logged at Debug with the executable and cap name.
 func TestLogDenials(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var out lockedBuffer
@@ -278,4 +277,35 @@ func TestControlEnabled(t *testing.T) {
 	if !drm.Control || drm.ControlKind != domain.KindDesktop {
 		t.Fatalf("the plan stays a desktop with control: %+v", drm)
 	}
+}
+
+func TestLogDenialsStopsOnClosedChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		denials := make(chan domain.PermissionDenial)
+		stopped := make(chan struct{})
+		logged := make(chan struct{}, 1)
+		go func() {
+			defer close(stopped)
+			logDenials(ctx, denials, zerowrap.New(zerowrap.Config{Level: "debug", Output: denialLogSignal(logged)}).WithField("component", "permissions"))
+		}()
+		close(denials)
+		select {
+		case <-stopped:
+		case <-logged:
+			t.Error("logger emitted a denial after the channel closed")
+		}
+	})
+}
+
+// denialLogSignal is an io.Writer that signals when a log entry is written.
+type denialLogSignal chan struct{}
+
+func (s denialLogSignal) Write(p []byte) (int, error) {
+	select {
+	case s <- struct{}{}:
+	default:
+	}
+	return len(p), nil
 }

@@ -567,7 +567,7 @@ func (s *Server) reportDenial(who ports.Peer, need, caps domain.Caps) {
 		return
 	}
 	select {
-	case s.denials <- domain.PermissionDenial{Exe: who.Exe, Cap: missing & -missing}:
+	case s.denials <- domain.PermissionDenial{Exe: who.Exe, Dev: who.Dev, Ino: who.Ino, Cap: missing & -missing}:
 	default:
 	}
 }
@@ -577,6 +577,9 @@ func (s *Server) reportDenial(who ports.Peer, need, caps domain.Caps) {
 // the caps of each action of its chain.
 func requestCaps(req request) domain.Caps {
 	need := opCaps(req)
+	if need == 0 {
+		return 0
+	}
 	if req.Until != nil {
 		need |= domain.CapRead
 	}

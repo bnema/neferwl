@@ -128,7 +128,7 @@ func (p *connPeer) access() (domain.Caps, ports.Peer) {
 		return 0, ports.Peer{PID: pid, ExeErr: errExeChanged}
 	}
 	peer := ports.Peer{PID: pid, Exe: exe.Path, Dev: exe.Dev, Ino: exe.Ino}
-	return p.permissions.Caps(peer), peer
+	return p.permissions.Caps(peer) & domain.CapsAll, peer
 }
 
 // peerCred returns the credentials SO_PEERCRED reports for conn.

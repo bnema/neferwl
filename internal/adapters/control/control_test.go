@@ -1079,6 +1079,7 @@ func TestDenialReportsLowestMissingCap(t *testing.T) {
 			r := newGrantsRigOpts(t, nil, opts)
 			r.setExe(exeReader)
 			r.grant(exeReader, tc.caps)
+			r.setIno(1234)
 			if tc.core {
 				go func() {
 					d := (<-r.out).(ports.ControlDo)
@@ -1091,7 +1092,7 @@ func TestDenialReportsLowestMissingCap(t *testing.T) {
 				r.forbidden(tc.line)
 			}
 			got := drainDenials(denials)
-			if want := []domain.PermissionDenial{{Exe: exeReader, Cap: tc.want}}; !reflect.DeepEqual(got, want) {
+			if want := []domain.PermissionDenial{{Exe: exeReader, Dev: 7, Ino: 1234, Cap: tc.want}}; !reflect.DeepEqual(got, want) {
 				t.Fatalf("denials = %+v, want %+v", got, want)
 			}
 		})
@@ -1191,4 +1192,21 @@ func TestDenialUnknownExeReportsNothing(t *testing.T) {
 			t.Fatalf("denials = %+v", got)
 		}
 	})
+}
+
+func TestWaylandOnlyPeerHasNoControlCaps(t *testing.T) {
+	r := newGrantsRig(t, nil)
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapKeyboard)
+	r.forbidden(`{"id":1,"op":"unknown"}`)
+}
+
+func TestUnknownOpWithUntilDoesNotReportDenial(t *testing.T) {
+	denials := make(chan domain.PermissionDenial, 1)
+	r := newGrantsRigOpts(t, nil, Options{Denials: denials})
+	r.setExe(exeReader)
+	r.forbidden(`{"id":1,"op":"unknown","until":"window-mapped app_id=foot"}`)
+	if got := drainDenials(denials); len(got) != 0 {
+		t.Fatalf("unknown op reported denials: %+v", got)
+	}
 }

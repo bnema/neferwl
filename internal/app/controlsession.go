@@ -40,14 +40,17 @@ func controlOptionsFor(plan core.BackendPlan, perms ports.Permissions, denials c
 	return base, nil
 }
 
-// logDenials logs each refusal the control server reports until ctx is done.
-// It stands in for the prompter, which will consume the channel instead.
+// logDenials logs refusals in headless sessions until the channel closes or
+// ctx is done. Desktop sessions use the permission prompter instead.
 func logDenials(ctx context.Context, denials <-chan domain.PermissionDenial, log zerowrap.Logger) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case d := <-denials:
+		case d, ok := <-denials:
+			if !ok {
+				return
+			}
 			log.Debug().Str("exe", d.Exe).Str("cap", strings.Join(d.Cap.Names(), ",")).Msg("permission denial queued")
 		}
 	}

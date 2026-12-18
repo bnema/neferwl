@@ -54,7 +54,7 @@ type session struct {
 	// socket, the D-Bus cast callers and the gated Wayland protocols read it.
 	permissions *permissions.Store
 	// denials carries the refusals the control server and the Wayland
-	// server report. Until a prompter consumes them, a worker only logs them.
+	// server report. Headless sessions log them; desktop sessions prompt.
 	denials chan domain.PermissionDenial
 	opts    Options
 	plan    core.BackendPlan
@@ -101,9 +101,9 @@ const (
 //
 // Invariant: wayland.New is the last fallible step. *wayland.Server has no
 // Close: its sockets are released only by Server.Run. Every later step
-// (control.Listen, statefile.Path, openXwayland, launcher.New, newCursors) degrades with a
-// warning or nil instead of failing. A failure releases the DRM backend,
-// keymap and Vulkan resources (abort).
+// (statefile.Path, openXwayland, launcher.New, newCursors) degrades with a
+// warning or nil instead of failing. A failure releases the control socket,
+// DRM backend, keymap and Vulkan resources (abort).
 func assembleSession(ctx context.Context, opts Options) (s *session, err error) {
 	overrides := opts.PlanOverrides
 	overrides.SizedHeads = len(opts.Sizes) > 0
@@ -210,6 +210,10 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 			s.cast.NotifyInventoryApplied(opts.castInventoryApplied)
 		}
 	}
+	controlPath, err := s.openControl()
+	if err != nil {
+		return s, err
+	}
 	if s.server, err = wayland.New(wayland.Options{
 		// Assembly opens the Display below, before any server/client runs.
 		X11Clients:    lateX11{&s.xdisplay},
@@ -233,9 +237,8 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	}
 	s.permissions.OnChange(s.server.PermissionsChanged)
 	s.childEnv = launcher.ChildEnv(os.Environ(), s.server.SocketName(), runtimeDir, xcursor.CursorSize())
-	controlPath, err := s.openControl()
-	if err != nil {
-		return s, err
+	if controlPath != "" {
+		s.childEnv = append(s.childEnv, childControlEnv(s.plan, controlPath, "")...)
 	}
 
 	statePath, serr := statefile.Path(runtimeDir, s.server.SocketName())
@@ -629,7 +632,6 @@ func (s *session) openControl() (string, error) {
 	} else {
 		s.p.routeControlCaptures()
 		s.control = listener
-		s.childEnv = append(s.childEnv, childControlEnv(s.plan, path, "")...)
 	}
 	if s.control == nil {
 		return "", nil
