@@ -1,0 +1,423 @@
+package launcher
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"bnema.dev/zerowrap"
+	"github.com/stretchr/testify/mock"
+
+	"github.com/bnema/neferwl/internal/adapters/clock"
+	"github.com/bnema/neferwl/internal/domain"
+)
+
+const (
+	testNotifySend = "/usr/bin/notify-send"
+	testPkexec     = "/usr/bin/pkexec"
+	// testExe sits in root-owned directories, so no writable warning.
+	testExe = "/usr/bin/neferwl-test-app"
+)
+
+var testEnv = []string{"PATH=/usr/bin", "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus"}
+
+// syncBuffer is an io.Writer safe for concurrent log writes.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// call is one recorded runner invocation.
+type call struct {
+	path string
+	args []string
+}
+
+// promptHarness runs a prompter over a mock runner inside a bubble.
+type promptHarness struct {
+	t       *testing.T
+	runner  *mockcommandRunner
+	log     *syncBuffer
+	denials chan domain.PermissionDenial
+	cancel  context.CancelFunc
+	done    chan error
+
+	mu    sync.Mutex
+	calls []call
+}
+
+// newPromptHarness starts Run; reply answers each runner call.
+func newPromptHarness(t *testing.T, reply func(ctx context.Context, h *promptHarness, path string, args []string) (string, int, error)) *promptHarness {
+	t.Helper()
+	h := &promptHarness{
+		t:       t,
+		runner:  newMockcommandRunner(t),
+		log:     &syncBuffer{},
+		denials: make(chan domain.PermissionDenial),
+		done:    make(chan error, 1),
+	}
+	h.runner.EXPECT().Run(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		func(ctx context.Context, path string, args, env []string) (string, int, error) {
+			if strings.Join(env, "\n") != strings.Join(testEnv, "\n") {
+				t.Errorf("env %q, want %q", env, testEnv)
+			}
+			h.mu.Lock()
+			h.calls = append(h.calls, call{path, append([]string(nil), args...)})
+			h.mu.Unlock()
+			return reply(ctx, h, path, args)
+		}).Maybe()
+	log := zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: h.log}).WithField("component", "launcher")
+	p := NewPermissionPrompter(log, clock.System{}, h.runner, testEnv)
+	ctx, cancel := context.WithCancel(t.Context())
+	h.cancel = cancel
+	go func() { h.done <- p.Run(ctx, h.denials) }()
+	return h
+}
+
+func (h *promptHarness) lookPath(name, path string, err error) {
+	h.runner.EXPECT().LookPath(name, testEnv).Return(path, err)
+}
+
+// deny sends a denial and waits until the prompter is idle again.
+func (h *promptHarness) deny(exe string, c domain.Caps) {
+	h.denials <- domain.PermissionDenial{Exe: exe, Cap: c}
+	synctest.Wait()
+}
+
+// stop ends Run and returns the recorded calls.
+func (h *promptHarness) stop() []call {
+	h.t.Helper()
+	close(h.denials)
+	h.cancel()
+	if err := <-h.done; err != nil {
+		h.t.Fatal(err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.calls
+}
+
+func answer(action string) func(context.Context, *promptHarness, string, []string) (string, int, error) {
+	return func(_ context.Context, _ *promptHarness, path string, args []string) (string, int, error) {
+		if path == testNotifySend && args[1] == "--wait" {
+			return action + "\n", 0, nil
+		}
+		return "", 0, nil
+	}
+}
+
+func promptArgv(summary, body string) []string {
+	return []string{"--app-name=neferwl", "--wait", "-A", "1h=Allow for 1 hour", "-A", "24h=Allow for 24 hours", "-A", "always=Always allow", "--", summary, body}
+}
+
+func plainArgv(summary, body string) []string {
+	return []string{"--app-name=neferwl", "--", summary, body}
+}
+
+func assertCalls(t *testing.T, got []call, want ...call) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("got %d calls %q, want %d %q", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i].path != want[i].path || strings.Join(got[i].args, "\x00") != strings.Join(want[i].args, "\x00") {
+			t.Fatalf("call %d: got %s %q, want %s %q", i, got[i].path, got[i].args, want[i].path, want[i].args)
+		}
+	}
+}
+
+func TestPermissionPromptGrants(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		flags  []string
+	}{
+		{"1h", []string{"--for", "1h"}},
+		{"24h", []string{"--for", "24h"}},
+		{"always", nil},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newPromptHarness(t, answer(tc.action))
+				h.lookPath("notify-send", testNotifySend, nil)
+				h.lookPath("pkexec", testPkexec, nil)
+				h.deny(testExe, domain.CapCapture)
+				grant := append(append([]string{"/usr/bin/neferwl", "permission", "add"}, tc.flags...), "--", testExe, "capture")
+				assertCalls(t, h.stop(),
+					call{testNotifySend, promptArgv("neferwl-test-app was blocked", testExe+" tried to use screen capture.")},
+					call{testPkexec, grant},
+				)
+			})
+		})
+	}
+}
+
+func TestPermissionPromptCapDescriptions(t *testing.T) {
+	for c, desc := range map[domain.Caps]string{
+		domain.CapCapture:     "screen capture",
+		domain.CapKeyboard:    "a virtual keyboard",
+		domain.CapPointer:     "a virtual pointer",
+		domain.CapInputMethod: "an input method",
+		domain.CapClipboard:   "the clipboard of every app",
+		domain.CapWindows:     "the list of windows and workspaces",
+		domain.CapOutputs:     "output configuration and power",
+		domain.CapRead:        "read compositor state",
+		domain.CapAct:         "control windows",
+	} {
+		t.Run(c.Names()[0], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newPromptHarness(t, answer(""))
+				h.lookPath("notify-send", testNotifySend, nil)
+				h.deny(testExe, c)
+				assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app was blocked", testExe+" tried to use "+desc+".")})
+			})
+		})
+	}
+}
+
+func TestPermissionPromptDedupe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer(""))
+		h.lookPath("notify-send", testNotifySend, nil)
+		h.deny(testExe, domain.CapCapture)
+		time.Sleep(9 * time.Minute)
+		h.deny(testExe, domain.CapCapture)
+		// Another cap or exe is a separate prompt.
+		h.deny(testExe, domain.CapKeyboard)
+		h.deny("/usr/bin/other", domain.CapCapture)
+		time.Sleep(time.Minute)
+		h.deny(testExe, domain.CapCapture)
+		prompt := promptArgv("neferwl-test-app was blocked", testExe+" tried to use screen capture.")
+		assertCalls(t, h.stop(),
+			call{testNotifySend, prompt},
+			call{testNotifySend, promptArgv("neferwl-test-app was blocked", testExe+" tried to use a virtual keyboard.")},
+			call{testNotifySend, promptArgv("other was blocked", "/usr/bin/other tried to use screen capture.")},
+			call{testNotifySend, prompt},
+		)
+	})
+}
+
+func TestPermissionPromptInFlightLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, func(ctx context.Context, _ *promptHarness, _ string, _ []string) (string, int, error) {
+			<-ctx.Done()
+			return "", -1, ctx.Err()
+		})
+		h.lookPath("notify-send", testNotifySend, nil)
+		for _, exe := range []string{"/usr/bin/a", "/usr/bin/b", "/usr/bin/c", "/usr/bin/d"} {
+			h.deny(exe, domain.CapCapture)
+		}
+		h.mu.Lock()
+		n := len(h.calls)
+		h.mu.Unlock()
+		if n != 3 {
+			t.Fatalf("%d prompts in flight, want 3", n)
+		}
+		if !strings.Contains(h.log.String(), "too many prompts shown") {
+			t.Fatalf("dropped denial not logged:\n%s", h.log)
+		}
+		if got := h.stop(); len(got) != 3 {
+			t.Fatalf("got %d calls, want 3", len(got))
+		}
+	})
+}
+
+// An unanswered prompt is killed after two minutes, freeing its slot.
+func TestPermissionPromptTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var ended time.Duration
+		h := newPromptHarness(t, func(ctx context.Context, h *promptHarness, _ string, _ []string) (string, int, error) {
+			<-ctx.Done()
+			h.mu.Lock()
+			ended = time.Since(start)
+			h.mu.Unlock()
+			return "", -1, errors.New("signal: killed")
+		})
+		h.lookPath("notify-send", testNotifySend, nil)
+		h.deny(testExe, domain.CapCapture)
+		time.Sleep(3 * time.Minute)
+		h.mu.Lock()
+		got := ended
+		h.mu.Unlock()
+		if got != 2*time.Minute {
+			t.Fatalf("prompt killed after %v, want 2m", got)
+		}
+		if !strings.Contains(h.log.String(), "permission prompt failed") {
+			t.Fatalf("timeout not logged:\n%s", h.log)
+		}
+		h.stop()
+	})
+}
+
+func TestPermissionPromptGrantFailures(t *testing.T) {
+	prompt := call{testNotifySend, promptArgv("neferwl-test-app was blocked", testExe+" tried to use screen capture.")}
+	grant := call{testPkexec, []string{"/usr/bin/neferwl", "permission", "add", "--", testExe, "capture"}}
+	fallback := call{testNotifySend, plainArgv("neferwl-test-app was blocked", "Could not grant: run sudo neferwl permission add -- "+testExe+" capture")}
+	for _, tc := range []struct {
+		name    string
+		code    int
+		err     error
+		missing bool
+		want    []call
+		warn    string
+	}{
+		{name: "dismissed auth", code: 126, want: []call{prompt, grant}},
+		{name: "not authorized", code: 127, want: []call{prompt, grant, fallback}, warn: `"exit_code":127`},
+		{name: "other", code: 1, want: []call{prompt, grant, fallback}, warn: `"exit_code":1`},
+		{name: "start error", code: -1, err: errors.New("exec failed"), want: []call{prompt, grant, fallback}, warn: "exec failed"},
+		{name: "pkexec missing", missing: true, want: []call{prompt, fallback}, warn: "pkexec not found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newPromptHarness(t, func(_ context.Context, _ *promptHarness, path string, args []string) (string, int, error) {
+					switch {
+					case path == testPkexec:
+						return "", tc.code, tc.err
+					case args[1] == "--wait":
+						return "always", 0, nil
+					}
+					return "", 0, nil
+				})
+				h.lookPath("notify-send", testNotifySend, nil)
+				if tc.missing {
+					h.lookPath("pkexec", "", errors.New("not found"))
+				} else {
+					h.lookPath("pkexec", testPkexec, nil)
+				}
+				h.deny(testExe, domain.CapCapture)
+				assertCalls(t, h.stop(), tc.want...)
+				logs := h.log.String()
+				if tc.warn == "" {
+					if strings.Contains(logs, `"level":"warn"`) {
+						t.Fatalf("unexpected warning:\n%s", logs)
+					}
+					return
+				}
+				if !strings.Contains(logs, `"level":"warn"`) || !strings.Contains(logs, tc.warn) {
+					t.Fatalf("missing warning with %q:\n%s", tc.warn, logs)
+				}
+			})
+		})
+	}
+}
+
+func TestPermissionPromptBadExe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer(""))
+		for _, exe := range []string{"", "relative/app", "/usr/bin/a\nb", "/usr/bin/a\x1bb", "/usr/bin/a\x7f"} {
+			h.deny(exe, domain.CapCapture)
+		}
+		assertCalls(t, h.stop())
+		if n := strings.Count(h.log.String(), "no prompt for this executable path"); n != 5 {
+			t.Fatalf("%d skips logged, want 5:\n%s", n, h.log)
+		}
+	})
+}
+
+func TestPermissionPromptNotGrantable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer("always"))
+		h.lookPath("notify-send", testNotifySend, nil)
+		h.deny(testExe, domain.CapInput)
+		h.deny(testExe, domain.CapAdmin)
+		assertCalls(t, h.stop(),
+			call{testNotifySend, plainArgv("neferwl-test-app was blocked", "Run: sudo neferwl permission add -- "+testExe+" read,act,input,admin")},
+			call{testNotifySend, plainArgv("neferwl-test-app was blocked", "Run: sudo neferwl permission add -- "+testExe+" admin")},
+		)
+	})
+}
+
+func TestPermissionPromptMarkup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer(""))
+		h.lookPath("notify-send", testNotifySend, nil)
+		long := "/usr/bin/" + strings.Repeat("é", 300)
+		h.deny("/usr/bin/a&<b>", domain.CapCapture)
+		h.deny(long, domain.CapCapture)
+		assertCalls(t, h.stop(),
+			call{testNotifySend, promptArgv("a&<b> was blocked", "/usr/bin/a&amp;&lt;b&gt; tried to use screen capture.")},
+			call{testNotifySend, promptArgv(strings.Repeat("é", 199)+"… was blocked", string([]rune(long)[:199])+"… tried to use screen capture.")},
+		)
+	})
+}
+
+func TestPermissionPromptWritableExe(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root owns the temporary directory")
+	}
+	exe := filepath.Join(t.TempDir(), "app")
+	if err := os.WriteFile(exe, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, func(_ context.Context, _ *promptHarness, path string, args []string) (string, int, error) {
+			if path == testPkexec {
+				return "", 1, nil
+			}
+			if args[1] == "--wait" {
+				return "1h", 0, nil
+			}
+			return "", 0, nil
+		})
+		h.lookPath("notify-send", testNotifySend, nil)
+		h.lookPath("pkexec", testPkexec, nil)
+		h.deny(exe, domain.CapCapture)
+		h.deny(exe, domain.CapAdmin)
+		warning := "\nWarning: your user can modify this file; any program you run could take this permission."
+		assertCalls(t, h.stop(),
+			call{testNotifySend, promptArgv("app was blocked", exe+" tried to use screen capture."+warning)},
+			call{testPkexec, []string{"/usr/bin/neferwl", "permission", "add", "--for", "1h", "--", exe, "capture"}},
+			call{testNotifySend, plainArgv("app was blocked", "Could not grant: run sudo neferwl permission add -- "+exe+" capture"+warning)},
+			call{testNotifySend, plainArgv("app was blocked", "Run: sudo neferwl permission add -- "+exe+" admin"+warning)},
+		)
+	})
+}
+
+func TestUserWritable(t *testing.T) {
+	if userWritable("/usr/bin/sh") || userWritable("/usr/bin/does-not-exist") {
+		t.Fatal("root-owned path reported writable")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root owns the temporary directory")
+	}
+	if !userWritable(filepath.Join(t.TempDir(), "missing")) {
+		t.Fatal("user-owned directory not reported writable")
+	}
+}
+
+func TestPermissionPromptNotifySendMissing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer(""))
+		h.runner.EXPECT().LookPath("notify-send", testEnv).Return("", errors.New("not found")).Once()
+		h.deny(testExe, domain.CapCapture)
+		h.deny(testExe, domain.CapKeyboard)
+		h.deny("/usr/bin/other", domain.CapCapture)
+		assertCalls(t, h.stop())
+		logs := h.log.String()
+		if n := strings.Count(logs, `"level":"warn"`); n != 1 {
+			t.Fatalf("%d warnings, want 1:\n%s", n, logs)
+		}
+		if n := strings.Count(logs, "prompts are disabled"); n != 2 {
+			t.Fatalf("%d disabled denials logged, want 2:\n%s", n, logs)
+		}
+	})
+}

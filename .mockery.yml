@@ -68,6 +68,13 @@ packages:
           dir: internal/adapters/seat
           pkgname: seat
           filename: disabler_mock_test.go
+  github.com/bnema/neferwl/internal/adapters/launcher:
+    interfaces:
+      commandRunner:
+        config:
+          dir: internal/adapters/launcher
+          pkgname: launcher
+          filename: command_runner_mock_test.go
   github.com/bnema/neferwl/internal/adapters/libinput:
     interfaces:
       deviceConfig:
