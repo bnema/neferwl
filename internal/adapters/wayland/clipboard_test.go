@@ -530,3 +530,45 @@ func TestDataControlRevocationFinishes(t *testing.T) {
 		t.Fatal("revoked source replaced the selection")
 	}
 }
+
+func TestDataControlRetainedOfferCannotReceive(t *testing.T) {
+	for _, reason := range []string{"device destroyed", "policy swapped", "device finished"} {
+		t.Run(reason, func(t *testing.T) {
+			s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+			a := newClipClient(t, s, dir, events)
+			a.focus(t, commands)
+			m := newControlClient(t, s, dir)
+			<-m.dev.offers // Initial empty selection, delivered by device's roundtrip.
+			src := a.copy(t)
+			dispatchUntil(t, m.c, func() bool { return len(m.dev.offers) > 0 })
+			offer := <-m.dev.offers
+			if offer == 0 {
+				t.Fatal("no clipboard offer")
+			}
+			if reason == "device destroyed" {
+				requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestDestroy)
+				roundtrip(t, m.c)
+			} else {
+				setPermissions(t, s, permStore(t, ""), reason == "device finished")
+			}
+			var fds [2]int
+			if err := unix.Pipe2(fds[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(fds[0]) }()
+			err := wireRequest(m.c, offer, uint16(extdatacontrol.ExtDataControlOfferV1RequestReceive), []int{fds[1]}, "text/plain")
+			_ = unix.Close(fds[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			roundtrip(t, m.c, a.c)
+			if len(src.sends) != 0 {
+				t.Fatal("retained offer requested data from the source")
+			}
+			var buf [1]byte
+			if n, err := unix.Read(fds[0], buf[:]); n != 0 || err != nil {
+				t.Fatalf("refused receive must close its fd: read = %d, %v", n, err)
+			}
+		})
+	}
+}

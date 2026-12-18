@@ -491,6 +491,7 @@ func (m controlManager) GetDataDevice(r *extdatacontrol.ExtDataControlManagerV1,
 	if err != nil {
 		return
 	}
+	res.OnDestroy = func() { dev.dead = true }
 	finish := func() {
 		dev.finished = true
 		res.SendFinished()
@@ -535,6 +536,7 @@ func (controlSource) Destroy(*extdatacontrol.ExtDataControlSourceV1) {}
 type controlDevice struct {
 	server   *Server
 	finished bool
+	dead     bool // Shared by all offers, which can outlive the device resource.
 }
 
 func (d *controlDevice) SetSelection(r *extdatacontrol.ExtDataControlDeviceV1, res *extdatacontrol.ExtDataControlSourceV1) {
@@ -582,9 +584,9 @@ type controlOffer struct {
 	src    *clipSource
 }
 
-// Receive reads an offer; one of a finished device reads nothing.
-func (o controlOffer) Receive(_ *extdatacontrol.ExtDataControlOfferV1, mime string, fd int) {
-	if o.dev.finished {
+// Receive reads only for a live, authorized device.
+func (o controlOffer) Receive(r *extdatacontrol.ExtDataControlOfferV1, mime string, fd int) {
+	if o.dev.dead || o.dev.finished || !o.server.mayUseCached(r.Client(), domain.CapClipboard) {
 		logging.CloseFD(o.server.log, fd, "clipboard pipe")
 		return
 	}
