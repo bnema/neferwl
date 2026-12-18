@@ -84,6 +84,7 @@ nfpms:
       - xdg-desktop-portal-gnome
       - pipewire
       - polkitd
+      - pkexec
       - libnotify-bin
     scripts:
       postinstall: packaging/deb/postinst
