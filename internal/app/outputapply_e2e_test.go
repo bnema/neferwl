@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,10 +25,12 @@ func TestHeadlessOutputManagementEndToEnd(t *testing.T) {
 	runtime := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	scenes := make(chan []domain.Scene, 64)
+	// The test's own output-management client must be granted outputs.
+	permsPath := writePermissions(t, permissionLine(selfExe(t), domain.CapOutputs))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, Config: config.Defaults(), PlanOverrides: noTerminal(), Sizes: [][2]int{{640, 480}}, testScenes: scenes})
+		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, Config: config.Defaults(), PlanOverrides: noTerminal(), Sizes: [][2]int{{640, 480}}, testScenes: scenes, permissionsPath: permsPath, permissionsOwner: uint32(os.Getuid())})
 	}()
 	// A stuck loop never answers the client: the watchdog stops the app,
 	// which closes the socket, so a blocked Roundtrip fails instead of hanging.

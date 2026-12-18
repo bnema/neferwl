@@ -2,6 +2,7 @@ package wayland
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/bnema/neferwl/internal/domain"
@@ -21,17 +22,28 @@ type outputManager struct {
 	res     *wlr.ZwlrOutputManagerV1
 	heads   map[string]*managementHead
 	stopped bool
+	// revoked: the client lost CapOutputs; its configurations are cancelled.
+	revoked bool
 	places  map[string]domain.OutputPlacement
 }
 
+// registerOutputManagement advertises wlr-output-management to every
+// client; only a client holding CapOutputs (mayUse, permission.go) gets a
+// live manager: any other one gets finished at bind and no head. A client
+// whose grant goes is finished (revalidateOutputManagers).
 func registerOutputManagement(d *server.Display, s *Server) error {
-	return wlr.NewZwlrOutputManagerV1Global(d, 4, func(c server.Client, v, id uint32) {
+	if err := wlr.NewZwlrOutputManagerV1Global(d, 4, func(c server.Client, v, id uint32) {
 		m := &outputManager{s: s, heads: map[string]*managementHead{}, places: map[string]domain.OutputPlacement{}}
 		res, err := wlr.NewZwlrOutputManagerV1(c, int32(v), id, m)
 		if err != nil {
 			return
 		}
 		m.res = res
+		if !s.mayUse(c, domain.CapOutputs) {
+			// Refused: finished at once, never listed, no head.
+			m.finish()
+			return
+		}
 		s.outputManagers = append(s.outputManagers, m)
 		res.OnDestroy = func() { s.outputManagers = removeItem(s.outputManagers, m) }
 		for _, h := range s.outputHeads.Heads {
@@ -39,12 +51,36 @@ func registerOutputManagement(d *server.Display, s *Server) error {
 		}
 		m.update()
 		res.SendDone(s.managementSerial)
-	})
+	}); err != nil {
+		return err
+	}
+	s.onPermissionWatch(s.revalidateOutputManagers)
+	return nil
 }
-func (m *outputManager) Stop(_ *wlr.ZwlrOutputManagerV1) {
+func (m *outputManager) Stop(_ *wlr.ZwlrOutputManagerV1) { m.finish() }
+
+// finish ends the manager: it stops, sends finished, and the server
+// destroys it.
+func (m *outputManager) finish() {
 	m.stopped = true
 	m.res.SendFinished()
 	m.res.Destroy()
+}
+
+// revalidateOutputManagers finishes the manager of every client that no
+// longer holds CapOutputs after a policy change, then removes it from
+// Server.outputManagers. Its configurations then apply nothing: a revoked
+// manager's are cancelled (outputConfiguration.submit). Display goroutine
+// only (onPermissionWatch).
+func (s *Server) revalidateOutputManagers() {
+	for _, m := range slices.Clone(s.outputManagers) {
+		if m.stopped || !m.res.Alive() || s.mayUse(m.res.Client(), domain.CapOutputs) {
+			continue
+		}
+		m.revoked = true
+		m.finish()
+		s.outputManagers = removeItem(s.outputManagers, m)
+	}
 }
 func (m *outputManager) CreateConfiguration(r *wlr.ZwlrOutputManagerV1, id, serial uint32) {
 	c := &outputConfiguration{manager: m, heads: map[string]*headConfiguration{}, serial: serial}

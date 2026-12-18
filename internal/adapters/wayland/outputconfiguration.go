@@ -77,7 +77,7 @@ func (c *outputConfiguration) submit(r *wlr.ZwlrOutputConfigurationV1, test bool
 		return
 	}
 	c.used = true
-	if c.manager.s.managementSerial != c.serial {
+	if c.manager.revoked || c.manager.s.managementSerial != c.serial {
 		c.cancelled = true
 		r.SendCancelled()
 		return

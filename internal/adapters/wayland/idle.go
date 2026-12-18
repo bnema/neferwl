@@ -8,6 +8,7 @@ import (
 	"github.com/bnema/go-wayland-bindings/server/extidlenotify"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/go-wayland-bindings/server/wlroutputpowermanagement"
+	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )
 
@@ -41,9 +42,32 @@ func registerIdle(d *server.Display, s *Server) error {
 	}); err != nil {
 		return err
 	}
-	return wlroutputpowermanagement.NewZwlrOutputPowerManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
+	if err := wlroutputpowermanagement.NewZwlrOutputPowerManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
 		_, _ = wlroutputpowermanagement.NewZwlrOutputPowerManagerV1(c, int32(v), id, powerManager{s})
-	})
+	}); err != nil {
+		return err
+	}
+	s.onPermissionWatch(s.revalidateOutputPowers)
+	return nil
+}
+
+// revalidateOutputPowers fails every output power object whose client no
+// longer holds CapOutputs after a policy change: like the object of a gone
+// output, it is inert from then on. Display goroutine only
+// (onPermissionWatch).
+func (s *Server) revalidateOutputPowers() {
+	kept := s.powers[:0]
+	for _, p := range s.powers {
+		if !p.res.Alive() || s.mayUse(p.res.Client(), domain.CapOutputs) {
+			kept = append(kept, p)
+			continue
+		}
+		p.res.SendFailed()
+		p.res.OnDestroy = nil
+		p.output = ""
+	}
+	clear(s.powers[len(kept):])
+	s.powers = kept
 }
 
 type idleNotifier struct{ server *Server }
@@ -191,8 +215,9 @@ func (m powerManager) GetOutputPower(r *wlroutputpowermanagement.ZwlrOutputPower
 		return
 	}
 	p.res = res
-	if o == nil {
-		// Unplugged or unknown: the object is inert.
+	if o == nil || !s.mayUse(r.Client(), domain.CapOutputs) {
+		// Unplugged or unknown output, or a client without CapOutputs
+		// (mayUse, permission.go): the object is inert.
 		res.SendFailed()
 		return
 	}

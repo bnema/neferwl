@@ -9,6 +9,7 @@ import (
 	extlist "github.com/bnema/go-wayland-bindings/server/extforeigntoplevellist"
 	extws "github.com/bnema/go-wayland-bindings/server/extworkspace"
 	wlrtop "github.com/bnema/go-wayland-bindings/server/wlrforeigntoplevelmanagement"
+	wlrout "github.com/bnema/go-wayland-bindings/server/wlroutputmanagement"
 	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
@@ -50,6 +51,17 @@ var gatedManagers = []gatedManager{
 			}
 		},
 		listed: func(s *Server) int { return len(s.workspaceManagers) },
+	},
+	{
+		iface: "zwlr_output_manager_v1", version: 4, cap: domain.CapOutputs,
+		announce: wlrout.ZwlrOutputManagerV1EventHead, finished: wlrout.ZwlrOutputManagerV1EventFinished,
+		seed: func(t *testing.T, s *Server, _ *wlturbo.Display, _ <-chan ports.ClientEvent) {
+			t.Helper()
+			if !s.display.Do(func() { s.setOutputHeads(testHead()) }) {
+				t.Fatal("display stopped")
+			}
+		},
+		listed: func(s *Server) int { return len(s.outputManagers) },
 	},
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/bnema/go-wayland-bindings/server/idleinhibit"
 	"github.com/bnema/go-wayland-bindings/server/wlroutputpowermanagement"
 	"github.com/bnema/neferwl/internal/adapters/logging"
+	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
 	"github.com/stretchr/testify/mock"
@@ -186,10 +187,17 @@ func TestBusIdleInhibition(t *testing.T) {
 	}
 }
 
+// outputPowerServer is contentServer with CapOutputs granted to the test
+// binary, so its clients may control output power.
+func outputPowerServer(t *testing.T) (*Server, chan ports.ClientEvent, chan ports.ClientCommand, <-chan domain.SurfaceContent, string) {
+	t.Helper()
+	return contentServerWith(t, Options{Permissions: allowAllForTest(t, domain.CapOutputs)}, logging.For(context.Background(), "wayland"))
+}
+
 // An output power object reports the mode, turns set_mode into a core
 // event, hears core's decision, and fails when its output goes.
 func TestOutputPower(t *testing.T) {
-	s, events, commands, _, dir := contentServer(t)
+	s, events, commands, _, dir := outputPowerServer(t)
 	c := protocolClient(t, s, dir)
 	output := bindProtocol(t, c, "wl_output")
 	registerProtocol(t, c, output)
@@ -329,7 +337,7 @@ func TestIdleShortTimeout(t *testing.T) {
 
 // An unknown mode is a protocol error.
 func TestOutputPowerInvalidMode(t *testing.T) {
-	s, _, _, _, dir := contentServer(t)
+	s, _, _, _, dir := outputPowerServer(t)
 	c := protocolClient(t, s, dir)
 	output := bindProtocol(t, c, "wl_output")
 	registerProtocol(t, c, output)

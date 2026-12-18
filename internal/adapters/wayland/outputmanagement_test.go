@@ -80,7 +80,7 @@ func outputTestServer(t *testing.T) (*Server, chan domain.OutputHeads, chan doma
 	heads := make(chan domain.OutputHeads, 8)
 	applies := make(chan domain.OutputApply, 8)
 	replies := make(chan domain.OutputApplied, 8)
-	s, err := New(Options{RuntimeDir: dir}, Channels{OutputHeads: heads, OutputApply: applies, OutputApplied: replies}, logging.For(context.Background(), "wayland"))
+	s, err := New(Options{RuntimeDir: dir, Permissions: allowAllForTest(t, domain.CapOutputs)}, Channels{OutputHeads: heads, OutputApply: applies, OutputApplied: replies}, logging.For(context.Background(), "wayland"))
 	if err != nil {
 		t.Fatal(err)
 	}
