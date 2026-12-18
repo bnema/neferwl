@@ -13,7 +13,6 @@ import (
 	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/go-wayland-bindings/server/xdgshell"
 	"github.com/bnema/neferwl/internal/adapters/clock"
-	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
@@ -624,18 +623,6 @@ func (m *imeApp) again(t *testing.T) *imeApp {
 	return &imeApp{c: m.c, im: im, log: log}
 }
 
-// setPermissions puts store in force and runs the revalidators, as a policy
-// swap does.
-func setPermissions(t *testing.T, s *Server, store *permissions.Store) {
-	t.Helper()
-	if !s.display.Do(func() {
-		s.permissions = store
-		s.onPermissionsChanged()
-	}) {
-		t.Fatal("display stopped")
-	}
-}
-
 // A client without CapInputMethod gets unavailable and never takes the slot;
 // its requests do nothing. A grant given later applies to its next input
 // method, which takes the slot.
@@ -661,7 +648,7 @@ func TestInputMethodDenied(t *testing.T) {
 		}
 	})
 
-	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod))
+	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod), true)
 	expectEvents(t, "denied after the grant", denied.log.take())
 	allowed := denied.again(t)
 	expectEvents(t, "allowed", allowed.log.take(), "activate", `surrounding_text "hello" 5 5`, "text_change_cause 0", "content_type 2 0", "done")
@@ -672,7 +659,7 @@ func TestInputMethodDenied(t *testing.T) {
 func TestInputMethodRevocationFreesSlot(t *testing.T) {
 	for name, revoke := range map[string]func(t *testing.T, s *Server){
 		"policy change": func(t *testing.T, s *Server) {
-			setPermissions(t, s, allowAllForTest(t, domain.CapCapture))
+			setPermissions(t, s, allowAllForTest(t, domain.CapCapture), true)
 		},
 		"grant expired": func(t *testing.T, s *Server) {
 			until := time.Now().Add(time.Hour)

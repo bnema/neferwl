@@ -427,7 +427,7 @@ func TestDataControlDeniedDevice(t *testing.T) {
 		t.Fatalf("denied device got %d selections", len(m.dev.offers))
 	}
 
-	setPermissions(t, s, allowAllForTest(t, domain.CapClipboard))
+	setPermissions(t, s, allowAllForTest(t, domain.CapClipboard), true)
 	roundtrip(t, m.c)
 	if len(m.dev.offers) != 0 || m.dev.finished != 1 {
 		t.Fatal("the grant changed the denied device")
@@ -493,7 +493,7 @@ func TestDataControlRevocationFinishes(t *testing.T) {
 	src := m.source(t)
 	roundtrip(t, m.c)
 
-	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod))
+	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod), true)
 	dispatchUntil(t, m.c, func() bool { return m.dev.finished > 0 })
 	s.display.Do(func() {
 		for _, d := range s.clipDevices {
@@ -513,7 +513,7 @@ func TestDataControlRevocationFinishes(t *testing.T) {
 	}
 	// The revoked client's source cannot be set, even once the grant is back
 	// and from a new device.
-	setPermissions(t, s, allowAllForTest(t, domain.CapClipboard))
+	setPermissions(t, s, allowAllForTest(t, domain.CapClipboard), true)
 	if m.dev.finished != 1 {
 		t.Fatalf("finished %d times", m.dev.finished)
 	}
