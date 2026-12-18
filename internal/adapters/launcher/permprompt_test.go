@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,7 +101,7 @@ func (h *promptHarness) lookPath(name, path string, err error) {
 
 // deny sends a denial and waits until the prompter is idle again.
 func (h *promptHarness) deny(exe string, c domain.Caps) {
-	h.denials <- domain.PermissionDenial{Exe: exe, Cap: c}
+	h.denials <- domain.PermissionDenial{Exe: exe, Dev: 1, Ino: 2, Cap: c}
 	synctest.Wait()
 }
 
@@ -161,6 +162,8 @@ func TestPermissionPromptGrants(t *testing.T) {
 				h.lookPath("notify-send", testNotifySend, nil)
 				h.lookPath("pkexec", testPkexec, nil)
 				h.deny(testExe, domain.CapCapture)
+				<-time.After(promptGroupWindow)
+				synctest.Wait()
 				grant := append(append([]string{"/usr/bin/neferwl", "permission", "add"}, tc.flags...), "--", testExe, "capture")
 				assertCalls(t, h.stop(),
 					call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: screen capture.")},
@@ -188,6 +191,8 @@ func TestPermissionPromptCapDescriptions(t *testing.T) {
 				h := newPromptHarness(t, answer(""))
 				h.lookPath("notify-send", testNotifySend, nil)
 				h.deny(testExe, c)
+				<-time.After(promptGroupWindow)
+				synctest.Wait()
 				assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: " + desc + ".")})
 			})
 		})
@@ -199,20 +204,20 @@ func TestPermissionPromptDedupe(t *testing.T) {
 		h := newPromptHarness(t, answer(""))
 		h.lookPath("notify-send", testNotifySend, nil)
 		h.deny(testExe, domain.CapCapture)
-		time.Sleep(9 * time.Minute)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		h.deny(testExe, domain.CapKeyboard) // same identity, different cap
+		h.denials <- domain.PermissionDenial{Exe: testExe, Dev: 1, Ino: 3, Cap: domain.CapKeyboard}
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		<-time.After(promptDedupe - promptGroupWindow)
 		h.deny(testExe, domain.CapCapture)
-		// Another cap or exe is a separate prompt.
-		h.deny(testExe, domain.CapKeyboard)
-		h.deny("/usr/bin/other", domain.CapCapture)
-		time.Sleep(time.Minute)
-		h.deny(testExe, domain.CapCapture)
-		prompt := promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: screen capture.")
-		assertCalls(t, h.stop(),
-			call{testNotifySend, prompt},
-			call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: type as a virtual keyboard.")},
-			call{testNotifySend, promptArgv("other (/usr/bin/other) was denied access to: screen capture.")},
-			call{testNotifySend, prompt},
-		)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		capture := promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")
+		assertCalls(t, h.stop(), call{testNotifySend, capture},
+			call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: type as a virtual keyboard.")},
+			call{testNotifySend, capture})
 	})
 }
 
@@ -225,6 +230,8 @@ func TestPermissionPromptInFlightLimit(t *testing.T) {
 		h.lookPath("notify-send", testNotifySend, nil)
 		for _, exe := range []string{"/usr/bin/a", "/usr/bin/b", "/usr/bin/c", "/usr/bin/d"} {
 			h.deny(exe, domain.CapCapture)
+			<-time.After(promptGroupWindow)
+			synctest.Wait()
 		}
 		h.mu.Lock()
 		n := len(h.calls)
@@ -255,12 +262,14 @@ func TestPermissionPromptTimeout(t *testing.T) {
 		})
 		h.lookPath("notify-send", testNotifySend, nil)
 		h.deny(testExe, domain.CapCapture)
-		time.Sleep(3 * time.Minute)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		<-time.After(3 * time.Minute)
 		h.mu.Lock()
 		got := ended
 		h.mu.Unlock()
-		if got != 2*time.Minute {
-			t.Fatalf("prompt killed after %v, want 2m", got)
+		if got != promptGroupWindow+2*time.Minute {
+			t.Fatalf("prompt killed after %v, want 2m plus grouping window", got)
 		}
 		if !strings.Contains(h.log.String(), "permission prompt failed") {
 			t.Fatalf("timeout not logged:\n%s", h.log)
@@ -305,6 +314,8 @@ func TestPermissionPromptGrantFailures(t *testing.T) {
 					h.lookPath("pkexec", testPkexec, nil)
 				}
 				h.deny(testExe, domain.CapCapture)
+				<-time.After(promptGroupWindow)
+				synctest.Wait()
 				assertCalls(t, h.stop(), tc.want...)
 				logs := h.log.String()
 				if tc.warn == "" {
@@ -327,6 +338,8 @@ func TestPermissionPromptBadExe(t *testing.T) {
 		for _, exe := range []string{"", "relative/app", "/usr/bin/a\nb", "/usr/bin/a\x1bb", "/usr/bin/a\x7f", "/usr/bin/a\xff", "/usr/bin/a\u202eb", "/usr/bin/a\u200bb"} {
 			h.deny(exe, domain.CapCapture)
 		}
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
 		assertCalls(t, h.stop())
 		if n := strings.Count(h.log.String(), "no prompt for this executable path"); n != 8 {
 			t.Fatalf("%d skips logged, want 8:\n%s", n, h.log)
@@ -339,10 +352,14 @@ func TestPermissionPromptNotGrantable(t *testing.T) {
 		h := newPromptHarness(t, answer("always"))
 		h.lookPath("notify-send", testNotifySend, nil)
 		h.deny(testExe, domain.CapInput)
-		h.deny(testExe, domain.CapAdmin)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		h.deny("/usr/bin/other", domain.CapAdmin)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
 		assertCalls(t, h.stop(),
 			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + testExe + "' 'input,admin'")},
-			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + testExe + "' 'admin'")},
+			call{testNotifySend, plainArgv("other (/usr/bin/other) was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '/usr/bin/other' 'admin'")},
 		)
 	})
 }
@@ -353,7 +370,11 @@ func TestPermissionPromptMarkup(t *testing.T) {
 		h.lookPath("notify-send", testNotifySend, nil)
 		long := "/usr/bin/" + strings.Repeat("é", 300)
 		h.deny(`/usr/bin/a\074&<b>`, domain.CapCapture)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
 		h.deny(long, domain.CapCapture)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
 		assertCalls(t, h.stop(),
 			call{testNotifySend, promptArgv(`a\\074&amp;&lt;b&gt; (/usr/bin/a\\074&amp;&lt;b&gt;) was denied access to: screen capture.`)},
 			call{testNotifySend, plainArgv("Path too long to display safely; use `sudo neferwl permission add` in a terminal.")},
@@ -382,13 +403,13 @@ func TestPermissionPromptWritableExe(t *testing.T) {
 		h.lookPath("notify-send", testNotifySend, nil)
 		h.lookPath("pkexec", testPkexec, nil)
 		h.deny(exe, domain.CapCapture)
-		h.deny(exe, domain.CapAdmin)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
 		warning := "\nWarning: your user can modify this file; any program you run could take this permission."
 		assertCalls(t, h.stop(),
 			call{testNotifySend, promptArgv("app (" + exe + ")" + " was denied access to: screen capture." + warning)},
 			call{testPkexec, []string{"/usr/bin/neferwl", "permission", "add", "--for", "1h", "--", exe, "capture"}},
 			call{testNotifySend, plainArgv("app (" + exe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--' '" + exe + "' 'capture'" + warning)},
-			call{testNotifySend, plainArgv("app (" + exe + ") was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + exe + "' 'admin'" + warning)},
 		)
 	})
 }
@@ -410,8 +431,14 @@ func TestPermissionPromptNotifySendMissing(t *testing.T) {
 		h := newPromptHarness(t, answer(""))
 		h.runner.EXPECT().LookPath("notify-send", testEnv).Return("", errors.New("not found")).Once()
 		h.deny(testExe, domain.CapCapture)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
 		h.deny(testExe, domain.CapKeyboard)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
 		h.deny("/usr/bin/other", domain.CapCapture)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
 		assertCalls(t, h.stop())
 		logs := h.log.String()
 		if n := strings.Count(logs, `"level":"warn"`); n != 1 {
@@ -429,6 +456,8 @@ func TestPermissionPromptTimedFallbackQuotesArgv(t *testing.T) {
 		h.lookPath("notify-send", testNotifySend, nil)
 		h.lookPath("pkexec", "", errors.New("not found"))
 		h.deny(`/usr/bin/a '$(not-a-command);\074<&`, domain.CapCapture)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
 		assertCalls(t, h.stop(),
 			call{testNotifySend, promptArgv(`a '$(not-a-command);\\074&lt;&amp; (/usr/bin/a '$(not-a-command);\\074&lt;&amp;) was denied access to: screen capture.`)},
 			call{testNotifySend, plainArgv(`a '$(not-a-command);\\074&lt;&amp; (/usr/bin/a '$(not-a-command);\\074&lt;&amp;) was blocked.` + "\n" +
@@ -466,4 +495,81 @@ func TestPermissionPromptPolkitPolicy(t *testing.T) {
 	if values["org.freedesktop.policykit.exec.argv1"] != "permission" || values["org.freedesktop.policykit.exec.path"] != "/usr/bin/neferwl" {
 		t.Fatalf("unexpected polkit annotations: %v", values)
 	}
+}
+
+func TestPermissionPromptGroupsDenials(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, func(_ context.Context, _ *promptHarness, path string, args []string) (string, int, error) {
+			if path == testPkexec {
+				return "", 1, nil
+			}
+			if args[1] == "--wait" {
+				return "1h", 0, nil
+			}
+			return "", 0, nil
+		})
+		h.lookPath("notify-send", testNotifySend, nil)
+		h.lookPath("pkexec", testPkexec, nil)
+		h.deny(testExe, domain.CapKeyboard)
+		<-time.After(2 * time.Second)
+		h.deny(testExe, domain.CapCapture)
+		h.deny(testExe, domain.CapKeyboard)
+		h.deny(testExe, domain.CapInput)
+		assertCalls(t, h.calls)
+		<-time.After(time.Second)
+		synctest.Wait()
+		assertCalls(t, h.stop(),
+			call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to:\n• screen capture\n• type as a virtual keyboard\nFor other denied permissions, run: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + testExe + "' 'input,admin'")},
+			call{testPkexec, []string{neferwlBin, "permission", "add", "--for", "1h", "--", testExe, "capture,keyboard"}},
+			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--' '" + testExe + "' 'capture,keyboard'")},
+		)
+	})
+}
+
+func TestPermissionPromptSkipsZeroIdentity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer(""))
+		h.denials <- domain.PermissionDenial{Exe: testExe, Dev: 1, Cap: domain.CapCapture}
+		h.denials <- domain.PermissionDenial{Exe: testExe, Ino: 2, Cap: domain.CapCapture}
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		assertCalls(t, h.stop())
+		if n := strings.Count(h.log.String(), "no prompt without executable identity"); n != 2 {
+			t.Fatalf("got %d skips, want 2", n)
+		}
+	})
+}
+
+func TestPermissionPromptHistoryEvictsOldest(t *testing.T) {
+	var h promptHistory
+	now := time.Unix(100, 0)
+	for ino := uint64(1); ino <= 257; ino++ {
+		h.record(promptKey{testExe, 1, ino}, now)
+	}
+	if len(h.shown) != 256 || h.recent(promptKey{testExe, 1, 1}, now) || !h.recent(promptKey{testExe, 1, 2}, now) || !h.recent(promptKey{testExe, 1, 257}, now) {
+		t.Fatal("history did not retain the newest 256 identities")
+	}
+}
+
+func TestPermissionPromptRateLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer(""))
+		h.lookPath("notify-send", testNotifySend, nil)
+		for i := range 7 {
+			h.deny(fmt.Sprintf("/usr/bin/test-%d", i), domain.CapCapture)
+			<-time.After(promptGroupWindow)
+			synctest.Wait()
+		}
+		if n := len(h.calls); n != 6 {
+			t.Fatalf("got %d prompts, want 6", n)
+		}
+		// Retry the dropped key exactly one minute after the first prompt.
+		<-time.After(time.Minute - 7*promptGroupWindow)
+		h.deny("/usr/bin/test-6", domain.CapCapture)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		if got := h.stop(); len(got) != 7 || !strings.Contains(got[6].args[len(got[6].args)-1], "/usr/bin/test-6") {
+			t.Fatalf("dropped key was not retried after rate window: %v", got)
+		}
+	})
 }
