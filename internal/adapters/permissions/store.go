@@ -25,9 +25,9 @@ import (
 const DefaultPath = "/etc/neferwl/permissions"
 
 // wallCheckInterval is how often Run compares the wall clock with the next
-// expiry. Timers run on the monotonic clock, which stops during suspend, so
-// a grant must not outlive its wall-clock end by a whole suspend.
-const wallCheckInterval = 60 * time.Second
+// expiry as a fallback for wall-clock jumps and suspend. The monotonic timer
+// cannot detect either; polling bounds the additional detection delay.
+const wallCheckInterval = 10 * time.Second
 
 // missingFix tells the user how to create the file.
 const missingFix = "sudo neferwl permission add -- <exe> <caps>, or reinstall the package"
@@ -66,16 +66,6 @@ func load(path string, owner uint32) (p *Policy, err error) {
 	return Parse(f)
 }
 
-// clone returns a new *Policy with the same rules. Policies are immutable, so
-// the rules are shared; only the pointer differs, which tells holders of the
-// old one that the policy in force changed (a grant expired).
-func (p *Policy) clone() *Policy {
-	if p == nil {
-		return nil
-	}
-	return &Policy{rules: p.rules}
-}
-
 // equal reports whether p and o hold the same rules; two nil policies are
 // equal.
 func (p *Policy) equal(o *Policy) bool {
@@ -96,10 +86,10 @@ type Store struct {
 	clock ports.Clock
 	log   zerowrap.Logger
 	cur   atomic.Pointer[Policy]
-	// mu orders pointer swaps with checked, and guards callbacks.
+	// mu orders pointer swaps and guards tombstones and callbacks.
 	mu sync.Mutex
-	// checked is the time the policy in force was last judged for expiry.
-	checked   time.Time
+	// expired remembers grants that must not revive after a clock correction.
+	expired   map[grantEnd]struct{}
 	callbacks []func()
 	// rearm tells the expiry loop that a reload swapped the policy.
 	rearm chan struct{}
@@ -166,7 +156,7 @@ func (s *Store) Caps(peer ports.Peer) domain.Caps {
 		return 0
 	}
 	path := filepath.Clean(peer.Exe)
-	if r, ok := p.rules[path]; !ok || !r.active(now) {
+	if r, ok := p.rules[path]; !ok || r.caps == 0 || !r.active(now) {
 		return 0
 	}
 	// Listed and in force: the identity check refused. Say why, once.
@@ -200,22 +190,65 @@ func (s *Store) warnKeyed(key, path, msg string, err ...error) {
 	e.Msg(msg)
 }
 
-// swap puts p in force, judged for expiry at now, and runs the callbacks.
-func (s *Store) swap(p *Policy, now time.Time) {
+type grantEnd struct {
+	exe   string
+	until time.Time
+}
+
+// pruneLocked clears expired grants without losing their listing metadata.
+// Published policy snapshots are immutable.
+func (s *Store) pruneLocked(p *Policy, now time.Time) (*Policy, []string) {
+	if p == nil {
+		return nil, nil
+	}
+	out := p
+	var expired []string
+	for exe, r := range p.rules {
+		if r.until.IsZero() || r.caps == 0 {
+			continue
+		}
+		key := grantEnd{exe, r.until.UTC()}
+		_, dead := s.expired[key]
+		if !dead && r.until.After(now) {
+			continue
+		}
+		if !dead {
+			if s.expired == nil {
+				s.expired = make(map[grantEnd]struct{})
+			}
+			s.expired[key] = struct{}{}
+			expired = append(expired, exe)
+		}
+		if out == p {
+			out = &Policy{rules: maps.Clone(p.rules)}
+		}
+		r.caps = 0
+		out.rules[exe] = r
+	}
+	return out, expired
+}
+
+// publishLocked puts p in force and returns the callbacks to run unlocked.
+func (s *Store) publishLocked(p *Policy) []func() {
+	s.cur.Store(p)
+	select {
+	case s.rearm <- struct{}{}:
+	default:
+	}
+	return slices.Clone(s.callbacks)
+}
+
+func (s *Store) invalidate() {
 	s.mu.Lock()
-	callbacks := s.swapLocked(p, now)
+	var callbacks []func()
+	if s.cur.Load() != nil {
+		s.pruneLocked(s.cur.Load(), s.clock.Now())
+		callbacks = s.publishLocked(nil)
+	}
 	s.mu.Unlock()
 	for _, f := range callbacks {
 		f()
 	}
-}
-
-// swapLocked is swap under s.mu; it returns the callbacks to run once s.mu
-// is released.
-func (s *Store) swapLocked(p *Policy, now time.Time) []func() {
-	s.cur.Store(p)
-	s.checked = now
-	return slices.Clone(s.callbacks)
 }
 
 // reload loads the file and logs the outcome. With quiet set it neither swaps
@@ -231,13 +264,18 @@ func (s *Store) reload(startup, quiet bool) {
 		}()
 	}
 	p, err := load(s.path, s.owner)
+	s.mu.Lock()
+	now := s.clock.Now()
+	s.pruneLocked(s.cur.Load(), now)
+	p, _ = s.pruneLocked(p, now)
 	if quiet && s.cur.Load().equal(p) {
+		s.mu.Unlock()
 		return
 	}
-	s.swap(p, s.clock.Now())
-	select {
-	case s.rearm <- struct{}{}:
-	default:
+	callbacks := s.publishLocked(p)
+	s.mu.Unlock()
+	for _, f := range callbacks {
+		f()
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -275,27 +313,16 @@ func (s *Store) checkEntries(p *Policy) {
 	}
 }
 
-// checkExpiry replaces the policy with a new pointer to the same rules when
-// a grant expired since the policy was last judged, and runs the callbacks.
+// checkExpiry removes expired grants and runs callbacks after the swap.
 func (s *Store) checkExpiry() {
-	now := s.clock.Now()
 	s.mu.Lock()
-	p := s.cur.Load()
-	next, ok := p.NextExpiry(s.checked)
-	if !ok || next.After(now) {
-		s.checked = now
-		s.mu.Unlock()
-		return
+	old := s.cur.Load()
+	p, expired := s.pruneLocked(old, s.clock.Now())
+	var callbacks []func()
+	if p != old {
+		s.cur.Store(p)
+		callbacks = slices.Clone(s.callbacks)
 	}
-	var expired []string
-	for _, e := range p.Entries() {
-		if !e.Until.IsZero() && e.Until.After(s.checked) && !e.Until.After(now) {
-			expired = append(expired, e.Exe)
-		}
-	}
-	// Under the same lock as the read: a concurrent reload is never replaced
-	// by a clone of the policy it replaced.
-	callbacks := s.swapLocked(p.clone(), now)
 	s.mu.Unlock()
 	for _, exe := range expired {
 		s.log.Info().Str("path", exe).Msg("permission grant expired")
@@ -303,6 +330,19 @@ func (s *Store) checkExpiry() {
 	for _, f := range callbacks {
 		f()
 	}
+}
+
+// nextGrantEnd finds the earliest deadline among grants not yet tombstoned.
+func nextGrantEnd(p *Policy) time.Time {
+	var next time.Time
+	if p != nil {
+		for _, r := range p.rules {
+			if r.caps != 0 && !r.until.IsZero() && (next.IsZero() || r.until.Before(next)) {
+				next = r.until
+			}
+		}
+	}
+	return next
 }
 
 // expire replaces the policy whenever a grant expires, until ctx is done. One
@@ -328,13 +368,9 @@ func (s *Store) expire(ctx context.Context) {
 			timer.Stop()
 			timer = nil
 		}
-		// From the last judgement, not from now: an expiry passed meanwhile
-		// fires at once.
-		s.mu.Lock()
-		next, ok := s.cur.Load().NextExpiry(s.checked)
-		s.mu.Unlock()
+		next := nextGrantEnd(s.cur.Load())
 		var fire <-chan time.Time
-		if ok {
+		if !next.IsZero() {
 			timer = s.clock.NewTimer(max(0, next.Sub(s.clock.Now())))
 			fire = timer.C()
 		}
@@ -407,8 +443,8 @@ func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	dir, name := filepath.Dir(s.path), filepath.Base(s.path)
 	wd := -1
-	var retry, pending time.Time
-	quiet := false
+	var retry time.Time
+	pending, quiet, writing := false, false, false
 	buf := make([]byte, 4096)
 	for {
 		if ctx.Err() != nil {
@@ -421,8 +457,9 @@ func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
 			case err == nil:
 				wd = w
 				// The file may have changed before the watch existed.
-				pending, quiet = s.clock.Now(), true
+				pending, quiet, writing = true, true, false
 			case errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR):
+				s.invalidate()
 				retry = s.clock.Now().Add(s.retryInterval)
 			default:
 				return err
@@ -433,17 +470,10 @@ func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
 		if !retry.IsZero() {
 			timeout = s.untilMillis(retry)
 		}
-		if !pending.IsZero() {
-			if !s.clock.Now().Before(pending) {
-				pending = time.Time{}
-				s.reload(false, quiet)
-				quiet = false
-				continue
-			}
-			if ms := s.untilMillis(pending); timeout < 0 || ms < timeout {
-				timeout = ms
-			}
+		if pending && !writing {
+			timeout = 0
 		}
+
 		fds[0].Revents = 0
 		if _, err := waiter.Poll(fds, timeout); err != nil {
 			if err == unix.EINTR {
@@ -452,6 +482,10 @@ func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
 			return err
 		}
 		if fds[0].Revents&unix.POLLIN == 0 {
+			if pending && !writing {
+				s.reload(false, quiet)
+				pending = false
+			}
 			continue
 		}
 		for {
@@ -468,15 +502,26 @@ func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
 				if off+size > n {
 					break
 				}
-				reload, lost := eventAction(ev.Mask, buf[off+unix.SizeofInotifyEvent:off+size], name)
-				if lost {
-					// The directory is gone: watch again once it is back.
-					wd = -1
-					retry = s.clock.Now().Add(s.retryInterval)
-				}
-				if reload {
-					// Every write restarts the debounce: never read half a file.
-					pending, quiet = s.clock.Now().Add(100*time.Millisecond), false
+				if wd >= 0 && (int(ev.Wd) == wd || ev.Mask&unix.IN_Q_OVERFLOW != 0) {
+					raw := buf[off+unix.SizeofInotifyEvent : off+size]
+					switch eventAction(ev.Mask, raw, name) {
+					case watchLost:
+						s.invalidate()
+						_, _ = unix.InotifyRmWatch(fd, uint32(wd))
+						wd, pending = -1, false
+					case writeStarted:
+						s.invalidate()
+						pending, writing = false, true
+					case fileRemoved:
+						s.invalidate()
+						pending, writing = false, false
+					case writeFinished:
+						pending, quiet, writing = true, false, false
+					case attributesChanged:
+						if !writing {
+							pending, quiet = true, false
+						}
+					}
 				}
 				off += size
 			}
@@ -484,27 +529,43 @@ func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
 	}
 }
 
-// watchMask is what the directory watch listens for.
-const watchMask = unix.IN_CLOSE_WRITE | unix.IN_MODIFY | unix.IN_MOVED_TO | unix.IN_MOVED_FROM | unix.IN_CREATE | unix.IN_DELETE | unix.IN_ATTRIB
+// watchMask watches completed writes, invalidations and loss of the directory.
+const watchMask = unix.IN_CLOSE_WRITE | unix.IN_CREATE | unix.IN_MODIFY | unix.IN_MOVED_TO | unix.IN_MOVED_FROM | unix.IN_DELETE | unix.IN_ATTRIB | unix.IN_MOVE_SELF | unix.IN_DELETE_SELF
 
-// eventAction says what one inotify event asks for: reload the file, and
-// watch the directory again because it was removed. A queue overflow means
-// events were lost, so the file is reloaded whatever it was.
-func eventAction(mask uint32, raw []byte, name string) (reload, lost bool) {
-	if mask&unix.IN_Q_OVERFLOW != 0 {
-		return true, false
-	}
-	if mask&unix.IN_IGNORED != 0 {
-		reload, lost = true, true
+type watchAction uint8
+
+const (
+	noAction watchAction = iota
+	watchLost
+	writeStarted
+	writeFinished
+	fileRemoved
+	attributesChanged
+)
+
+func eventAction(mask uint32, raw []byte, name string) watchAction {
+	if mask&(unix.IN_Q_OVERFLOW|unix.IN_IGNORED|unix.IN_MOVE_SELF|unix.IN_DELETE_SELF) != 0 {
+		return watchLost
 	}
 	for len(raw) > 0 && raw[len(raw)-1] == 0 {
 		raw = raw[:len(raw)-1]
 	}
-	switch {
-	case len(raw) == 0 && mask&unix.IN_ATTRIB != 0:
-		reload = true // the directory itself was chmod'ed or chown'ed
-	case len(raw) > 0 && mask&watchMask != 0 && string(raw) == name:
-		reload = true
+	if len(raw) == 0 && mask&unix.IN_ATTRIB != 0 {
+		return attributesChanged
 	}
-	return reload, lost
+	if string(raw) != name {
+		return noAction
+	}
+	switch {
+	case mask&(unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO) != 0:
+		return writeFinished
+	case mask&(unix.IN_MOVED_FROM|unix.IN_DELETE) != 0:
+		return fileRemoved
+	case mask&(unix.IN_MODIFY|unix.IN_CREATE) != 0:
+		return writeStarted
+	case mask&unix.IN_ATTRIB != 0:
+		return attributesChanged
+	default:
+		return noAction
+	}
 }

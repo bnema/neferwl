@@ -61,11 +61,20 @@ invalidates the entire file.
 
 ## Live reload and expiry
 
-File edits apply without a restart while the file watch is active. When a grant
-is removed or expires, NeferWL revokes affected live Wayland objects, such as
-virtual keyboards and clipboard devices. Open desktop control connections
-also lose access to commands that require the cap. If the file watch fails,
-the log asks for a restart to apply edits; timed grants still expire.
+Update the file by atomic replacement (as `neferwl permission` does). While
+an in-place write is in progress, the policy grants nothing; the completed
+file is checked when the writer closes it. If the watched directory disappears
+or moves, the policy grants nothing until NeferWL can watch the configured
+path and reload it. If the watch cannot be set up, the log asks for a restart
+to apply edits; timed grants still expire.
+
+When a grant is removed or expires, NeferWL revokes affected live Wayland
+objects, such as virtual keyboards and clipboard devices. Open desktop
+control connections also lose access to commands that require the cap.
+NeferWL schedules a timer for the next expiry and rechecks the wall clock
+every 10 seconds to catch forward clock changes or resume from suspend. Once
+NeferWL records a grant as expired, the same executable and expiry cannot be
+revived by moving the clock backward or reloading the file during that run.
 
 ## Manage grants
 

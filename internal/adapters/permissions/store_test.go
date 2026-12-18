@@ -227,7 +227,16 @@ func TestStoreReloads(t *testing.T) {
 	path := filepath.Join(dir, "permissions")
 	s := newTestStore(t, path, testLog(&logBuf{}))
 	var changes atomic.Int32
-	s.OnChange(func() { changes.Add(1) })
+	removed := make(chan struct{}, 1)
+	s.OnChange(func() {
+		changes.Add(1)
+		if s.Policy() == nil {
+			select {
+			case removed <- struct{}{}:
+			default:
+			}
+		}
+	})
 	reloaded := watchReloads(s)
 	watches := newMockwatchInstaller(t)
 	watches.EXPECT().AddWatch(mock.Anything, dir, uint32(watchMask)).RunAndReturn(unix.InotifyAddWatch).Once()
@@ -279,10 +288,17 @@ func TestStoreReloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, reloaded, "in place", func() bool { return caps(d) == domain.CapRead && caps(c) == 0 })
+	select {
+	case <-removed:
+	default:
+	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, reloaded, "removed", func() bool { return caps(d) == 0 })
+	waitForInvalidation(t, removed)
+	if caps(d) != 0 {
+		t.Fatal("removed file retained grants")
+	}
 	if n := changes.Load(); n < 6 {
 		t.Fatalf("OnChange ran %d times, want one per swap (>= 6)", n)
 	}
@@ -290,9 +306,27 @@ func TestStoreReloads(t *testing.T) {
 
 //testpolicy:realtime inotify watch retry on a directory that appears later
 func TestStoreWaitsForMissingDirectory(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "etc", "neferwl")
+	root := t.TempDir()
+	dir := filepath.Join(root, "etc", "neferwl")
 	path := filepath.Join(dir, "permissions")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := realExe(t, root, "old")
+	mustWrite(t, path, old+" read\n", 0o644)
 	s := newTestStore(t, path, testLog(&logBuf{}))
+	if s.Caps(peer(old)) == 0 {
+		t.Fatal("startup grant missing")
+	}
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	invalidated := make(chan struct{}, 1)
+	s.OnChange(func() {
+		if s.Policy() == nil {
+			invalidated <- struct{}{}
+		}
+	})
 	s.retryInterval = 20 * time.Millisecond
 	reloaded := watchReloads(s)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -317,6 +351,11 @@ func TestStoreWaitsForMissingDirectory(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no initial watch attempt")
+	}
+	select {
+	case <-invalidated:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing directory did not invalidate startup grants")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -430,9 +469,12 @@ func TestStoreExpiresOnTimer(t *testing.T) {
 	})
 }
 
-// The timer does not run during suspend: the 60 s wall check catches a grant
+// The timer does not run during suspend: the 10 s wall check catches a grant
 // that ended meanwhile, and does nothing before that.
 func TestStoreExpiresOnWallCheck(t *testing.T) {
+	if wallCheckInterval != 10*time.Second {
+		t.Fatalf("wall check interval = %v", wallCheckInterval)
+	}
 	synctest.Test(t, func(t *testing.T) {
 		s, d, exe, changes, stop := expiryFixture(t, start.Add(time.Hour), start)
 		synctest.Wait()
@@ -460,6 +502,22 @@ func TestStoreExpiresOnWallCheck(t *testing.T) {
 		synctest.Wait()
 		if s.Policy() != after || changes.Load() != 1 {
 			t.Fatal("a second check swapped again")
+		}
+		d.set(start)
+		d.tick <- start
+		synctest.Wait()
+		p := peer(exe)
+		if s.Policy().Allows(exe, p.Dev, p.Ino, domain.CapRead, start) {
+			t.Fatal("clock rollback revived expired grant")
+		}
+		s.reload(false, false)
+		if s.Policy().Allows(exe, p.Dev, p.Ino, domain.CapRead, start) {
+			t.Fatal("reload revived expired grant")
+		}
+		mustWrite(t, s.path, exe+" read until="+start.Add(2*time.Hour).Format(time.RFC3339)+"\n", 0o644)
+		s.reload(false, false)
+		if !s.Policy().Allows(exe, p.Dev, p.Ino, domain.CapRead, start) {
+			t.Fatal("tombstone suppressed a grant with a new deadline")
 		}
 		_ = stop()
 	})
@@ -626,19 +684,23 @@ func TestLoadProductionOwner(t *testing.T) {
 func TestEventAction(t *testing.T) {
 	name := []byte("permissions\x00\x00\x00")
 	for _, tc := range []struct {
-		mask         uint32
-		raw          []byte
-		reload, lost bool
+		mask uint32
+		raw  []byte
+		want watchAction
 	}{
-		{unix.IN_Q_OVERFLOW, nil, true, false},
-		{unix.IN_IGNORED, nil, true, true},
-		{unix.IN_CLOSE_WRITE, name, true, false},
-		{unix.IN_ATTRIB, name, true, false},
-		{unix.IN_ATTRIB, nil, true, false},
-		{unix.IN_CLOSE_WRITE, []byte("other\x00\x00\x00"), false, false},
+		{unix.IN_Q_OVERFLOW, nil, watchLost},
+		{unix.IN_IGNORED, nil, watchLost},
+		{unix.IN_MOVE_SELF, nil, watchLost},
+		{unix.IN_DELETE_SELF, nil, watchLost},
+		{unix.IN_MODIFY, name, writeStarted},
+		{unix.IN_CLOSE_WRITE, name, writeFinished},
+		{unix.IN_MOVED_TO, name, writeFinished},
+		{unix.IN_ATTRIB, name, attributesChanged},
+		{unix.IN_ATTRIB, nil, attributesChanged},
+		{unix.IN_CLOSE_WRITE, []byte("other\x00"), noAction},
 	} {
-		if reload, lost := eventAction(tc.mask, tc.raw, "permissions"); reload != tc.reload || lost != tc.lost {
-			t.Errorf("mask %#x %q = %v, %v; want %v, %v", tc.mask, tc.raw, reload, lost, tc.reload, tc.lost)
+		if got := eventAction(tc.mask, tc.raw, "permissions"); got != tc.want {
+			t.Errorf("mask %#x %q = %v; want %v", tc.mask, tc.raw, got, tc.want)
 		}
 	}
 }
@@ -723,5 +785,111 @@ func TestStoreWarnsOncePerPath(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), exe) || !strings.Contains(out.String(), `"component":"permissions"`) {
 		t.Fatalf("log = %s", out.String())
+	}
+}
+
+func TestStoreInvalidatesOnDirectoryMove(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "etc")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "permissions")
+	exe := realExe(t, root, "app")
+	mustWrite(t, path, exe+" read\n", 0o644)
+	s, reloaded, invalidated := runWatchedStore(t, path)
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	waitForInvalidation(t, invalidated)
+	if s.Policy() != nil {
+		t.Fatal("moved directory retained grants")
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tmp := path + ".tmp"
+	mustWrite(t, tmp, exe+" act\n", 0o644)
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, reloaded, "replacement directory policy", func() bool { return s.Caps(peer(exe)) == domain.CapAct })
+}
+
+//testpolicy:realtime a partial file must stay denied beyond the old debounce while the kernel writer is open
+func TestStoreDoesNotPublishIncompleteWrite(t *testing.T) {
+	dir := t.TempDir()
+	exe := realExe(t, dir, "app")
+	path := filepath.Join(dir, "permissions")
+	mustWrite(t, path, exe+" read\n", 0o644)
+	s, reloaded, invalidated := runWatchedStore(t, path)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteString(exe + " admin"); err != nil {
+		t.Fatal(err)
+	}
+	waitForInvalidation(t, invalidated)
+	select {
+	case <-reloaded:
+		t.Fatal("reloaded while a write was in flight")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if s.Policy() != nil {
+		t.Fatal("partial file granted permissions")
+	}
+	if _, err := f.WriteString(" until=2000-01-01T00:00:00Z\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, reloaded, "completed write", func() bool { return s.Policy() != nil })
+	if s.Caps(peer(exe)) != 0 {
+		t.Fatal("completed expired grant authorizes")
+	}
+}
+
+//testpolicy:realtime initial inotify watch installation is real kernel I/O
+func runWatchedStore(t *testing.T, path string) (*Store, <-chan struct{}, <-chan struct{}) {
+	t.Helper()
+	s := newTestStore(t, path, testLog(&logBuf{}))
+	s.retryInterval = 20 * time.Millisecond
+	reloaded := watchReloads(s)
+	invalidated := make(chan struct{}, 1)
+	s.OnChange(func() {
+		if s.Policy() == nil {
+			select {
+			case invalidated <- struct{}{}:
+			default:
+			}
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	select {
+	case <-reloaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial watch not installed")
+	}
+	return s, reloaded, invalidated
+}
+
+//testpolicy:realtime invalidation is delivered by the real inotify watcher
+func waitForInvalidation(t *testing.T, invalidated <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-invalidated:
+	case <-time.After(5 * time.Second):
+		t.Fatal("policy not invalidated")
 	}
 }
