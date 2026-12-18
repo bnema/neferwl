@@ -1,6 +1,7 @@
 package wayland
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"bnema.dev/wlturbo"
 	"github.com/bnema/go-wayland-bindings/server/virtualkeyboard"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"
@@ -519,5 +521,14 @@ func TestVirtualKeyboardPermissionAllocations(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("%v allocations per virtual key", n)
+	}
+}
+
+func TestVirtualKeyboardRevokeDropsKeymapState(t *testing.T) {
+	s := &Server{log: logging.For(context.Background(), "wayland")}
+	k := &virtualKeyboard{server: s, fd: -1, text: "keymap", size: 6, pressed: map[uint32]bool{30: true}}
+	k.revoke()
+	if k.text != "" || k.size != 0 || k.pressed != nil {
+		t.Fatal("revoked keyboard retained keymap or pressed state")
 	}
 }

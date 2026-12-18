@@ -107,12 +107,6 @@ func (m virtualPointerManager) CreateVirtualPointerWithOutput(r *wlrvirtualpoint
 	if err != nil {
 		return
 	}
-	if s.sandboxed[r.Client()] != nil {
-		// Inert: a sandboxed client never drives the seat.
-		p.server = nil
-		s.log.Info().Int("pid", r.Client().PID()).Msg("virtual pointer refused: sandboxed client")
-		return
-	}
 	if !s.mayUse(r.Client(), domain.CapPointer) {
 		// Inert, without a protocol error.
 		p.server = nil

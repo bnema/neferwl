@@ -112,7 +112,7 @@ func (k *virtualKeyboard) allowed() bool {
 // inert for the rest of its life.
 func (k *virtualKeyboard) revoke() {
 	k.release()
-	clear(k.pressed)
+	k.text, k.size, k.pressed = "", 0, nil
 	k.inert = true
 	delete(k.live, k)
 	k.server.log.Info().Int("pid", k.client.PID()).Msg("virtual keyboard revoked")
