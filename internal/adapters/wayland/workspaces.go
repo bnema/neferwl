@@ -65,13 +65,19 @@ func registerWorkspaces(d *server.Display, s *Server) error {
 // dropped. Display goroutine only (onPermissionWatch).
 func (s *Server) revalidateWorkspaceManagers() {
 	revoked := false
-	for _, m := range slices.Clone(s.workspaceManagers) {
-		if !m.res.Alive() || s.mayUse(m.res.Client(), domain.CapWindows) {
-			continue
+	s.workspaceManagers = slices.DeleteFunc(s.workspaceManagers, func(m *workspaceManager) bool {
+		if !m.res.Alive() {
+			return true
 		}
+		if s.mayUse(m.res.Client(), domain.CapWindows) {
+			return false
+		}
+		// The compaction owns removal; do not mutate the slice on destroy.
+		m.res.OnDestroy = nil
 		m.finish()
 		revoked = true
-	}
+		return true
+	})
 	if revoked {
 		s.updateWorkspaceFrames()
 	}

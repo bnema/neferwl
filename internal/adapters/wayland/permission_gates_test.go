@@ -192,3 +192,12 @@ func TestPermissionGatedManagers(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveItemClearsDiscardedSlot(t *testing.T) {
+	a, b := new(int), new(int)
+	list := []*int{a, b}
+	kept := removeItem(list, a)
+	if len(kept) != 1 || kept[0] != b || list[1] != nil {
+		t.Fatal("removal did not preserve the survivor and clear the discarded slot")
+	}
+}

@@ -649,3 +649,24 @@ func TestDataControlSetChecksCurrentPermission(t *testing.T) {
 		t.Fatal("display stopped")
 	}
 }
+
+func TestDataControlRevalidationDropsDestroyedDevice(t *testing.T) {
+	s, _, _, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	m := newControlClient(t, s, dir)
+	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestDestroy)
+	roundtrip(t, m.c)
+	if !s.display.Do(func() {
+		before := s.clipDevices
+		s.onPermissionsChanged()
+		if len(s.clipDevices) != 0 {
+			t.Error("dead device retained after revalidation")
+		}
+		for _, d := range before {
+			if d != nil {
+				t.Error("discarded device retained in the backing array")
+			}
+		}
+	}) {
+		t.Fatal("display stopped")
+	}
+}

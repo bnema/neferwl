@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -390,7 +391,7 @@ type Server struct {
 func removeItem[T comparable](list []T, v T) []T {
 	for i, x := range list {
 		if x == v {
-			return append(list[:i], list[i+1:]...)
+			return slices.Delete(list, i, i+1)
 		}
 	}
 	return list

@@ -82,12 +82,18 @@ func (m *outputManager) finish() {
 // Server.outputManagers. Finishing cancels its outstanding configurations. Display goroutine
 // only (onPermissionWatch).
 func (s *Server) revalidateOutputManagers() {
-	for _, m := range slices.Clone(s.outputManagers) {
-		if m.stopped || !m.res.Alive() || s.mayUse(m.res.Client(), domain.CapOutputs) {
-			continue
+	s.outputManagers = slices.DeleteFunc(s.outputManagers, func(m *outputManager) bool {
+		if !m.res.Alive() {
+			return true
 		}
+		if s.mayUse(m.res.Client(), domain.CapOutputs) {
+			return false
+		}
+		// The compaction owns removal; do not mutate the slice on destroy.
+		m.res.OnDestroy = nil
 		m.finish()
-	}
+		return true
+	})
 }
 func (m *outputManager) CreateConfiguration(r *wlr.ZwlrOutputManagerV1, id, serial uint32) {
 	c := &outputConfiguration{manager: m, heads: map[string]*headConfiguration{}, serial: serial}

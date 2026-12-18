@@ -77,11 +77,15 @@ func registerExtForeignToplevel(d *server.Display, s *Server) error {
 // window (extHandleWindow), so they make no capture source. Display
 // goroutine only (onPermissionWatch).
 func (s *Server) revalidateExtToplevelLists() {
-	for _, l := range slices.Clone(s.extToplevelLists) {
-		if !l.res.Alive() || s.mayUse(l.res.Client(), domain.CapWindows) {
-			continue
+	s.extToplevelLists = slices.DeleteFunc(s.extToplevelLists, func(l *extToplevelList) bool {
+		if !l.res.Alive() {
+			return true
 		}
-		s.extToplevelLists = removeItem(s.extToplevelLists, l)
+		if s.mayUse(l.res.Client(), domain.CapWindows) {
+			return false
+		}
+		// The compaction owns removal; do not mutate the slice on destroy.
+		l.res.OnDestroy = nil
 		for id, h := range l.handles {
 			h.closed = true
 			delete(l.handles, id)
@@ -90,7 +94,8 @@ func (s *Server) revalidateExtToplevelLists() {
 			}
 		}
 		l.Stop(l.res)
-	}
+		return true
+	})
 }
 
 // Stop ends the list: finished, and no more toplevel events.

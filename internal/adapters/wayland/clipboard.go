@@ -453,7 +453,10 @@ func (s *Server) revalidateClipboard() {
 	}
 	kept := s.clipDevices[:0]
 	for _, d := range s.clipDevices {
-		if d.control && d.alive() && !may(d.client) {
+		if !d.alive() {
+			continue
+		}
+		if d.control && !may(d.client) {
 			d.finish()
 			s.log.Info().Int("pid", d.client.PID()).Msg("clipboard manager revoked")
 			continue

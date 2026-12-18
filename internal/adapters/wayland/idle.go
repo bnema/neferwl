@@ -58,7 +58,10 @@ func registerIdle(d *server.Display, s *Server) error {
 func (s *Server) revalidateOutputPowers() {
 	kept := s.powers[:0]
 	for _, p := range s.powers {
-		if !p.res.Alive() || s.mayUse(p.res.Client(), domain.CapOutputs) {
+		if !p.res.Alive() {
+			continue
+		}
+		if s.mayUse(p.res.Client(), domain.CapOutputs) {
 			kept = append(kept, p)
 			continue
 		}

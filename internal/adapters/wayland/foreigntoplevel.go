@@ -87,12 +87,18 @@ func (m *toplevelManager) finish() {
 // sent still activates, closes or fullscreens a window. Display goroutine
 // only (onPermissionWatch).
 func (s *Server) revalidateToplevelManagers() {
-	for _, m := range slices.Clone(s.toplevelManagers) {
-		if !m.res.Alive() || s.mayUse(m.res.Client(), domain.CapWindows) {
-			continue
+	s.toplevelManagers = slices.DeleteFunc(s.toplevelManagers, func(m *toplevelManager) bool {
+		if !m.res.Alive() {
+			return true
 		}
+		if s.mayUse(m.res.Client(), domain.CapWindows) {
+			return false
+		}
+		// The compaction owns removal; do not mutate the slice on destroy.
+		m.res.OnDestroy = nil
 		m.finish()
-	}
+		return true
+	})
 }
 
 // refresh announces w or sends what changed since the last done.
