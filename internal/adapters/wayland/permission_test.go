@@ -576,29 +576,45 @@ func TestPermissionProtectedSkipsLookup(t *testing.T) {
 	}
 }
 
-//testpolicy:realtime Server.Run waits on its libwayland epoll fd through the netpoller and Do/Post wake it with an eventfd; that wait is not durably blocked, so synctest.Wait hangs even with no client socket (verified)
+//testpolicy:realtime observes a permissions reload driven by real filesystem events
 func TestPermissionReloadApplies(t *testing.T) {
 	path := permFile(t, permLine("/usr/bin/grim", domain.CapCapture))
-	out := &lockedBuffer{wrote: make(chan struct{}, 16)}
-	log := zerowrap.New(zerowrap.Config{Level: "info", Format: "json", Output: out}).WithField("component", "permissions")
-	store := permissions.NewStoreOwnedBy(path, uint32(os.Getuid()), clock.System{}, log)
+	store := permissions.NewStoreOwnedBy(path, uint32(os.Getuid()), clock.System{}, logging.For(t.Context(), "permissions"))
 	h, _ := authHarness(t, store, nil)
 	a := h.client(t)
 	if _, ok := h.accepted(t, a.captureWlr(t)); ok {
 		t.Fatal("captured before listing")
 	}
-	ctx := t.Context()
-	go func() { _ = store.Run(ctx) }()
-	if err := os.WriteFile(path, []byte(permLine(selfExe(t), domain.CapCapture)), 0o644); err != nil {
+	want := selfDenial(t, domain.CapCapture)
+	loaded := make(chan struct{}, 1)
+	store.OnChange(func() {
+		if store.Policy().Caps(want.Exe, want.Dev, want.Ino, time.Now())&want.Cap != 0 {
+			select {
+			case loaded <- struct{}{}:
+			default:
+			}
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- store.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("permissions worker: %v", err)
+		}
+	})
+	replacement := path + ".new"
+	if err := os.WriteFile(replacement, []byte(permLine(want.Exe, want.Cap)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	deadline := waylandDeadline(5 * time.Second)
-	for !strings.Contains(out.String(), "permissions reloaded") {
-		select {
-		case <-out.wrote:
-		case <-deadline:
-			t.Fatal("reload never applied")
-		}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-loaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("replacement policy did not grant capture")
 	}
 	req, ok := h.accepted(t, a.captureWlr(t))
 	if !ok {
