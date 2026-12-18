@@ -6,14 +6,17 @@ import (
 	"github.com/bnema/go-wayland-bindings/server/primaryselection"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/logging"
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 // The clipboard (wl_data_device) and the primary selection
 // (zwp_primary_selection_v1) each hold one source. Only the client with
 // keyboard focus may set them and sees them; clipboard managers such as
 // cliphist and wl-clipboard use ext_data_control_v1, which sees and sets
-// both without focus. Like wlroots, any client may bind it. Pasting hands the reader's pipe to the source client:
-// the data never goes through neferwl. Drag and drop (wl_data_device
+// both without focus. Any client may bind it, but only one holding
+// CapClipboard gets a working device or source (controlManager), and one
+// that loses it is cut off (revalidateClipboard). Pasting hands the reader's
+// pipe to the source client: the data never goes through neferwl. Drag and drop (wl_data_device
 // start_drag, dnd.go) is a drag core runs and wayland speaks to the source
 // and the target; the primary selection and ext_data_control have none.
 
@@ -39,6 +42,9 @@ type clipSource struct {
 	used bool
 	// x11: the offer is an X client's selection (xSource), not a Wayland one.
 	x11 bool
+	// denied: a data-control source whose client does not hold
+	// CapClipboard, or lost it; it never becomes a selection.
+	denied bool
 	// res is the wl_data_source (nil for the other protocols); actions are
 	// its set_actions, for drag and drop only (dnd.go).
 	res        *wayland.DataSource
@@ -64,6 +70,9 @@ type clipDevice struct {
 	alive   func() bool
 	// offer announces src (nil clears) as the selection of kind.
 	offer func(kind int, src *clipSource)
+	// finish ends a control device whose client lost CapClipboard; nil
+	// for the focus-bound devices.
+	finish func()
 }
 
 func registerClipboard(d *server.Display, s *Server) error {
@@ -79,9 +88,13 @@ func registerClipboard(d *server.Display, s *Server) error {
 			})
 		},
 		func() error {
-			return extdatacontrol.NewExtDataControlManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
+			err := extdatacontrol.NewExtDataControlManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
 				_, _ = extdatacontrol.NewExtDataControlManagerV1(c, int32(v), id, controlManager{s})
 			})
+			if err == nil {
+				s.onPermissionWatch(s.revalidateClipboard)
+			}
+			return err
 		},
 	} {
 		if err := register(); err != nil {
@@ -417,10 +430,43 @@ func (primaryOffer) Destroy(*primaryselection.ZwpPrimarySelectionOfferV1) {}
 
 // ext_data_control_manager_v1
 
+// revalidateClipboard checks the data-control clients again after a policy
+// change: a device whose client lost CapClipboard gets finished and no more
+// selections, and its sources can no longer be set. Display goroutine only.
+func (s *Server) revalidateClipboard() {
+	allowed := map[server.Client]bool{}
+	may := func(c server.Client) bool {
+		ok, done := allowed[c]
+		if !done {
+			ok = s.mayUse(c, domain.CapClipboard)
+			allowed[c] = ok
+		}
+		return ok
+	}
+	kept := s.clipDevices[:0]
+	for _, d := range s.clipDevices {
+		if d.control && d.alive() && !may(d.client) {
+			d.finish()
+			s.log.Info().Int("pid", d.client.PID()).Msg("clipboard manager revoked")
+			continue
+		}
+		kept = append(kept, d)
+	}
+	clear(s.clipDevices[len(kept):])
+	s.clipDevices = kept
+	for _, src := range s.controlSources {
+		if !src.denied && !may(src.client) {
+			src.denied = true
+		}
+	}
+}
+
 type controlManager struct{ server *Server }
 
+// CreateDataSource makes a data-control source; one of a client without
+// CapClipboard is inert: it never becomes a selection.
 func (m controlManager) CreateDataSource(r *extdatacontrol.ExtDataControlManagerV1, id uint32) {
-	src := &clipSource{client: r.Client()}
+	src := &clipSource{client: r.Client(), denied: !m.server.mayUse(r.Client(), domain.CapClipboard)}
 	res, err := extdatacontrol.NewExtDataControlSourceV1(r.Client(), r.Version(), id, controlSource{src})
 	if err != nil {
 		return
@@ -434,13 +480,26 @@ func (m controlManager) CreateDataSource(r *extdatacontrol.ExtDataControlManager
 		m.server.sourceGone(src)
 	}
 }
+
+// GetDataDevice makes a data-control device. One of a client without
+// CapClipboard is finished at once and never sees a selection; a grant given
+// later applies to the client's next device.
 func (m controlManager) GetDataDevice(r *extdatacontrol.ExtDataControlManagerV1, id uint32, _ *wayland.Seat) {
 	s := m.server
-	res, err := extdatacontrol.NewExtDataControlDeviceV1(r.Client(), r.Version(), id, controlDevice{s})
+	dev := &controlDevice{server: s}
+	res, err := extdatacontrol.NewExtDataControlDeviceV1(r.Client(), r.Version(), id, dev)
 	if err != nil {
 		return
 	}
-	s.addClipDevice(&clipDevice{client: r.Client(), control: true, kinds: [2]bool{true, true}, alive: res.Alive, offer: func(kind int, src *clipSource) {
+	finish := func() {
+		dev.finished = true
+		res.SendFinished()
+	}
+	if !s.mayUse(r.Client(), domain.CapClipboard) {
+		finish()
+		return
+	}
+	s.addClipDevice(&clipDevice{client: r.Client(), control: true, kinds: [2]bool{true, true}, alive: res.Alive, finish: finish, offer: func(kind int, src *clipSource) {
 		send := res.SendSelection
 		if kind == selPrimary {
 			send = res.SendPrimarySelection
@@ -449,7 +508,7 @@ func (m controlManager) GetDataDevice(r *extdatacontrol.ExtDataControlManagerV1,
 			send(nil)
 			return
 		}
-		offer, err := extdatacontrol.NewExtDataControlOfferV1(res.Client(), res.Version(), 0, controlOffer{s, kind, src})
+		offer, err := extdatacontrol.NewExtDataControlOfferV1(res.Client(), res.Version(), 0, controlOffer{s, dev, kind, src})
 		if err != nil {
 			return
 		}
@@ -471,23 +530,39 @@ func (c controlSource) Offer(r *extdatacontrol.ExtDataControlSourceV1, mime stri
 }
 func (controlSource) Destroy(*extdatacontrol.ExtDataControlSourceV1) {}
 
-type controlDevice struct{ server *Server }
+// controlDevice is a data-control device; finished once its client is
+// refused CapClipboard, after which its requests do nothing.
+type controlDevice struct {
+	server   *Server
+	finished bool
+}
 
-func (d controlDevice) SetSelection(r *extdatacontrol.ExtDataControlDeviceV1, res *extdatacontrol.ExtDataControlSourceV1) {
+func (d *controlDevice) SetSelection(r *extdatacontrol.ExtDataControlDeviceV1, res *extdatacontrol.ExtDataControlSourceV1) {
 	d.set(r, selClipboard, res)
 }
-func (d controlDevice) SetPrimarySelection(r *extdatacontrol.ExtDataControlDeviceV1, res *extdatacontrol.ExtDataControlSourceV1) {
+func (d *controlDevice) SetPrimarySelection(r *extdatacontrol.ExtDataControlDeviceV1, res *extdatacontrol.ExtDataControlSourceV1) {
 	d.set(r, selPrimary, res)
 }
 
 // set lets a clipboard manager set a selection without focus. A source
-// may be used once.
-func (d controlDevice) set(r *extdatacontrol.ExtDataControlDeviceV1, kind int, res *extdatacontrol.ExtDataControlSourceV1) {
+// may be used once. A finished device sets nothing; a denied source is
+// cancelled instead of becoming the selection.
+func (d *controlDevice) set(r *extdatacontrol.ExtDataControlDeviceV1, kind int, res *extdatacontrol.ExtDataControlSourceV1) {
+	if d.finished {
+		return
+	}
 	s := d.server
 	var src *clipSource
 	if res != nil {
 		src = s.controlSources[res.Resource]
 		if src == nil {
+			return
+		}
+		if src.denied {
+			if !src.used && src.alive() {
+				src.used = true
+				src.cancel()
+			}
 			return
 		}
 		if src.used {
@@ -498,15 +573,21 @@ func (d controlDevice) set(r *extdatacontrol.ExtDataControlDeviceV1, kind int, r
 	}
 	s.setSelection(kind, src)
 }
-func (controlDevice) Destroy(*extdatacontrol.ExtDataControlDeviceV1) {}
+func (*controlDevice) Destroy(*extdatacontrol.ExtDataControlDeviceV1) {}
 
 type controlOffer struct {
 	server *Server
+	dev    *controlDevice
 	kind   int
 	src    *clipSource
 }
 
+// Receive reads an offer; one of a finished device reads nothing.
 func (o controlOffer) Receive(_ *extdatacontrol.ExtDataControlOfferV1, mime string, fd int) {
+	if o.dev.finished {
+		logging.CloseFD(o.server.log, fd, "clipboard pipe")
+		return
+	}
 	o.server.receive(o.kind, o.src, mime, fd)
 }
 func (controlOffer) Destroy(*extdatacontrol.ExtDataControlOfferV1) {}

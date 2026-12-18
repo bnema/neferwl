@@ -203,11 +203,13 @@ func startXwaylandProfileConfig(t *testing.T, profile domain.Profile, sizes [][2
 	if mutate != nil {
 		mutate(&cfg)
 	}
+	permsPath := writePermissions(t, wlClipboardPermissions())
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, Options{
 			Backend: domain.BackendHeadless, Profile: profile, PlanOverrides: noTerminal(), Config: cfg, ConfigPath: path,
 			Sizes: sizes, noLibinput: profile == domain.ProfilePersistent,
+			permissionsPath: permsPath, permissionsOwner: uint32(os.Getuid()),
 		})
 	}()
 	t.Cleanup(func() {
@@ -811,6 +813,25 @@ func needWlClipboard(t *testing.T) {
 			t.Skipf("%s not on PATH (wl-clipboard)", c)
 		}
 	}
+}
+
+// wlClipboardPermissions grants the clipboard cap to wl-copy and wl-paste,
+// which use ext_data_control_v1, as found on PATH; empty without them.
+func wlClipboardPermissions() string {
+	var b strings.Builder
+	for _, c := range []string{"wl-copy", "wl-paste"} {
+		path, err := exec.LookPath(c)
+		if err != nil {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			path = real
+		}
+		if path, err = filepath.Abs(path); err == nil {
+			b.WriteString(permissionLine(path, domain.CapClipboard))
+		}
+	}
+	return b.String()
 }
 
 // wlCopy starts wl-copy --foreground serving data on the headless

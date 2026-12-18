@@ -183,7 +183,7 @@ func TestClipboardFollowsFocus(t *testing.T) {
 // A clipboard manager (ext_data_control_v1) sees the selection without
 // focus, and a destroyed source clears it.
 func TestDataControlSeesSelection(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
 	a := newClipClient(t, s, dir, events)
 	a.focus(t, commands)
 
@@ -221,6 +221,8 @@ type controlEvents struct {
 	wlturbo.BaseProxy
 	c      *wlturbo.Display
 	offers chan uint32
+	// finished counts finished events.
+	finished int
 }
 
 func (p *controlEvents) Dispatch(e *wlturbo.Event) {
@@ -229,6 +231,8 @@ func (p *controlEvents) Dispatch(e *wlturbo.Event) {
 		registerOffer(p.c, e.Uint32())
 	case uint16(extdatacontrol.ExtDataControlDeviceV1EventSelection):
 		p.offers <- e.Uint32()
+	case uint16(extdatacontrol.ExtDataControlDeviceV1EventFinished):
+		p.finished++
 	}
 }
 
@@ -264,7 +268,7 @@ func TestClipboardReplaceCancelsOldSource(t *testing.T) {
 
 // A data-control source can be set once.
 func TestDataControlUsedSource(t *testing.T) {
-	s, _, _, dir := keyboardServer(t)
+	s, _, _, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
 	m := protocolClient(t, s, dir)
 	seat := bindProtocol(t, m, "wl_seat")
 	registerProtocol(t, m, seat)
@@ -300,7 +304,7 @@ func (p *primaryEvents) Dispatch(e *wlturbo.Event) {
 // A clipboard manager setting the primary selection reaches the focused
 // client's primary selection device.
 func TestPrimarySelectionFromManager(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
 	a := newClipClient(t, s, dir, events)
 	pm := bindProtocol(t, a.c, "zwp_primary_selection_device_manager_v1")
 	seat := bindProtocol(t, a.c, "wl_seat")
@@ -335,4 +339,194 @@ func TestPrimarySelectionFromManager(t *testing.T) {
 			return false
 		}
 	})
+}
+
+// controlClient is a clipboard manager: an ext_data_control_v1 device.
+type controlClient struct {
+	c       *wlturbo.Display
+	seat    uint32
+	manager uint32
+	dev     *controlEvents
+}
+
+func newControlClient(t *testing.T, s *Server, dir string) *controlClient {
+	t.Helper()
+	m := protocolClient(t, s, dir)
+	seat := bindProtocol(t, m, "wl_seat")
+	registerProtocol(t, m, seat)
+	cc := &controlClient{c: m, seat: seat, manager: bindProtocol(t, m, "ext_data_control_manager_v1")}
+	cc.dev = cc.device(t)
+	return cc
+}
+
+// device asks for another data-control device on the same connection.
+func (cc *controlClient) device(t *testing.T) *controlEvents {
+	t.Helper()
+	dev := &controlEvents{c: cc.c, offers: make(chan uint32, 8)}
+	dev.SetID(cc.c.AllocateID())
+	registerWireProxy(cc.c, dev)
+	requestProtocol(t, cc.c, cc.manager, extdatacontrol.ExtDataControlManagerV1RequestGetDataDevice, dev.ID(), cc.seat)
+	roundtrip(t, cc.c)
+	return dev
+}
+
+// controlSourceEvents records the cancelled events of a data-control source.
+type controlSourceEvents struct {
+	wlturbo.BaseProxy
+	cancelled int
+}
+
+func (p *controlSourceEvents) Dispatch(e *wlturbo.Event) {
+	switch e.Opcode {
+	case uint16(extdatacontrol.ExtDataControlSourceV1EventSend):
+		_ = e.String()
+		_ = unix.Close(int(e.Fd()))
+	case uint16(extdatacontrol.ExtDataControlSourceV1EventCancelled):
+		p.cancelled++
+	}
+}
+
+// source creates a data-control source offering text.
+func (cc *controlClient) source(t *testing.T) *controlSourceEvents {
+	t.Helper()
+	src := &controlSourceEvents{}
+	src.SetID(cc.c.AllocateID())
+	registerWireProxy(cc.c, src)
+	requestProtocol(t, cc.c, cc.manager, extdatacontrol.ExtDataControlManagerV1RequestCreateDataSource, src.ID())
+	requestProtocol(t, cc.c, src.ID(), extdatacontrol.ExtDataControlSourceV1RequestOffer, "text/plain")
+	return src
+}
+
+// A device of a client without CapClipboard is finished at once and never
+// sees a selection; the grant applies to the client's next device.
+func TestDataControlDeniedDevice(t *testing.T) {
+	denials := make(chan domain.PermissionDenial, 4)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod), func(s *Server) { s.denials = denials })
+	a := newClipClient(t, s, dir, events)
+	a.focus(t, commands)
+	m := newControlClient(t, s, dir)
+	if m.dev.finished != 1 {
+		t.Fatalf("denied device finished %d times", m.dev.finished)
+	}
+	if d := drainDenials(denials); len(d) != 1 || d[0] != (domain.PermissionDenial{Exe: selfExe(t), Cap: domain.CapClipboard}) {
+		t.Fatalf("denials = %+v", d)
+	}
+	s.display.Do(func() {
+		for _, d := range s.clipDevices {
+			if d.control {
+				t.Error("denied device tracked")
+			}
+		}
+	})
+	a.copy(t)
+	if _, ok := a.selection(t); !ok {
+		t.Fatal("focused client got no offer")
+	}
+	roundtrip(t, m.c)
+	if len(m.dev.offers) != 0 {
+		t.Fatalf("denied device got %d selections", len(m.dev.offers))
+	}
+
+	setPermissions(t, s, allowAllForTest(t, domain.CapClipboard))
+	roundtrip(t, m.c)
+	if len(m.dev.offers) != 0 || m.dev.finished != 1 {
+		t.Fatal("the grant changed the denied device")
+	}
+	next := m.device(t)
+	if next.finished != 0 {
+		t.Fatal("device finished after the grant")
+	}
+	dispatchUntil(t, m.c, func() bool { return len(next.offers) > 0 })
+	if id := <-next.offers; id == 0 {
+		t.Fatal("allowed device did not get the selection")
+	}
+}
+
+// A source created by a client without CapClipboard never becomes the
+// selection: setting it cancels it, even once the client holds the cap.
+func TestDataControlDeniedSource(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	a := newClipClient(t, s, dir, events)
+	a.focus(t, commands)
+	m := newControlClient(t, s, dir)
+	dispatchUntil(t, m.c, func() bool { return len(m.dev.offers) > 0 })
+	<-m.dev.offers
+	// The source is created while the client lacks the cap (no revalidation
+	// ran, so the device lives on), and set after it got it back: still
+	// refused, a grant applies to the next source only.
+	s.display.Do(func() { s.permissions = allowAllForTest(t, domain.CapInputMethod) })
+	src := m.source(t)
+	roundtrip(t, m.c)
+	s.display.Do(func() { s.permissions = allowAllForTest(t, domain.CapClipboard) })
+	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetSelection, src.ID())
+	roundtrip(t, m.c)
+	dispatchUntil(t, m.c, func() bool { return src.cancelled > 0 })
+	if id, ok := a.selection(t); ok {
+		t.Fatalf("denied source announced as %d", id)
+	}
+	s.display.Do(func() {
+		if s.selections[selClipboard] != nil {
+			t.Error("denied source became the selection")
+		}
+	})
+	if len(m.dev.offers) != 0 {
+		t.Fatal("manager saw the denied source")
+	}
+	// A source created with the cap works.
+	ok := m.source(t)
+	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetSelection, ok.ID())
+	roundtrip(t, m.c)
+	if id, ok := a.selection(t); !ok || id == 0 {
+		t.Fatal("allowed source not announced")
+	}
+}
+
+// Revoking CapClipboard finishes the client's devices, which get no more
+// selections, and its existing sources can no longer be set.
+func TestDataControlRevocationFinishes(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	a := newClipClient(t, s, dir, events)
+	a.focus(t, commands)
+	m := newControlClient(t, s, dir)
+	dispatchUntil(t, m.c, func() bool { return len(m.dev.offers) > 0 })
+	<-m.dev.offers
+	src := m.source(t)
+	roundtrip(t, m.c)
+
+	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod))
+	dispatchUntil(t, m.c, func() bool { return m.dev.finished > 0 })
+	s.display.Do(func() {
+		for _, d := range s.clipDevices {
+			if d.control {
+				t.Error("revoked device still tracked")
+			}
+		}
+	})
+	// Another source does not reach the finished device.
+	a.copy(t)
+	if _, ok := a.selection(t); !ok {
+		t.Fatal("focused client got no offer")
+	}
+	roundtrip(t, m.c)
+	if len(m.dev.offers) != 0 {
+		t.Fatal("finished device got a selection")
+	}
+	// The revoked client's source cannot be set, even once the grant is back
+	// and from a new device.
+	setPermissions(t, s, allowAllForTest(t, domain.CapClipboard))
+	if m.dev.finished != 1 {
+		t.Fatalf("finished %d times", m.dev.finished)
+	}
+	next := m.device(t)
+	dispatchUntil(t, m.c, func() bool { return len(next.offers) > 0 })
+	held := <-next.offers
+	requestProtocol(t, m.c, next.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetSelection, src.ID())
+	roundtrip(t, m.c)
+	dispatchUntil(t, m.c, func() bool { return src.cancelled > 0 })
+	if id, ok := a.selection(t); ok {
+		t.Fatalf("revoked source announced as %d", id)
+	}
+	if held == 0 || len(next.offers) != 0 {
+		t.Fatal("revoked source replaced the selection")
+	}
 }
