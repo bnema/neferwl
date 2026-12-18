@@ -1,25 +1,37 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"bnema.dev/zerowrap"
+	"github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/adapters/control"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/adapters/sessiondir"
 	"github.com/bnema/neferwl/internal/core"
 	"github.com/bnema/neferwl/internal/domain"
-	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
 )
 
-// The desktop wiring must never give the control server nil grants, which
-// would grant every client every cap; headless keeps nil.
+// The desktop wiring must never give the control server nil permissions,
+// which would grant every client every cap; headless keeps nil. Both report
+// their refusals on the session's denial channel.
 func TestControlOptionsForGrants(t *testing.T) {
-	grants := portsmocks.NewMockPermissions(t)
+	path := filepath.Join(t.TempDir(), "permissions")
+	if err := os.WriteFile(path, []byte("/usr/bin/neferwl read,act\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := permissions.NewStoreOwnedBy(path, uint32(os.Getuid()), clock.System{}, zerowrap.Default())
+	if store.Policy() == nil {
+		t.Fatal("permissions file not loaded")
+	}
+	denials := make(chan domain.PermissionDenial, 16)
 	for _, tc := range []struct {
 		name      string
 		backend   domain.Backend
@@ -33,16 +45,16 @@ func TestControlOptionsForGrants(t *testing.T) {
 		{"drm without grants", domain.BackendDRM, domain.ProfileEphemeral, false, false, errNoGrants},
 		{"headless ephemeral", domain.BackendHeadless, domain.ProfileEphemeral, false, false, nil},
 		{"headless persistent", domain.BackendHeadless, domain.ProfilePersistent, false, false, nil},
-		// Even handed grants, a headless session keeps CapsAll.
+		// Even handed the store, a headless session keeps CapsAll.
 		{"headless given grants", domain.BackendHeadless, domain.ProfileEphemeral, true, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := core.PlanBackend(tc.backend, tc.profile, core.PlanOverrides{})
 			var in ports.Permissions
 			if tc.grants {
-				in = grants
+				in = store
 			}
-			got, err := controlOptionsFor(plan, in, control.Options{FramesDir: "/x"})
+			got, err := controlOptionsFor(plan, in, denials, control.Options{FramesDir: "/x"})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
@@ -52,14 +64,46 @@ func TestControlOptionsForGrants(t *testing.T) {
 			if (got.Permissions != nil) != tc.wantGrant {
 				t.Fatalf("Permissions set = %v, want %v", got.Permissions != nil, tc.wantGrant)
 			}
+			if tc.wantGrant && got.Permissions != ports.Permissions(store) {
+				t.Fatalf("Permissions = %v, want the session store", got.Permissions)
+			}
+			if got.Denials != (chan<- domain.PermissionDenial)(denials) {
+				t.Fatal("Denials is not the session's denial channel")
+			}
 			if got.FramesDir != "/x" {
 				t.Fatalf("base options lost: %+v", got)
 			}
 			if plan.ControlKind == domain.KindDesktop && got.Permissions == nil {
-				t.Fatal("desktop control with nil grants")
+				t.Fatal("desktop control with nil permissions")
 			}
 		})
 	}
+}
+
+// Until the prompter exists, queued denials are logged at Debug with the
+// executable and the cap name, and the worker stops with its context.
+func TestLogDenials(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var out lockedBuffer
+		log := zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &out}).WithField("component", "permissions")
+		denials := make(chan domain.PermissionDenial, 16)
+		ctx, cancel := context.WithCancel(t.Context())
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			logDenials(ctx, denials, log)
+		}()
+		denials <- domain.PermissionDenial{Exe: "/usr/bin/tool", Cap: domain.CapAct}
+		synctest.Wait()
+		got := out.String()
+		for _, want := range []string{`"level":"debug"`, `"message":"permission denial queued"`, `"exe":"/usr/bin/tool"`, `"cap":"act"`, `"component":"permissions"`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("log lacks %s: %s", want, got)
+			}
+		}
+		cancel()
+		<-stopped
+	})
 }
 
 func testWiringLog(out *lockedBuffer) zerowrap.Logger {

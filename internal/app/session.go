@@ -15,7 +15,6 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/adapters/config"
 	"github.com/bnema/neferwl/internal/adapters/control"
-	"github.com/bnema/neferwl/internal/adapters/controlallow"
 	"github.com/bnema/neferwl/internal/adapters/directseat"
 	"github.com/bnema/neferwl/internal/adapters/drm"
 	"github.com/bnema/neferwl/internal/adapters/drm/supervisor"
@@ -52,11 +51,15 @@ import (
 type session struct {
 	controlDone chan domain.CaptureDone
 	registry    *sessiondir.Dir
-	// grants is the desktop allowlist; nil for headless sessions.
-	grants *controlallow.Store
-	opts   Options
-	plan   core.BackendPlan
-	log    zerowrap.Logger
+	// permissions is the session's permissions store: the desktop control
+	// socket and the D-Bus cast callers read it.
+	permissions *permissions.Store
+	// denials carries the refusals the control server reports. Until a
+	// prompter consumes them, a worker only logs them.
+	denials chan domain.PermissionDenial
+	opts    Options
+	plan    core.BackendPlan
+	log     zerowrap.Logger
 
 	clock    ports.Clock
 	security *sessionsecurity.Gate
@@ -73,7 +76,6 @@ type session struct {
 	hintOpts     hints.Options
 	wsIDs        *workspaceid.IDs
 	captureAllow *captureallow.Store
-	permissions  *permissions.Store  // authorizes the D-Bus cast callers; nil without them
 	cast         *screencast.Service // nil without the D-Bus services
 	control      *control.Server
 	server       *wayland.Server
@@ -114,6 +116,15 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 			s = nil
 		}
 	}()
+	// One permissions store per session, desktop or headless. The path is
+	// fixed (a root-owned file); only tests set one, and an owner for it.
+	permsLog := logging.For(ctx, "permissions")
+	if opts.permissionsPath != "" {
+		s.permissions = permissions.NewStoreOwnedBy(opts.permissionsPath, opts.permissionsOwner, s.clock, permsLog)
+	} else {
+		s.permissions = permissions.NewStore(permissions.DefaultPath, s.clock, permsLog)
+	}
+	s.denials = make(chan domain.PermissionDenial, 16)
 	if s.plan.Control && !controlEnabled(s.plan, opts.Config) {
 		s.plan.Control = false
 		s.log.Info().Msg("desktop control disabled (set control.desktop = on to enable)")
@@ -128,9 +139,6 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 		} else {
 			if err = os.MkdirAll(filepath.Join(s.registry.Path(), "shots"), 0700); err != nil {
 				return s, err
-			}
-			if s.plan.ControlKind == domain.KindDesktop {
-				s.grants = controlallow.NewStore(controlallow.DefaultPath, logging.For(ctx, "controlallow"))
 			}
 		}
 	}
@@ -201,14 +209,7 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	// headless runs would take the names from the desktop they run in.
 	var casts ports.CastSink
 	if s.plan.SessionDBus == core.SessionDBusAlways {
-		// The cast callers need the capture permission. Like the allowlist,
-		// the path is fixed; only tests set one, and an owner for it.
-		permsLog := logging.For(ctx, "permissions")
-		if opts.permissionsPath != "" {
-			s.permissions = permissions.NewStoreOwnedBy(opts.permissionsPath, opts.permissionsOwner, s.clock, permsLog)
-		} else {
-			s.permissions = permissions.NewStore(permissions.DefaultPath, s.clock, permsLog)
-		}
+		// The cast callers need the capture permission.
 		s.cast = screencast.New(s.permissions.Policy, s.p.castCommands, logging.For(ctx, "screencast"))
 		s.cast.SetCastBuffers(screencast.CurrentBuffers(func() ports.CastBufferAllocator {
 			if s.hw != nil {
@@ -359,22 +360,6 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 	if s.control != nil {
 		workers.Add(1)
 		go func() { defer workers.Done(); done <- s.control.Run(ctx, p.control) }()
-		if s.grants != nil {
-			// The allowlist reloads while the session runs. A watch that cannot
-			// be set up leaves the loaded policy in force (restart to apply).
-			workers.Add(1)
-			go func() {
-				defer workers.Done()
-				if err := s.grants.Run(ctx); err != nil {
-					if ctx.Err() != nil {
-						// Shutdown: the watch closed with the session.
-						s.log.Warn().Err(err).Msg("control allowlist watch close")
-					} else {
-						s.log.Warn().Err(err).Msg("control allowlist reload disabled")
-					}
-				}
-			}()
-		}
 	}
 	go func() {
 		defer workers.Done()
@@ -490,14 +475,17 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 			log.Warn().Err(err).Msg("capture allowlist not watched, restart to apply changes")
 		}
 	}()
-	if perms := s.permissions; perms != nil {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			// Run logs a failed watch itself; the loaded policy stays in force.
-			_ = perms.Run(ctx)
-		}()
-	}
+	workers.Add(2)
+	go func() {
+		defer workers.Done()
+		// The permissions reload while the session runs. Run logs a failed
+		// watch itself; the loaded policy stays in force (restart to apply).
+		_ = s.permissions.Run(ctx)
+	}()
+	go func() {
+		defer workers.Done()
+		logDenials(ctx, s.denials, logging.For(ctx, "permissions"))
+	}()
 	// Without hints or control the outputs reply on the wayland channel
 	// itself; any split needs the router or wayland replies are lost.
 	if p.routesCaptured() {
@@ -636,11 +624,7 @@ func (s *session) openControl() (string, error) {
 		return "", mapErr
 	}
 	s.controlDone = make(chan domain.CaptureDone, ports.MaxCaptureInflight)
-	var grants ports.Permissions
-	if s.grants != nil {
-		grants = s.grants
-	}
-	copts, err := controlOptionsFor(s.plan, grants, control.Options{FramesDir: filepath.Join(s.registry.Path(), "shots", "frames"), Keymap: controlMap, Keymaps: s.p.controlKeymaps, Security: s.security, Events: s.p.events, UserInput: s.p.userInput})
+	copts, err := controlOptionsFor(s.plan, s.permissions, s.denials, control.Options{FramesDir: filepath.Join(s.registry.Path(), "shots", "frames"), Keymap: controlMap, Keymaps: s.p.controlKeymaps, Security: s.security, Events: s.p.events, UserInput: s.p.userInput})
 	if err != nil {
 		controlMap.Close()
 		s.controlDone = nil

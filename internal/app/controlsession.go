@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/control"
@@ -16,23 +18,39 @@ import (
 // session must not squat the name the desktop target resolves to.
 var errReservedID = errors.New("session id \"desktop\" is reserved for the desktop session")
 
-// errNoGrants: a desktop control socket needs a grants policy. Without one,
-// control.Options.Permissions would be nil, which grants every client every cap.
-var errNoGrants = errors.New("desktop control without a grants policy")
+// errNoGrants: a desktop control socket needs a permissions policy. Without
+// one, control.Options.Permissions would be nil, which grants every client
+// every cap.
+var errNoGrants = errors.New("desktop control without a permissions policy")
 
-// controlOptionsFor completes base with the grants of the plan's session kind.
-// A desktop must carry grants; a headless session never does (nil keeps
-// domain.CapsAll, as before).
-func controlOptionsFor(plan core.BackendPlan, grants ports.Permissions, base control.Options) (control.Options, error) {
+// controlOptionsFor completes base with the permissions of the plan's session
+// kind and the channel refusals are reported on. A desktop must carry
+// permissions; a headless session never does (nil keeps domain.CapsAll, as
+// before).
+func controlOptionsFor(plan core.BackendPlan, perms ports.Permissions, denials chan<- domain.PermissionDenial, base control.Options) (control.Options, error) {
+	base.Denials = denials
 	if plan.ControlKind == domain.KindDesktop {
-		if grants == nil {
+		if perms == nil {
 			return control.Options{}, errNoGrants
 		}
-		base.Permissions = grants
+		base.Permissions = perms
 		return base, nil
 	}
 	base.Permissions = nil
 	return base, nil
+}
+
+// logDenials logs each refusal the control server reports until ctx is done.
+// It stands in for the prompter, which will consume the channel instead.
+func logDenials(ctx context.Context, denials <-chan domain.PermissionDenial, log zerowrap.Logger) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case d := <-denials:
+			log.Debug().Str("exe", d.Exe).Str("cap", strings.Join(d.Cap.Names(), ",")).Msg("permission denial queued")
+		}
+	}
 }
 
 // controlEnabled reports whether the session serves a control socket. A DRM
