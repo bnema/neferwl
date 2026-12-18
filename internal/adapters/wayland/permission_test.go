@@ -671,7 +671,7 @@ func TestPermissionFrameUnknownExecutable(t *testing.T) {
 	var calls atomic.Int32
 	grim := listedExe(t, "grim")
 	peer.EXPECT().Exe(pidfd).RunAndReturn(func(*os.File) (peerexe.ExeFile, int, error) {
-		if calls.Add(1) == 2 {
+		if calls.Add(1) >= 2 {
 			return peerexe.ExeFile{}, 55, errors.New("peer exited")
 		}
 		return grim, 55, nil
@@ -827,6 +827,112 @@ func TestCaptureFrameAllocations(t *testing.T) {
 			t.Errorf("%v allocs per frame decision", n)
 		}
 	})
+}
+
+func TestPermissionIdentityRefresh(t *testing.T) {
+	for _, trigger := range []string{"reload", "expiry", "watcher"} {
+		t.Run(trigger, func(t *testing.T) {
+			grim, other := listedExe(t, "grim"), listedExe(t, "other")
+			until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+			content := grim.Path + " capture until=" + until.Format(time.RFC3339) + "\n"
+			store, next := permStore(t, content), permStore(t, content)
+			peer := newMockpeerExe(t)
+			pidfd := devNull(t)
+			peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
+			// Once is a strict call budget. Testify Times(0) means unlimited.
+			peer.EXPECT().Exe(pidfd).Return(grim, 42, nil).Once()
+			h, _ := authHarness(t, store, peer)
+			h.client(t)
+			c := h.lastClient(t)
+			var initial, cached bool
+			if !h.s.display.Do(func() {
+				initial = h.s.mayCapture(c)
+				cached = h.s.mayCaptureFrame(c)
+			}) || !initial || !cached {
+				t.Fatal("initial grant or matching cached grant refused")
+			}
+			peer.EXPECT().Exe(pidfd).Return(other, 42, nil).Once()
+			clk := portsmocks.NewMockClock(t)
+			if trigger == "expiry" {
+				clk.EXPECT().Now().Return(until).Once()
+			}
+			var allowed, changed bool
+			if !h.s.display.Do(func() {
+				s := h.s
+				switch trigger {
+				case "watcher":
+					s.onPermissionWatch(func() { allowed = s.mayCaptureFrame(c) })
+					s.onPermissionWatch(func() { allowed = s.mayCapture(c) || allowed })
+					s.onPermissionsChanged()
+				case "expiry":
+					s.clock = clk
+					allowed = s.mayCaptureFrame(c)
+				default:
+					s.permissions = next
+					allowed = s.mayCaptureFrame(c)
+				}
+				changed = s.peers[c].changed
+			}) || allowed || !changed {
+				t.Fatalf("%s: allowed=%v, executable change detected=%v", trigger, allowed, changed)
+			}
+		})
+	}
+}
+
+func TestPermissionExecutableChangeRevokesOnlyThatClient(t *testing.T) {
+	grim, other := listedExe(t, "grim"), listedExe(t, "other")
+	peer := newMockpeerExe(t)
+	p1, p2 := devNull(t), devNull(t)
+	peer.EXPECT().Pidfd(mock.Anything).Return(p1, nil).Once()
+	peer.EXPECT().Pidfd(mock.Anything).Return(p2, nil).Once()
+	peer.EXPECT().Exe(p1).Return(grim, 41, nil).Once()
+	peer.EXPECT().Exe(p1).Return(other, 41, nil).Once()
+	peer.EXPECT().Exe(p2).Return(grim, 42, nil).Once()
+	h, _ := authHarness(t, permStore(t, permLine(grim.Path, domain.CapCapture)), peer)
+	h.client(t)
+	c1 := h.lastClient(t)
+	h.client(t)
+	c2 := h.lastClient(t)
+	var first, second, inline bool
+	var passes int
+	if !h.s.display.Do(func() {
+		s := h.s
+		first, second = s.mayCapture(c1), s.mayCapture(c2)
+		s.onPermissionWatch(func() {
+			passes++
+			first, second = s.mayCaptureFrame(c1), s.mayCaptureFrame(c2)
+		})
+		inline = !first || !second || s.mayCapture(c1) || passes != 0
+	}) {
+		t.Fatal("display stopped")
+	}
+	var gotFirst, gotSecond bool
+	var gotPasses int
+	if !h.s.display.Do(func() { gotFirst, gotSecond, gotPasses = first, second, passes }) {
+		t.Fatal("display stopped before deferred revocation")
+	}
+	if inline || gotFirst || !gotSecond || gotPasses != 1 {
+		t.Fatalf("inline=%v, first allowed=%v, second allowed=%v, passes=%d", inline, gotFirst, gotSecond, gotPasses)
+	}
+}
+
+func TestWritePermissionWake(t *testing.T) {
+	for _, final := range []error{nil, unix.EAGAIN, unix.EIO} {
+		w := newMockpermissionWakeWriter(t)
+		buf := make([]byte, 8)
+		w.EXPECT().Write(7, buf).Return(-1, unix.EINTR).Twice()
+		w.EXPECT().Write(7, buf).Return(8, final).Once()
+		var out lockedBuffer
+		s := &Server{log: zerowrap.New(zerowrap.Config{Level: "warn", Format: "json", Output: &out}).WithField("component", "wayland")}
+		s.writePermissionWake(w, 7, buf)
+		if final == unix.EIO {
+			if got := out.String(); !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, unix.EIO.Error()) {
+				t.Errorf("unexpected write error was not warned: %s", got)
+			}
+		} else if out.String() != "" {
+			t.Errorf("final %v: unexpected log: %s", final, out.String())
+		}
+	}
 }
 
 // onPermissionsChanged runs every registered revalidator, in order.

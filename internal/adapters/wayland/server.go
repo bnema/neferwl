@@ -187,13 +187,16 @@ type Server struct {
 	// keeps each client's pidfd until it is destroyed; denials reports
 	// refusals. permissionWatchers revalidate long-lived grants after a
 	// policy change (onPermissionsChanged); display goroutine only.
-	allowAll           bool // immutable after New
-	permissions        *permissions.Store
-	denials            chan<- domain.PermissionDenial
-	peer               peerExe
-	peers              map[server.Client]*peerID
-	permissionWatchers []func()
-	permissionsWake    syscall.RawConn // immutable after New; pins the fd across concurrent close
+	allowAll             bool // immutable after New
+	permissions          *permissions.Store
+	denials              chan<- domain.PermissionDenial
+	peer                 peerExe
+	peers                map[server.Client]*peerID
+	permissionWatchers   []func()
+	permissionGeneration uint64
+	permissionPass       uint64          // nonzero while watchers are running
+	permissionTarget     server.Client   // zero for a policy-wide pass
+	permissionsWake      syscall.RawConn // immutable after New; pins the fd across concurrent close
 	// noPidfdWarned: the missing SO_PEERPIDFD is logged once.
 	noPidfdWarned bool
 	// sandboxed are the clients that connected through a security context
@@ -639,15 +642,47 @@ func (s *Server) PermissionsChanged() {
 	_ = s.permissionsWake.Control(func(fd uintptr) {
 		var buf [8]byte
 		binary.NativeEndian.PutUint64(buf[:], 1)
-		_, _ = unix.Write(int(fd), buf[:])
+		s.writePermissionWake(eventfdWriter{}, int(fd), buf[:])
 	})
+}
+
+type permissionWakeWriter interface {
+	Write(int, []byte) (int, error)
+}
+
+type eventfdWriter struct{}
+
+func (eventfdWriter) Write(fd int, buf []byte) (int, error) { return unix.Write(fd, buf) }
+
+func (s *Server) writePermissionWake(w permissionWakeWriter, fd int, buf []byte) {
+	for {
+		_, err := w.Write(fd, buf)
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case errors.Is(err, unix.EAGAIN):
+			return // Already pending.
+		default:
+			if err != nil {
+				s.log.Warn().Err(err).Msg("write permissions wake eventfd")
+			}
+			return
+		}
+	}
 }
 
 func (s *Server) onPermissionsWake() {
 	_ = s.permissionsWake.Control(func(fd uintptr) {
 		var buf [8]byte
-		if _, err := unix.Read(int(fd), buf[:]); err != nil && !errors.Is(err, unix.EAGAIN) {
-			s.log.Warn().Err(err).Msg("read permissions wake eventfd")
+		for {
+			_, err := unix.Read(int(fd), buf[:])
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			if err != nil && !errors.Is(err, unix.EAGAIN) {
+				s.log.Warn().Err(err).Msg("read permissions wake eventfd")
+			}
+			break
 		}
 	})
 	s.onPermissionsChanged()

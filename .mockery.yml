@@ -116,6 +116,11 @@ packages:
           dir: internal/adapters/wayland
           pkgname: wayland
           filename: proc_env_mock_test.go
+      permissionWakeWriter:
+        config:
+          dir: internal/adapters/wayland
+          pkgname: wayland
+          filename: permission_wake_writer_mock_test.go
       peerExe:
         config:
           dir: internal/adapters/wayland

@@ -62,20 +62,6 @@ func (s *Server) mayUseCached(c server.Client, want domain.Caps) bool {
 	return s.mayUseWith(c, want, true)
 }
 
-// resolve is peerIdentity, or with cached the client's latest resolution,
-// resolving only when it was never resolved.
-func (s *Server) resolve(c server.Client, cached bool) *peerID {
-	if !cached {
-		return s.peerIdentity(c)
-	}
-	id := s.peerEntry(c)
-	if id.exe.Path == "" && id.err == nil {
-		// Never resolved: no check ran on this client yet.
-		id = s.peerIdentity(c)
-	}
-	return id
-}
-
 // mayCapture is mayUse for CapCapture.
 func (s *Server) mayCapture(c server.Client) bool { return s.mayUse(c, domain.CapCapture) }
 
@@ -85,12 +71,18 @@ func (s *Server) mayCaptureFrame(c server.Client) bool {
 	return s.mayUseCached(c, domain.CapCapture)
 }
 
-// mayUseWith is the rule chain of mayUse. With cached, a verdict of the
-// policy in force answers without a full check, and the executable is the
-// latest resolution rather than a fresh one.
+// mayUseWith reuses a matching cached grant, or refreshes the peer identity.
+// A watcher pass always refreshes once per client and shares the result
+// across capabilities, including denied or unresolved decisions.
 func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool {
+	if s.permissionTarget != (server.Client{}) && c != s.permissionTarget {
+		return true // Leave other clients' objects alone during targeted revocation.
+	}
 	if s.allowAll {
 		return s.sandboxed[c] == nil
+	}
+	if s.permissionTarget != (server.Client{}) {
+		return false // Its pinned identity has already been invalidated.
 	}
 	if want == domain.CapCapture && s.protected() {
 		return false
@@ -103,25 +95,29 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 	if s.permissions != nil {
 		pol = s.permissions.Policy()
 	}
+	now := s.clock.Now()
+	id := s.peers[c]
+	if s.permissionPass != 0 {
+		if id == nil || id.permissionPass != s.permissionPass {
+			id = s.refreshVerdict(c, pol, now)
+			id.permissionPass = s.permissionPass
+		}
+	} else {
+		if cached && id != nil && !id.changed {
+			v := &id.verified
+			if pol != nil && v.pol == pol && v.caps&want == want && (v.until.IsZero() || now.Before(v.until)) {
+				return true
+			}
+		}
+		id = s.refreshVerdict(c, pol, now)
+	}
 	if pol == nil {
-		// No store, or no valid file: fail closed, never allow everyone.
-		// Resolved only to name the executable in the log and the denial.
-		id := s.resolve(c, cached)
 		s.refuseOnce(c, want, "permissions unavailable", id.exe.Path, id.pid)
 		if id.err == nil && !id.changed {
 			s.reportDenial(id, want, pol)
 		}
 		return false
 	}
-	now := s.clock.Now()
-	if cached {
-		id := s.peerEntry(c)
-		v := &id.verified
-		if !id.changed && v.pol == pol && v.caps&want == want && (v.until.IsZero() || now.Before(v.until)) {
-			return true
-		}
-	}
-	id := s.resolve(c, cached)
 	if id.err != nil {
 		s.refuseOnce(c, want, "executable unknown: "+id.err.Error(), "", id.pid)
 		return false
@@ -130,9 +126,7 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 		s.refuseOnce(c, want, "executable changed", id.exe.Path, id.pid)
 		return false
 	}
-	caps := pol.Caps(id.exe.Path, id.exe.Dev, id.exe.Ino, now)
-	until, _ := pol.NextExpiry(now)
-	id.verified = verdict{pol: pol, caps: caps, until: until}
+	caps := id.verified.caps
 	if caps&want == want {
 		return true
 	}
@@ -150,6 +144,20 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 		s.reportDenial(id, want, pol)
 	}
 	return false
+}
+
+func (s *Server) refreshVerdict(c server.Client, pol *permissions.Policy, now time.Time) *peerID {
+	id := s.peerIdentity(c)
+	if pol != nil && id.err == nil && !id.changed {
+		caps := pol.Caps(id.exe.Path, id.exe.Dev, id.exe.Ino, now)
+		// TODO(perm-caps-until): use the matched rule's expiry instead.
+		var until time.Time
+		if caps != 0 {
+			until, _ = pol.NextExpiry(now)
+		}
+		id.verified = verdict{pol: pol, caps: caps, until: until}
+	}
+	return id
 }
 
 // verdict is the outcome of a client's latest full check: the caps it held
@@ -174,7 +182,8 @@ type peerID struct {
 	pinned  peerexe.ExeFile
 	changed bool
 	// verified is the latest full check's verdict; zero when unknown.
-	verified verdict
+	verified       verdict
+	permissionPass uint64
 	// refused holds the refusals already logged (cap, reason and
 	// executable), so a client is logged once per distinct one; bounded.
 	refused map[refusalKey]struct{}
@@ -236,8 +245,18 @@ func (s *Server) peerIdentity(c server.Client) *peerID {
 		switch {
 		case id.pinned == (peerexe.ExeFile{}):
 			id.pinned = exe
-		case id.pinned != exe:
+		case !id.changed && id.pinned != exe:
 			id.changed = true
+			if s.permissionPass == 0 {
+				s.display.Post(func() {
+					if s.peers[c] != id {
+						return // Client was destroyed before the posted pass.
+					}
+					s.permissionTarget = c
+					defer func() { s.permissionTarget = server.Client{} }()
+					s.onPermissionsChanged()
+				})
+			}
 		}
 	}
 	return id
@@ -310,6 +329,9 @@ func (s *Server) onPermissionWatch(f func()) {
 // display goroutine, woken by the store's change callback (PermissionsChanged)
 // through the display's eventfd.
 func (s *Server) onPermissionsChanged() {
+	s.permissionGeneration++
+	s.permissionPass = s.permissionGeneration
+	defer func() { s.permissionPass = 0 }()
 	for _, f := range s.permissionWatchers {
 		f()
 	}
