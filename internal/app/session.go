@@ -26,6 +26,7 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/outputkit/cursors"
 	"github.com/bnema/neferwl/internal/adapters/outputkit/headlessbackend"
 	"github.com/bnema/neferwl/internal/adapters/outputkit/routing"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/adapters/powerkey"
 	"github.com/bnema/neferwl/internal/adapters/sched"
 	"github.com/bnema/neferwl/internal/adapters/screencast"
@@ -72,6 +73,7 @@ type session struct {
 	hintOpts     hints.Options
 	wsIDs        *workspaceid.IDs
 	captureAllow *captureallow.Store
+	permissions  *permissions.Store  // authorizes the D-Bus cast callers; nil without them
 	cast         *screencast.Service // nil without the D-Bus services
 	control      *control.Server
 	server       *wayland.Server
@@ -199,7 +201,15 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	// headless runs would take the names from the desktop they run in.
 	var casts ports.CastSink
 	if s.plan.SessionDBus == core.SessionDBusAlways {
-		s.cast = screencast.New(s.captureAllow.Policy, s.p.castCommands, logging.For(ctx, "screencast"))
+		// The cast callers need the capture permission. Like the allowlist,
+		// the path is fixed; only tests set one, and an owner for it.
+		permsLog := logging.For(ctx, "permissions")
+		if opts.permissionsPath != "" {
+			s.permissions = permissions.NewStoreOwnedBy(opts.permissionsPath, opts.permissionsOwner, s.clock, permsLog)
+		} else {
+			s.permissions = permissions.NewStore(permissions.DefaultPath, s.clock, permsLog)
+		}
+		s.cast = screencast.New(s.permissions.Policy, s.p.castCommands, logging.For(ctx, "screencast"))
 		s.cast.SetCastBuffers(screencast.CurrentBuffers(func() ports.CastBufferAllocator {
 			if s.hw != nil {
 				return s.hw.RenderDevice()
@@ -480,6 +490,14 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 			log.Warn().Err(err).Msg("capture allowlist not watched, restart to apply changes")
 		}
 	}()
+	if perms := s.permissions; perms != nil {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			// Run logs a failed watch itself; the loaded policy stays in force.
+			_ = perms.Run(ctx)
+		}()
+	}
 	// Without hints or control the outputs reply on the wayland channel
 	// itself; any split needs the router or wayland replies are lost.
 	if p.routesCaptured() {

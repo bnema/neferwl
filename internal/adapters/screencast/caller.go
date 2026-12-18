@@ -4,6 +4,7 @@ import (
 	"os"
 
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
+	"github.com/bnema/neferwl/internal/domain"
 
 	"bnema.dev/zerobus"
 )
@@ -32,8 +33,8 @@ const (
 	// callerConfirm: a pidfd was opened; waiting for the bus to name the same
 	// pid again.
 	callerConfirm
-	// callerKnown: exe is the executable of the peer, and the allowlist
-	// admitted it when it was proven. Only such peers are cached.
+	// callerKnown: exe is the executable of the peer, and it held the
+	// capture permission when it was proven. Only such peers are cached.
 	callerKnown
 )
 
@@ -183,7 +184,7 @@ func (s *Service) onBusReply(m *zerobus.Message) {
 			// maxCallers entries until it leaves the bus, and enough of
 			// them would lock the real portal out. It is checked again,
 			// from a free entry, if it calls again.
-			s.log.Info().Str("sender", c.name).Str("exe", exe.Path).Msg("caller refused: executable not allowed (not listed, or not the listed file)")
+			s.log.Info().Str("sender", c.name).Str("exe", exe.Path).Msg("caller refused: executable lacks the capture permission (not listed, not granted capture, or not the listed file)")
 			s.failCaller(c, "")
 			return
 		}
@@ -239,14 +240,14 @@ func (s *Service) onGone(name string) {
 	}
 }
 
-// allowed reports whether the allowlist in force admits exe.
+// allowed reports whether exe holds the capture permission now. A nil
+// policy grants nothing.
 func (s *Service) allowed(exe peerexe.ExeFile) bool {
-	p := s.policy()
-	return p != nil && p.Allows(exe.Path, exe.Dev, exe.Ino)
+	return s.policy().Allows(exe.Path, exe.Dev, exe.Ino, domain.CapCapture, s.clock.Now())
 }
 
 // recheck reads the executable behind the pidfd again, so an exec after the
-// first check is caught, and applies the allowlist to it.
+// first check is caught, and checks its capture permission.
 func (s *Service) recheck(c *caller) bool {
 	exe, pid, err := s.peers.Exe(c.pidfd)
 	if err != nil || pid != c.pid {

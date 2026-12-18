@@ -16,8 +16,8 @@ import (
 
 	"bnema.dev/zerobus"
 	"bnema.dev/zerowrap"
-	"github.com/bnema/neferwl/internal/adapters/captureallow"
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/stretchr/testify/mock"
@@ -156,6 +156,16 @@ type svcHarness struct {
 	reaped  chan struct{}      // the owner freed dying sessions
 }
 
+// parsePermissions parses permissions file content.
+func parsePermissions(t *testing.T, content string) *permissions.Policy {
+	t.Helper()
+	pol, err := permissions.Parse(strings.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pol
+}
+
 // tempExe makes a regular file and returns it as the executable of a peer.
 func tempExe(t *testing.T, name string) peerexe.ExeFile {
 	t.Helper()
@@ -172,8 +182,12 @@ func tempExe(t *testing.T, name string) peerexe.ExeFile {
 }
 
 type harnessOpts struct {
-	allow *captureallow.Policy
-	noPW  bool
+	// caps is what the permissions file grants the listed file; empty grants
+	// it capture.
+	caps string
+	// closed serves the service a nil policy: the file is missing or invalid.
+	closed bool
+	noPW   bool
 	// drain overrides how long the stopping service waits for frames.
 	drain time.Duration
 	// iterate runs inside every PipeWire loop iteration, on the owner.
@@ -189,14 +203,15 @@ func newSvcHarness(t *testing.T, o harnessOpts) *svcHarness {
 	// allowlist compares the file identity, not the path text.
 	h.grim, h.evil = tempExe(t, "grim"), tempExe(t, "evil")
 	h.peers.exe.Store(h.grim)
-	allow := o.allow
-	if allow == nil {
-		var err error
-		if allow, err = captureallow.Parse(strings.NewReader(h.grim.Path + "\n")); err != nil {
-			t.Fatal(err)
+	var allow *permissions.Policy
+	if !o.closed {
+		caps := o.caps
+		if caps == "" {
+			caps = "capture"
 		}
+		allow = parsePermissions(t, h.grim.Path+" "+caps+"\n")
 	}
-	h.svc = New(func() *captureallow.Policy { return allow }, h.cmds, testLog(h.log))
+	h.svc = New(func() *permissions.Policy { return allow }, h.cmds, testLog(h.log))
 	h.svc.address = h.addr
 	// A GPU exporting linear XR24 cast buffers, each a temporary file.
 	gpu := portsmocks.NewMockCastBufferAllocator(t)

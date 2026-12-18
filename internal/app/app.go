@@ -47,6 +47,11 @@ type Options struct {
 	// captureAllowOwner is the uid that must own that file (tests use their
 	// own; root, 0, otherwise).
 	captureAllowOwner uint32
+	// permissionsPath replaces the fixed permissions path (tests).
+	permissionsPath string
+	// permissionsOwner is the uid that must own that file (tests use their
+	// own; root, 0, otherwise).
+	permissionsOwner uint32
 	// castInventoryApplied (tests) is signalled after each screencast
 	// inventory the D-Bus service applied.
 	castInventoryApplied chan<- struct{}

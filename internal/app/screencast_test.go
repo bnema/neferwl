@@ -70,6 +70,29 @@ func startCastAppConfig(t *testing.T, allow string, cfg domain.Config) *castApp 
 	return startCastAppProfile(t, allow, cfg, domain.ProfileEphemeral)
 }
 
+// castPermissions turns capture allowlist content into permissions file
+// content granting capture to the same executables. The D-Bus client of these
+// tests is the test binary itself, so `*` grants capture to it.
+func castPermissions(t *testing.T, allow string) string {
+	t.Helper()
+	var b strings.Builder
+	for line := range strings.Lines(allow) {
+		exe := strings.TrimSpace(line)
+		if exe == "" {
+			continue
+		}
+		if exe == "*" {
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			exe = self
+		}
+		b.WriteString(exe + " capture\n")
+	}
+	return b.String()
+}
+
 // castOverrides disables the startup terminal and, with dbus, serves the
 // session bus services (--dbus).
 func castOverrides(dbus bool) core.PlanOverrides {
@@ -100,12 +123,16 @@ func startCastAppProfile(t *testing.T, allow string, cfg domain.Config, profile 
 	if err := os.WriteFile(allowPath, []byte(allow), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	permsPath := filepath.Join(t.TempDir(), "permissions")
+	if err := os.WriteFile(permsPath, []byte(castPermissions(t, allow)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	inventory := make(chan struct{}, 16)
 	inputReady := make(chan chan<- ports.InputEvent, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, Options{Backend: domain.BackendHeadless, Profile: profile, NoXwayland: true, PlanOverrides: castOverrides(!server), Config: cfg, Sizes: sizes, noLibinput: server, captureAllowPath: allowPath, captureAllowOwner: uint32(os.Getuid()), castInventoryApplied: inventory},
+		done <- run(ctx, Options{Backend: domain.BackendHeadless, Profile: profile, NoXwayland: true, PlanOverrides: castOverrides(!server), Config: cfg, Sizes: sizes, noLibinput: server, captureAllowPath: allowPath, captureAllowOwner: uint32(os.Getuid()), permissionsPath: permsPath, permissionsOwner: uint32(os.Getuid()), castInventoryApplied: inventory},
 			func(in chan<- ports.InputEvent) { inputReady <- in })
 	}()
 	a := &castApp{inventory: inventory}
@@ -374,8 +401,8 @@ func TestScreencastStreamsMonitor(t *testing.T) {
 	}
 	stopMotion()
 
-	// A second client is another unique name: it is allowed (the list is
-	// off) but the session is not its own.
+	// A second client is another unique name: it is allowed (same
+	// executable) but the session is not its own.
 	other := castClient(t)
 	if name, _ := call(other, session, scSession, "Stop", "", nil); name != scDenied {
 		t.Errorf("Stop by another client: %q", name)

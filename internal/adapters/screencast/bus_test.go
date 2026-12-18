@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"bnema.dev/zerobus"
-	"github.com/bnema/neferwl/internal/adapters/captureallow"
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/stretchr/testify/mock"
 )
@@ -72,7 +72,7 @@ func recordMonitor(t *testing.T, c *zerobus.Conn, sess, connector string) (strin
 	return "", strings.Clone(m.Body().ObjectPath())
 }
 
-// Every method of the contract answers a caller on the allowlist.
+// Every method of the contract answers a caller holding the capture permission.
 func TestMethodMatrix(t *testing.T) {
 	h, c := ready(t, harnessOpts{})
 	_ = h
@@ -253,7 +253,7 @@ func readUntil(t *testing.T, c *zerobus.Conn, member string) *zerobus.Message {
 	}
 }
 
-// A caller whose executable is not on the allowlist is refused by every
+// A caller whose executable is not in the permissions file is refused by every
 // object and every method, and nothing is created.
 func TestDisallowedCallerGetsAccessDenied(t *testing.T) {
 	h, c := ready(t, harnessOpts{})
@@ -282,10 +282,36 @@ func TestDisallowedCallerGetsAccessDenied(t *testing.T) {
 	}
 }
 
+// A listed caller without the capture permission is refused, even with
+// other permissions, and nothing is sent.
+func TestListedWithoutCaptureDenied(t *testing.T) {
+	h := newSvcHarness(t, harnessOpts{caps: "windows"})
+	c := h.client()
+	h.waitName(c, nameIntrospect)
+	if name, _ := callErr(t, c, nameIntrospect, pathIntrospect, ifaceIntrospect, "GetWindows", "", nil); name != errAccessDenied {
+		t.Fatalf("listed without capture: %q", name)
+	}
+	select {
+	case cmd := <-h.cmds:
+		t.Fatalf("command sent for a refused caller: %+v", cmd)
+	default:
+	}
+}
+
+// A caller granted capture among other permissions is served.
+func TestListedWithCaptureAllowed(t *testing.T) {
+	h := newSvcHarness(t, harnessOpts{caps: "windows,capture"})
+	c := h.client()
+	h.waitName(c, nameIntrospect)
+	if name, _ := callErr(t, c, nameIntrospect, pathIntrospect, ifaceIntrospect, "GetWindows", "", nil); name != "" {
+		t.Fatalf("listed with capture: %q", name)
+	}
+}
+
 // A policy that closes is applied at once: the cache keeps the executable,
 // not the verdict.
 func TestPolicyChangeApplies(t *testing.T) {
-	h := newSvcHarness(t, harnessOpts{allow: captureallow.Closed()})
+	h := newSvcHarness(t, harnessOpts{closed: true})
 	c := h.client()
 	h.waitName(c, nameIntrospect)
 	if name, _ := callErr(t, c, nameIntrospect, pathIntrospect, ifaceIntrospect, "GetWindows", "", nil); name != errAccessDenied {
@@ -389,7 +415,7 @@ func TestPendingTableFull(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = server.Close() })
 	grim, pol := listedPolicy(t)
-	s := New(func() *captureallow.Policy { return pol }, nil, testLog(&logBuf{}))
+	s := New(func() *permissions.Policy { return pol }, nil, testLog(&logBuf{}))
 	s.conn = server
 	peer := &s.callers[0]
 	*peer = caller{state: callerPid, name: c.UniqueName()}
@@ -786,7 +812,7 @@ func TestCallDuringNameAcquisition(t *testing.T) {
 		t.Fatal(err)
 	}
 	grim, pol := listedPolicy(t)
-	s := New(func() *captureallow.Policy { return pol }, nil, testLog(&logBuf{}))
+	s := New(func() *permissions.Policy { return pol }, nil, testLog(&logBuf{}))
 	defer func() { _ = s.poller.Close() }()
 	// Authentication is orthogonal; this peer has already been checked.
 	s.callers[0] = caller{state: callerKnown, name: client.UniqueName(), exe: grim}
@@ -924,12 +950,8 @@ func TestListedPathOtherFileRefused(t *testing.T) {
 }
 
 // listedPolicy is a policy listing one real file, and that file as a peer.
-func listedPolicy(t *testing.T) (peerexe.ExeFile, *captureallow.Policy) {
+func listedPolicy(t *testing.T) (peerexe.ExeFile, *permissions.Policy) {
 	t.Helper()
 	grim := tempExe(t, "grim")
-	pol, err := captureallow.Parse(strings.NewReader(grim.Path + "\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return grim, pol
+	return grim, parsePermissions(t, grim.Path+" capture\n")
 }

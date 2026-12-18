@@ -12,7 +12,7 @@ import (
 
 	"bnema.dev/purego-pipewire/pipewire"
 	"bnema.dev/zerobus"
-	"github.com/bnema/neferwl/internal/adapters/captureallow"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
@@ -55,7 +55,7 @@ func newProducer(t *testing.T) *producer {
 	t.Helper()
 	cmds := make(chan domain.CastCommand, 16)
 	p := &producer{t: t, now: time.Unix(1000, 0), cmds: cmds}
-	p.s = New(func() *captureallow.Policy { return captureallow.Disabled() }, cmds, testLog(&logBuf{}))
+	p.s = New(func() *permissions.Policy { return nil }, cmds, testLog(&logBuf{}))
 	t.Cleanup(func() { _ = p.s.poller.Close() })
 	p.bus = newMockbus(t)
 	p.bus.EXPECT().NewSignalTo(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(

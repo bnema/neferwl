@@ -38,7 +38,7 @@ func (s *Service) applyInventory(inv domain.CastInventory) {
 }
 
 // notifyAllowed sends a body-less signal to each peer that passed the caller
-// check and whose executable the allowlist admits now. The signals are
+// check and whose executable holds the capture permission now. The signals are
 // directed: the inventory (output names, window titles) is never broadcast,
 // so a peer that was refused, or has not been checked, learns nothing. At
 // most maxCallers peers are served, from the cache, without allocation. The

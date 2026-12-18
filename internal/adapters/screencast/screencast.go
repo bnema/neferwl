@@ -11,7 +11,7 @@
 // connection, the PipeWire loop, the sessions and the streams. It waits for
 // the bus, the PipeWire loop and wake-ups from other goroutines (the wayland
 // sink and screenshot jobs) in a single poll. Callers are checked against
-// the capture allowlist through a pidfd before anything is dispatched.
+// the capture permission through a pidfd before anything is dispatched.
 package screencast
 
 import (
@@ -26,9 +26,9 @@ import (
 	"bnema.dev/zerobus"
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/busretry"
-	"github.com/bnema/neferwl/internal/adapters/captureallow"
 	"github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/adapters/fdwait"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"
@@ -70,7 +70,7 @@ var _ ports.CastSink = (*Service)(nil)
 // Service is the screencast adapter. Create it with New and run it once
 // with Run; Push and Inventory are the only methods other goroutines call.
 type Service struct {
-	policy func() *captureallow.Policy
+	policy func() *permissions.Policy
 	cmds   chan<- domain.CastCommand
 	log    zerowrap.Logger
 
@@ -139,9 +139,10 @@ func signal(ch chan<- struct{}) {
 	}
 }
 
-// New creates the service. policy returns the capture allowlist in force;
+// New creates the service. policy returns the permissions in force; only
+// callers holding the capture cap are served (a nil policy serves nobody);
 // cmds carries the commands for the wayland server.
-func New(policy func() *captureallow.Policy, cmds chan<- domain.CastCommand, log zerowrap.Logger) *Service {
+func New(policy func() *permissions.Policy, cmds chan<- domain.CastCommand, log zerowrap.Logger) *Service {
 	s := &Service{
 		policy: policy,
 		cmds:   cmds,
