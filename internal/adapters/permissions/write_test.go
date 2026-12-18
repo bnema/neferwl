@@ -460,3 +460,93 @@ func TestWriteAtomicCommittedNotDurable(t *testing.T) {
 	}
 	assertUnchanged(t, filepath.Join(dir, "permissions"), content, 0o644)
 }
+
+func TestPolicyRawByteLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		oversized  bool
+	}{
+		{"exact with newline", strings.Repeat("#", maxSize-1) + "\n", false},
+		{"exact without newline", strings.Repeat("#", maxSize), false},
+		{"over without newline", strings.Repeat("#", maxSize+1), true},
+		{"exact CRLF", strings.Repeat("#\r\n", maxSize/3) + "#", false},
+		{"oversized CRLF", strings.Repeat("#\r\n", maxSize/3+1), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, perr := Parse(strings.NewReader(tc.data))
+			rs, rerr := ParseRules(strings.NewReader(tc.data))
+			if !tc.oversized {
+				if perr != nil || rerr != nil {
+					t.Fatalf("exact-limit policy rejected: Parse %v, ParseRules %v", perr, rerr)
+				}
+				return
+			}
+			var pe, re *ParseError
+			if p != nil || rs != nil || !errors.As(perr, &pe) || !errors.As(rerr, &re) || pe.Msg != "file too large" || *pe != *re {
+				t.Fatalf("expected matching size errors: Parse %v, ParseRules %v", perr, rerr)
+			}
+		})
+	}
+}
+
+func TestRejectExplicitZeroUntil(t *testing.T) {
+	for _, stamp := range []string{"0001-01-01T00:00:00Z", "0001-01-01T01:00:00+01:00", "0000-12-31T23:00:00-01:00"} {
+		data := "/a admin until=" + stamp + "\n"
+		p, err := Parse(strings.NewReader(data))
+		if p != nil || err == nil || !strings.Contains(err.Error(), "zero instant") {
+			t.Errorf("Parse(%q) = %v, %v", stamp, p, err)
+		}
+		if rs, err := ParseRules(strings.NewReader(data)); rs != nil || err == nil {
+			t.Errorf("ParseRules(%q) = %v, %v", stamp, rs, err)
+		}
+	}
+}
+
+func TestEditRejectsInvalidOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name, original, wantErr string
+		line                    Line
+	}{
+		{"over limit", strings.Repeat("#", maxSize-1) + "\n", "file too large", Line{Exe: "/b", Caps: domain.CapRead}},
+		{"invalid syntax", "/a read\n", "clean absolute", Line{Exe: "relative", Caps: domain.CapRead}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "permissions")
+			if err := os.WriteFile(path, []byte(tc.original), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := Edit(path, uid, t0, func(rs *Rules) error { rs.Lines = append(rs.Lines, tc.line); return nil })
+			var pe *ParseError
+			if !errors.As(err, &pe) || !strings.Contains(pe.Msg, tc.wantErr) {
+				t.Fatalf("Edit: %v", err)
+			}
+			assertUnchanged(t, path, tc.original, 0o600)
+		})
+	}
+}
+
+func TestRulesSubsecondExpiry(t *testing.T) {
+	const original = "/a read until=2026-12-18T13:00:00.123456789Z\n"
+	rs := mustRules(t, original)
+	now := t0.Add(123 * time.Millisecond)
+	if err := rs.Add("/b", domain.CapAct, time.Nanosecond, now); err != nil {
+		t.Fatal(err)
+	}
+	data := rs.Bytes()
+	if got := string(data); got != original+"/b act until=2026-12-18T12:00:00.123000001Z\n" {
+		t.Fatalf("Bytes = %q", got)
+	}
+	p, err := Parse(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if until, ok := p.NextExpiry(now); !ok || !until.Equal(now.Add(time.Nanosecond)) {
+		t.Fatalf("NextExpiry = %v, %v", until, ok)
+	}
+	if err := rs.Add("/c", domain.CapAct, time.Nanosecond, time.Time{}.Add(-time.Nanosecond)); err == nil {
+		t.Fatal("timed add accepted a zero expiry")
+	}
+	if !bytes.Equal(rs.Bytes(), data) {
+		t.Fatal("failed add changed rules")
+	}
+}

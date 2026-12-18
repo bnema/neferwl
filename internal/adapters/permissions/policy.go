@@ -7,7 +7,7 @@ package permissions
 
 import (
 	"bufio"
-	"errors"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -156,7 +156,7 @@ func (e *ParseError) Error() string {
 // Parse reads the file format:
 //
 //   - blank lines and lines starting with `#` are ignored;
-//   - any other line is `<absolute exe path> <cap>[,<cap>...] [until=<RFC3339>]`,
+//   - any other line is `<absolute exe path> <cap>[,<cap>...] [until=<RFC3339Nano>]`,
 //     tokenised from the end: an optional last white-space separated field
 //     starting with `until=`, then the caps field; the path is the rest,
 //     trimmed, and may contain spaces;
@@ -168,17 +168,38 @@ func (e *ParseError) Error() string {
 // An expired line is valid and grants nothing. An error names its line; the
 // whole file is then invalid and the policy nil.
 func Parse(r io.Reader) (*Policy, error) {
-	p := &Policy{rules: map[string]rule{}}
-	sc := bufio.NewScanner(io.LimitReader(r, maxSize+1))
+	data, err := readPolicyBytes(r)
+	if err != nil {
+		return nil, err
+	}
+	return parsePolicyBytes(data)
+}
+
+func readPolicyBytes(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSize {
+		return nil, &ParseError{Line: bytes.Count(data[:maxSize], []byte{'\n'}) + 1, Msg: "file too large"}
+	}
+	return data, nil
+}
+
+func policyScanner(data []byte) *bufio.Scanner {
+	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 4096), maxSize+1)
-	n, read := 0, 0
+	return sc
+}
+
+// parsePolicyBytes parses data already bounded by readPolicyBytes.
+func parsePolicyBytes(data []byte) (*Policy, error) {
+	p := &Policy{rules: map[string]rule{}}
+	sc := policyScanner(data)
+	n := 0
 	for sc.Scan() {
 		n++
 		raw := sc.Text()
-		read += len(raw) + 1
-		if read > maxSize {
-			return nil, &ParseError{Line: n, Text: clip(raw), Msg: "file too large"}
-		}
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -193,9 +214,6 @@ func Parse(r io.Reader) (*Policy, error) {
 		p.rules[path] = ru
 	}
 	if err := sc.Err(); err != nil {
-		if errors.Is(err, bufio.ErrTooLong) {
-			return nil, &ParseError{Line: n + 1, Msg: "file too large"}
-		}
 		return nil, err
 	}
 	return p, nil
@@ -206,16 +224,19 @@ func Parse(r io.Reader) (*Policy, error) {
 func parseLine(line string) (path string, r rule, msg string) {
 	rest, last, ok := cutLast(line)
 	if !ok {
-		return "", rule{}, "want <absolute exe path> <caps> [until=<RFC3339>]"
+		return "", rule{}, "want <absolute exe path> <caps> [until=<RFC3339Nano>]"
 	}
 	if v, isUntil := strings.CutPrefix(last, untilPrefix); isUntil {
-		t, err := time.Parse(time.RFC3339, v)
+		t, err := time.Parse(time.RFC3339Nano, v)
 		if err != nil {
-			return "", rule{}, "bad until, want RFC3339"
+			return "", rule{}, "bad until, want RFC3339Nano"
+		}
+		if t.IsZero() {
+			return "", rule{}, "until must not be the zero instant"
 		}
 		r.until = t
 		if rest, last, ok = cutLast(rest); !ok {
-			return "", rule{}, "want <absolute exe path> <caps> [until=<RFC3339>]"
+			return "", rule{}, "want <absolute exe path> <caps> [until=<RFC3339Nano>]"
 		}
 	}
 	path = rest

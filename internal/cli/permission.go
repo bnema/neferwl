@@ -176,9 +176,9 @@ func status(until, now time.Time) string {
 	case until.IsZero():
 		return "permanent"
 	case now.Before(until):
-		return "until " + until.Format(time.RFC3339)
+		return "until " + until.Format(time.RFC3339Nano)
 	default:
-		return "expired " + until.Format(time.RFC3339)
+		return "expired " + until.Format(time.RFC3339Nano)
 	}
 }
 
@@ -442,7 +442,7 @@ func explain(pol *permissions.Policy, exe string, dev, ino uint64, c domain.Caps
 	case entry.Caps&c == 0:
 		return denied("cap not granted: %s holds %s", displayPath(entry.Exe), strings.Join(entry.Caps.Names(), ","))
 	case !entry.Until.IsZero() && !now.Before(entry.Until):
-		return denied("expired at %s", entry.Until.Format(time.RFC3339))
+		return denied("expired at %s", entry.Until.Format(time.RFC3339Nano))
 	}
 	listed := "cannot be stat'ed"
 	if d, i, err := fileID(entry.Exe); err == nil {

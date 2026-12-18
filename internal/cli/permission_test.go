@@ -382,3 +382,16 @@ func TestPermissionDisplayPath(t *testing.T) {
 		t.Fatalf("rm: code %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }
+
+func TestPermissionAddSubsecond(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "permissions")
+	var out bytes.Buffer
+	p := permCmd{env: Env{Stdout: &out, Stderr: io.Discard}, priv: asUser(t, 0), now: time.Date(2026, 12, 18, 12, 0, 0, 123000000, time.UTC)}
+	if err := p.add([]string{"--file", path, "--for", "1ns", "--", "/a", "read"}); err != nil {
+		t.Fatal(err)
+	}
+	const line = "/a read until=2026-12-18T12:00:00.123000001Z\n"
+	if got := readFile(t, path); got != line || out.String() != line {
+		t.Fatalf("file %q, stdout %q", got, out.String())
+	}
+}

@@ -1,7 +1,6 @@
 package permissions
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/rand"
 	"errors"
@@ -42,17 +41,16 @@ type Rules struct {
 // ParseRules reads the file format of Parse, keeping comments, blank lines
 // and order. It rejects exactly what Parse rejects.
 func ParseRules(r io.Reader) (*Rules, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxSize+1))
+	data, err := readPolicyBytes(r)
 	if err != nil {
 		return nil, err
 	}
 	// Parse is the single validator: same errors, same line numbers.
-	if _, err := Parse(bytes.NewReader(data)); err != nil {
+	if _, err := parsePolicyBytes(data); err != nil {
 		return nil, err
 	}
 	rs := &Rules{}
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 4096), maxSize+1)
+	sc := policyScanner(data)
 	for sc.Scan() {
 		raw := sc.Text()
 		line := strings.TrimSpace(raw)
@@ -73,7 +71,7 @@ func ParseRules(r io.Reader) (*Rules, error) {
 }
 
 // Bytes serialises rs. Rule lines are written canonically as
-// `exe caps[ until=RFC3339]`; every line ends with a newline.
+// `exe caps[ until=RFC3339Nano]`; every line ends with a newline.
 func (rs *Rules) Bytes() []byte {
 	var b bytes.Buffer
 	for _, l := range rs.Lines {
@@ -90,7 +88,7 @@ func (rs *Rules) Bytes() []byte {
 func formatRule(l Line) string {
 	s := l.Exe + " " + strings.Join(l.Caps.Names(), ",")
 	if !l.Until.IsZero() {
-		s += " " + untilPrefix + l.Until.Format(time.RFC3339)
+		s += " " + untilPrefix + l.Until.Format(time.RFC3339Nano)
 	}
 	return s
 }
@@ -132,8 +130,8 @@ func validLine(l Line) error {
 // appended at the end. dur == 0 makes the line permanent. dur > 0 never
 // shortens a grant: a permanent line stays permanent, a timed line keeps the
 // later of its expiry and now+dur, and a new line expires at now+dur. now+dur
-// is truncated to the second. The resulting line must be valid (input requires
-// admin); on error rs is unchanged.
+// retains nanosecond precision. The resulting line must be valid (input
+// requires admin); on error rs is unchanged.
 func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.Time) error {
 	if err := ValidExe(exe); err != nil {
 		return err
@@ -143,6 +141,13 @@ func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.T
 	}
 	if dur < 0 {
 		return errors.New("permissions: negative duration")
+	}
+	var until time.Time
+	if dur > 0 {
+		until = now.Add(dur).UTC()
+		if until.IsZero() || !until.After(now) {
+			return errors.New("permissions: positive duration must yield a nonzero expiry after now")
+		}
 	}
 	i := rs.find(exe)
 	l := Line{Exe: exe}
@@ -155,7 +160,7 @@ func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.T
 	case dur == 0:
 		l.Until = time.Time{}
 	case !permanent:
-		if until := now.Add(dur).UTC().Truncate(time.Second); until.After(l.Until) {
+		if l.Until.IsZero() || until.After(l.Until) {
 			l.Until = until
 		}
 	}
@@ -264,7 +269,11 @@ func Edit(path string, owner uint32, now time.Time, fn func(*Rules) error) error
 		return err
 	}
 	rs.PruneExpired(now)
-	return writeAtomic(dir, name, owner, rs.Bytes())
+	data := rs.Bytes()
+	if _, err := Parse(bytes.NewReader(data)); err != nil {
+		return fmt.Errorf("invalid edited permissions: %w", err)
+	}
+	return writeAtomic(dir, name, owner, data)
 }
 
 func lockPolicyDir(dir int, owner uint32) (int, error) {
