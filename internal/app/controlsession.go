@@ -17,7 +17,7 @@ import (
 var errReservedID = errors.New("session id \"desktop\" is reserved for the desktop session")
 
 // errNoGrants: a desktop control socket needs a grants policy. Without one,
-// control.Options.Grants would be nil, which grants every client every cap.
+// control.Options.Permissions would be nil, which grants every client every cap.
 var errNoGrants = errors.New("desktop control without a grants policy")
 
 // controlOptionsFor completes base with the grants of the plan's session kind.
@@ -28,10 +28,10 @@ func controlOptionsFor(plan core.BackendPlan, grants ports.Permissions, base con
 		if grants == nil {
 			return control.Options{}, errNoGrants
 		}
-		base.Grants = grants
+		base.Permissions = grants
 		return base, nil
 	}
-	base.Grants = nil
+	base.Permissions = nil
 	return base, nil
 }
 

@@ -49,13 +49,13 @@ func TestControlOptionsForGrants(t *testing.T) {
 			if tc.wantErr != nil {
 				return
 			}
-			if (got.Grants != nil) != tc.wantGrant {
-				t.Fatalf("Grants set = %v, want %v", got.Grants != nil, tc.wantGrant)
+			if (got.Permissions != nil) != tc.wantGrant {
+				t.Fatalf("Permissions set = %v, want %v", got.Permissions != nil, tc.wantGrant)
 			}
 			if got.FramesDir != "/x" {
 				t.Fatalf("base options lost: %+v", got)
 			}
-			if plan.ControlKind == domain.KindDesktop && got.Grants == nil {
+			if plan.ControlKind == domain.KindDesktop && got.Permissions == nil {
 				t.Fatal("desktop control with nil grants")
 			}
 		})

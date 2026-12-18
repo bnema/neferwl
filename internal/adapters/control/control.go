@@ -38,16 +38,20 @@ type Options struct {
 	Keymap    *xkb.Keymap
 	Keymaps   <-chan *xkb.Keymap
 	Security  ports.SessionSecurity
-	// Grants decides the caps of each connection, per request. Nil gives every
-	// client domain.CapsAll, as a headless session does.
-	Grants ports.Permissions
+	// Permissions decides the caps of each connection, per request. Nil gives
+	// every client domain.CapsAll, as a headless session does.
+	Permissions ports.Permissions
+	// Denials receives a report each time the server refuses a request of an
+	// identified peer as forbidden. Sends never block: a report is dropped
+	// when the channel is full or nil.
+	Denials chan<- domain.PermissionDenial
 	// Events carries the core's published states to subscribers; nil
 	// refuses the subscribe op.
 	Events <-chan domain.StateEvent
 	// UserInput carries rate-limited non-control input to subscribers.
 	UserInput <-chan struct{}
 
-	// resolver identifies peers when Grants is set; tests replace it.
+	// resolver identifies peers when Permissions is set; tests replace it.
 	resolver peerResolver
 
 	// WriteTimeout bounds every write to a connection; a peer that does not
@@ -71,7 +75,8 @@ type Server struct {
 	injectMu     sync.Mutex
 	injector     *injector
 	keymaps      <-chan *xkb.Keymap
-	grants       ports.Permissions
+	permissions  ports.Permissions
+	denials      chan<- domain.PermissionDenial
 	resolver     peerResolver
 	listener     *net.UnixListener
 	ids          *workspaceid.IDs
@@ -134,15 +139,16 @@ func listen(path string, ids *workspaceid.IDs, opts Options) (*Server, error) {
 	s.framesDir = opts.FramesDir
 	s.shooter = opts.Shooter
 	s.keymaps = opts.Keymaps
-	s.grants = opts.Grants
+	s.permissions = opts.Permissions
+	s.denials = opts.Denials
 	s.writeTimeout = opts.WriteTimeout
 	if s.writeTimeout <= 0 {
 		s.writeTimeout = defaultWriteTimeout
 	}
 	if opts.Events != nil {
-		// Only a desktop session (Grants set) suspends streams under a lock.
+		// Only a desktop session (Permissions set) suspends streams under a lock.
 		var security ports.SessionSecurity
-		if opts.Grants != nil {
+		if opts.Permissions != nil {
 			security = opts.Security
 		}
 		s.events = opts.Events
@@ -260,7 +266,7 @@ func (s *Server) Run(ctx context.Context, out chan<- ports.ControlRequest) error
 				log.Warn().Msg("peer rejected")
 				return
 			}
-			peer := newConnPeer(conn, s.grants, s.resolver, int(cred.Pid))
+			peer := newConnPeer(conn, s.permissions, s.resolver, int(cred.Pid))
 			defer peer.close()
 			s.serve(ctx, connCtx, cancel, conn, out, peer)
 		}()
@@ -340,15 +346,12 @@ type command struct {
 	Summary string   `json:"summary"`
 }
 
+// capNames lists the control caps of c in display order; never nil, so the
+// wire carries [] rather than null.
 func capNames(c domain.Caps) []string {
-	names := []string{}
-	for _, item := range []struct {
-		bit  domain.Caps
-		name string
-	}{{domain.CapRead, "read"}, {domain.CapAct, "act"}, {domain.CapInput, "input"}, {domain.CapCapture, "capture"}, {domain.CapAdmin, "admin"}} {
-		if c&item.bit != 0 {
-			names = append(names, item.name)
-		}
+	names := (c & domain.CapsAll).Names()
+	if names == nil {
+		names = []string{}
 	}
 	return names
 }
@@ -420,7 +423,7 @@ func (s *Server) serve(runCtx, connCtx context.Context, cancel context.CancelFun
 		if len(req.ID) == 0 {
 			req.ID = nullID
 		}
-		caps := peer.caps()
+		caps, who := peer.access()
 		if req.Op == "hello" {
 			commands := []command{}
 			for _, spec := range domain.Commands() {
@@ -451,7 +454,7 @@ func (s *Server) serve(runCtx, connCtx context.Context, cancel context.CancelFun
 		}
 		if req.Op == "subscribe" {
 			stopped := make(chan struct{})
-			if s.subscribe(ctx, func() { cancel(); close(stopped) }, conn, write, req, caps, peer) {
+			if s.subscribe(ctx, func() { cancel(); close(stopped) }, conn, write, req, caps, who, peer) {
 				// The writer owns the connection now: lines are drained and
 				// ignored until it closes. serve ends only once the writer has
 				// freed its slot, so ControlClosed follows the release.
@@ -475,6 +478,9 @@ func (s *Server) serve(runCtx, connCtx context.Context, cancel context.CancelFun
 		}
 		response := s.dispatch(ctx, req, caps, out, &announced)
 		response.noState = caps&domain.CapRead == 0
+		if response.Error == ports.ControlErrForbidden {
+			s.reportDenial(who, requestCaps(req), caps)
+		}
 		if ctx.Err() != nil {
 			finish()
 			return
@@ -528,12 +534,13 @@ func watchClose(ctx context.Context, conn *net.UnixConn, cancel context.CancelFu
 
 // subscribe starts the stream of req's connection and reports whether it
 // did; otherwise it has answered with the refusal.
-func (s *Server) subscribe(ctx context.Context, done func(), conn *net.UnixConn, write func(any) error, req request, caps domain.Caps, peer *connPeer) bool {
+func (s *Server) subscribe(ctx context.Context, done func(), conn *net.UnixConn, write func(any) error, req request, caps domain.Caps, who ports.Peer, peer *connPeer) bool {
 	refuse := func(code string) {
 		_ = write(reply{ID: req.ID, Error: code, noState: caps&domain.CapRead == 0})
 	}
 	switch {
 	case caps&opCaps(req) != opCaps(req):
+		s.reportDenial(who, opCaps(req), caps)
 		refuse(ports.ControlErrForbidden)
 	case s.hub == nil:
 		refuse(ports.ControlErrBadRequest)
@@ -548,6 +555,43 @@ func (s *Server) subscribe(ctx context.Context, done func(), conn *net.UnixConn,
 		refuse(ports.ControlErrBusy)
 	}
 	return false
+}
+
+// reportDenial tells Options.Denials that who was refused the lowest cap of
+// need it lacks. A peer whose executable is unknown, or a refusal that misses
+// no cap (an unknown op from a peer holding none), reports nothing. The send
+// never blocks: a full or nil channel drops the report.
+func (s *Server) reportDenial(who ports.Peer, need, caps domain.Caps) {
+	missing := need &^ caps
+	if missing == 0 || who.Exe == "" || who.ExeErr != nil {
+		return
+	}
+	select {
+	case s.denials <- domain.PermissionDenial{Exe: who.Exe, Cap: missing & -missing}:
+	default:
+	}
+}
+
+// requestCaps is every cap req needs, whether the server or core checks it:
+// the op's, read for an until predicate, capture for shots and, for a do,
+// the caps of each action of its chain.
+func requestCaps(req request) domain.Caps {
+	need := opCaps(req)
+	if req.Until != nil {
+		need |= domain.CapRead
+	}
+	switch req.Op {
+	case "do", "inject", "shot":
+		if shots, err := requestShots(req); err == nil && len(shots) > 0 {
+			need |= domain.CapCapture
+		}
+	}
+	if req.Op == "do" {
+		for _, seg := range domain.SplitActions(req.Action) {
+			need |= domain.ActionCaps(seg)
+		}
+	}
+	return need
 }
 
 // opCaps is what an op needs before it reaches core; core still checks each

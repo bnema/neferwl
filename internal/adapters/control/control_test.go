@@ -403,6 +403,13 @@ func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 // newGrantsRigEvents is newGrantsRig with a subscription event source.
 func newGrantsRigEvents(t *testing.T, pidfdErr error, events <-chan domain.StateEvent, input <-chan struct{}) *grantsRig {
 	t.Helper()
+	return newGrantsRigOpts(t, pidfdErr, Options{Events: events, UserInput: input})
+}
+
+// newGrantsRigOpts is newGrantsRig with extra options; the rig sets
+// Permissions, resolver and Keymap.
+func newGrantsRigOpts(t *testing.T, pidfdErr error, opts Options) *grantsRig {
+	t.Helper()
 	r := &grantsRig{t: t, out: make(chan ports.ControlRequest), grants: map[string]domain.Caps{}, ino: 9}
 	resolver := newMockpeerResolver(t)
 	if pidfdErr != nil {
@@ -433,7 +440,8 @@ func newGrantsRigEvents(t *testing.T, pidfdErr error, events <-chan domain.State
 		}
 		t.Fatal(err)
 	}
-	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{Grants: grants, resolver: resolver, Keymap: km, Events: events, UserInput: input})
+	opts.Permissions, opts.resolver, opts.Keymap = grants, resolver, km
+	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,11 +721,12 @@ func TestGrantsUnidentifiedPeerHoldsNothing(t *testing.T) {
 	})
 }
 
-// Without grants (a headless session) every client holds every cap and the
-// peer is never identified.
-func TestNilGrantsGiveCapsAll(t *testing.T) {
+// Without permissions (a headless session) every client holds every cap, the
+// peer is never identified and nothing is reported as denied.
+func TestNilPermissionsGiveCapsAll(t *testing.T) {
 	resolver := newMockpeerResolver(t) // no expectation: any call fails the test
-	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{resolver: resolver})
+	denials := make(chan domain.PermissionDenial, 4)
+	s, err := Listen(filepath.Join(t.TempDir(), "control.sock"), workspaceid.WithPrefix("test"), Options{resolver: resolver, Denials: denials})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,6 +779,9 @@ func TestNilGrantsGiveCapsAll(t *testing.T) {
 	}
 	if line, err = reader.ReadBytes('\n'); err != nil || !json.Valid(line) {
 		t.Fatalf("%s %v", line, err)
+	}
+	if len(denials) != 0 {
+		t.Fatalf("denials = %d, want 0", len(denials))
 	}
 }
 
@@ -1009,4 +1021,174 @@ func TestDoWindowIDTargetWire(t *testing.T) {
 	if got := readObj(t, reader); string(got["error"]) != `"no-target"` {
 		t.Fatalf("got %v, want no-target", got)
 	}
+}
+
+// The hello lists only the control caps, in display order, whatever else the
+// permissions grant.
+func TestGrantsHelloListsControlCapsOnly(t *testing.T) {
+	r := newGrantsRig(t, nil)
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapsEvery)
+	if caps, _ := r.hello(); !reflect.DeepEqual(caps, []string{"read", "act", "input", "capture", "admin"}) {
+		t.Fatalf("caps = %v", caps)
+	}
+	r.grant(exeReader, domain.CapCapture|domain.CapRead|domain.CapKeyboard)
+	if caps, _ := r.hello(); !reflect.DeepEqual(caps, []string{"read", "capture"}) {
+		t.Fatalf("caps = %v", caps)
+	}
+}
+
+// drainDenials returns what the server has reported so far. The server reports
+// before it writes the reply, so after a reply nothing is still on its way.
+func drainDenials(ch <-chan domain.PermissionDenial) []domain.PermissionDenial {
+	var got []domain.PermissionDenial
+	for {
+		select {
+		case d := <-ch:
+			got = append(got, d)
+		default:
+			return got
+		}
+	}
+}
+
+func TestDenialReportsLowestMissingCap(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		caps  domain.Caps
+		line  string
+		want  domain.Caps
+		core  bool // core refuses, not the server
+		event bool // a subscribe server
+	}{
+		{"inject without input", domain.CapRead, `{"id":1,"op":"inject","kind":"key","combo":"a"}`, domain.CapInput, false, false},
+		{"output without admin", domain.CapAct, `{"id":1,"op":"output-add","mode":"800x600"}`, domain.CapAdmin, false, false},
+		{"query without read", domain.CapAct, `{"id":1,"op":"query","what":"state"}`, domain.CapRead, false, false},
+		{"do with shot without capture", domain.CapAct, `{"id":1,"op":"do","action":"none","shot":true}`, domain.CapCapture, false, false},
+		{"until without read", domain.CapAct, `{"id":1,"op":"do","action":"none","until":"window-mapped app_id=foot"}`, domain.CapRead, false, false},
+		{"nothing granted, lowest of read and act", 0, `{"id":1,"op":"do","action":"none","until":"window-mapped app_id=foot"}`, domain.CapRead, false, false},
+		{"subscribe without read", domain.CapAct, `{"id":1,"op":"subscribe"}`, domain.CapRead, false, true},
+		{"core refuses a spawn without admin", domain.CapAct, `{"id":1,"op":"do","action":"spawn foot"}`, domain.CapAdmin, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			denials := make(chan domain.PermissionDenial, 4)
+			opts := Options{Denials: denials}
+			if tc.event {
+				opts.Events = make(chan domain.StateEvent)
+			}
+			r := newGrantsRigOpts(t, nil, opts)
+			r.setExe(exeReader)
+			r.grant(exeReader, tc.caps)
+			if tc.core {
+				go func() {
+					d := (<-r.out).(ports.ControlDo)
+					d.Reply <- ports.ControlReply{Err: ports.ControlErrForbidden}
+				}()
+				if got := r.exchange(tc.line); string(got["error"]) != `"forbidden"` {
+					t.Fatal(got)
+				}
+			} else {
+				r.forbidden(tc.line)
+			}
+			got := drainDenials(denials)
+			if want := []domain.PermissionDenial{{Exe: exeReader, Cap: tc.want}}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("denials = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestDenialNotReportedForAllowedOrMalformedRequests(t *testing.T) {
+	denials := make(chan domain.PermissionDenial, 4)
+	r := newGrantsRigOpts(t, nil, Options{Denials: denials})
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapRead)
+	r.hello()
+	go func() {
+		q := (<-r.out).(ports.ControlQuery)
+		q.Reply <- ports.ControlReply{Done: domain.WaitCommitted}
+	}()
+	if got := r.exchange(`{"id":2,"op":"query","what":"state"}`); string(got["ok"]) != "true" {
+		t.Fatal(got)
+	}
+	if got := r.exchange(`{"id":3,"op":"unknown"}`); string(got["error"]) != `"bad-request"` {
+		t.Fatal(got)
+	}
+	if got := drainDenials(denials); len(got) != 0 {
+		t.Fatalf("denials = %+v", got)
+	}
+}
+
+// A full channel drops the report: the refusal is answered at once.
+func TestDenialDroppedWhenChannelFull(t *testing.T) {
+	denials := make(chan domain.PermissionDenial, 1)
+	first := domain.PermissionDenial{Exe: "/usr/bin/first", Cap: domain.CapAct}
+	denials <- first
+	r := newGrantsRigOpts(t, nil, Options{Denials: denials})
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapRead)
+	r.forbidden(`{"id":1,"op":"inject","kind":"key","combo":"a"}`)
+	r.forbidden(`{"id":2,"op":"shot"}`)
+	if got := drainDenials(denials); !reflect.DeepEqual(got, []domain.PermissionDenial{first}) {
+		t.Fatalf("denials = %+v", got)
+	}
+}
+
+// Without a channel the refusal is answered as before.
+func TestDenialNilChannel(t *testing.T) {
+	r := newGrantsRig(t, nil)
+	r.setExe(exeReader)
+	r.grant(exeReader, domain.CapRead)
+	r.forbidden(`{"id":1,"op":"inject","kind":"key","combo":"a"}`)
+}
+
+// A peer whose executable is unknown is refused but never reported: there is
+// no executable to name.
+func TestDenialUnknownExeReportsNothing(t *testing.T) {
+	t.Run("exe error at accept", func(t *testing.T) {
+		denials := make(chan domain.PermissionDenial, 4)
+		r := newGrantsRigOpts(t, nil, Options{Denials: denials})
+		r.setExe(exeReader)
+		r.mu.Lock()
+		r.exeErr = peerexe.ErrExeDeleted
+		r.mu.Unlock()
+		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
+		if got := drainDenials(denials); len(got) != 0 {
+			t.Fatalf("denials = %+v", got)
+		}
+	})
+	t.Run("exe error after accept", func(t *testing.T) {
+		denials := make(chan domain.PermissionDenial, 4)
+		r := newGrantsRigOpts(t, nil, Options{Denials: denials})
+		r.setExe(exeReader)
+		r.grant(exeReader, domain.CapAct)
+		r.hello()
+		r.mu.Lock()
+		r.exeErr = peerexe.ErrExeDeleted
+		r.mu.Unlock()
+		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
+		if got := drainDenials(denials); len(got) != 0 {
+			t.Fatalf("denials = %+v", got)
+		}
+	})
+	t.Run("another program since accept", func(t *testing.T) {
+		denials := make(chan domain.PermissionDenial, 4)
+		r := newGrantsRigOpts(t, nil, Options{Denials: denials})
+		r.setExe(exeReader)
+		r.grant(exeOther, domain.CapRead)
+		r.hello()
+		r.setExe(exeOther)
+		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
+		if got := drainDenials(denials); len(got) != 0 {
+			t.Fatalf("denials = %+v", got)
+		}
+	})
+	t.Run("no pidfd", func(t *testing.T) {
+		denials := make(chan domain.PermissionDenial, 4)
+		r := newGrantsRigOpts(t, peerexe.ErrNoPidfd, Options{Denials: denials})
+		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
+		if got := drainDenials(denials); len(got) != 0 {
+			t.Fatalf("denials = %+v", got)
+		}
+	})
 }
