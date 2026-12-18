@@ -1,0 +1,348 @@
+package permissions
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bnema/neferwl/internal/domain"
+)
+
+func mustRules(t *testing.T, s string) *Rules {
+	t.Helper()
+	rs, err := ParseRules(strings.NewReader(s))
+	if err != nil {
+		t.Fatalf("ParseRules: %v", err)
+	}
+	return rs
+}
+
+func TestRulesAdd(t *testing.T) {
+	soon := t0.Add(30 * time.Minute).Format(time.RFC3339)
+	tests := []struct {
+		name string
+		in   string
+		exe  string
+		caps domain.Caps
+		dur  time.Duration
+		want string
+	}{
+		{name: "new permanent", in: "", exe: "/usr/bin/grim", caps: domain.CapCapture,
+			want: "/usr/bin/grim capture\n"},
+		{name: "new timed", in: "", exe: "/opt/My App/x", caps: domain.CapRead, dur: time.Hour,
+			want: "/opt/My App/x read until=2026-12-18T13:00:00Z\n"},
+		{name: "union keeps order", in: "# h\n/a read\n/b act\n", exe: "/a", caps: domain.CapAct | domain.CapRead,
+			want: "# h\n/a read,act\n/b act\n"},
+		{name: "dur on permanent stays permanent", in: "/a read\n", exe: "/a", caps: domain.CapAct, dur: time.Hour,
+			want: "/a read,act\n"},
+		{name: "dur on timed", in: "/a read until=" + soon + "\n", exe: "/a", caps: domain.CapAct, dur: time.Hour,
+			want: "/a read,act until=2026-12-18T13:00:00Z\n"},
+		{name: "zero dur makes permanent", in: "/a read until=" + soon + "\n", exe: "/a", caps: domain.CapRead,
+			want: "/a read\n"},
+		{name: "appended at end", in: "/a read\n# tail\n", exe: "/b", caps: domain.CapRead,
+			want: "/a read\n# tail\n/b read\n"},
+		{name: "input with admin", in: "/a admin\n", exe: "/a", caps: domain.CapInput,
+			want: "/a input,admin\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := mustRules(t, tc.in)
+			if err := rs.Add(tc.exe, tc.caps, tc.dur, t0); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			if got := string(rs.Bytes()); got != tc.want {
+				t.Fatalf("Bytes = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRulesAddRejects(t *testing.T) {
+	tests := []struct {
+		name string
+		exe  string
+		caps domain.Caps
+		dur  time.Duration
+	}{
+		{"relative", "grim", domain.CapRead, 0},
+		{"empty", "", domain.CapRead, 0},
+		{"unclean", "/usr//bin/grim", domain.CapRead, 0},
+		{"dot", "/usr/./grim", domain.CapRead, 0},
+		{"trailing slash", "/usr/bin/", domain.CapRead, 0},
+		{"newline", "/usr/bin/a\nb", domain.CapRead, 0},
+		{"control", "/usr/bin/a\x7f", domain.CapRead, 0},
+		{"trailing space", "/usr/bin/a ", domain.CapRead, 0},
+		{"wildcard", "/usr/bin/*", domain.CapRead, 0},
+		{"no caps", "/a", 0, 0},
+		{"unknown bits", "/a", domain.CapsEvery + 1<<14, 0},
+		{"input without admin", "/a", domain.CapInput, 0},
+		{"negative dur", "/a", domain.CapRead, -time.Second},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := mustRules(t, "/b read\n")
+			if err := rs.Add(tc.exe, tc.caps, tc.dur, t0); err == nil {
+				t.Fatalf("Add(%q, %v) succeeded", tc.exe, tc.caps)
+			}
+			if got := string(rs.Bytes()); got != "/b read\n" {
+				t.Fatalf("rules changed on error: %q", got)
+			}
+		})
+	}
+}
+
+func TestRulesRemove(t *testing.T) {
+	const in = "# c\n/a read,act\n/b input,capture,admin\n"
+	tests := []struct {
+		name    string
+		exe     string
+		caps    domain.Caps
+		changed bool
+		wantErr string
+		want    string
+	}{
+		{name: "some caps", exe: "/a", caps: domain.CapAct, changed: true,
+			want: "# c\n/a read\n/b input,capture,admin\n"},
+		{name: "whole line", exe: "/a", caps: 0, changed: true,
+			want: "# c\n/b input,capture,admin\n"},
+		{name: "last caps drop line", exe: "/a", caps: domain.CapRead | domain.CapAct, changed: true,
+			want: "# c\n/b input,capture,admin\n"},
+		{name: "absent cap", exe: "/a", caps: domain.CapCapture, want: in},
+		{name: "absent exe", exe: "/z", caps: 0, want: in},
+		{name: "input and admin", exe: "/b", caps: domain.CapInput | domain.CapAdmin, changed: true,
+			want: "# c\n/a read,act\n/b capture\n"},
+		{name: "input alone", exe: "/b", caps: domain.CapInput, changed: true,
+			want: "# c\n/a read,act\n/b capture,admin\n"},
+		{name: "admin leaving input", exe: "/b", caps: domain.CapAdmin, wantErr: "remove input too", want: in},
+		{name: "bad exe", exe: "b", caps: 0, wantErr: "absolute", want: in},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := mustRules(t, in)
+			changed, err := rs.Remove(tc.exe, tc.caps)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Remove err = %v, want %q", err, tc.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			if changed != tc.changed {
+				t.Fatalf("changed = %v, want %v", changed, tc.changed)
+			}
+			if got := string(rs.Bytes()); got != tc.want {
+				t.Fatalf("Bytes = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRulesPruneExpired(t *testing.T) {
+	rs := mustRules(t, "# keep\n/old read until=2026-12-18T11:00:00Z\n/edge read until=2026-12-18T12:00:00Z\n"+
+		"/new read until=2026-12-18T13:00:00Z\n\n/perm act\n")
+	if n := rs.PruneExpired(t0); n != 2 {
+		t.Fatalf("pruned %d, want 2", n)
+	}
+	want := "# keep\n/new read until=2026-12-18T13:00:00Z\n\n/perm act\n"
+	if got := string(rs.Bytes()); got != want {
+		t.Fatalf("Bytes = %q, want %q", got, want)
+	}
+}
+
+func TestParseRulesMatchesParse(t *testing.T) {
+	for _, in := range []string{
+		"grim read\n", "/a\n", "/a input\n", "/a read\n/a act\n", "/a read until=never\n",
+		"/a/ read\n", "/a/* read\n", "/a bogus\n", strings.Repeat("#", maxSize+1),
+	} {
+		_, perr := Parse(strings.NewReader(in))
+		_, rerr := ParseRules(strings.NewReader(in))
+		if perr == nil || rerr == nil || perr.Error() != rerr.Error() {
+			t.Fatalf("%.40q: Parse err %v, ParseRules err %v", in, perr, rerr)
+		}
+	}
+}
+
+func TestRulesRoundTrip(t *testing.T) {
+	in := "# header\n\n  \t# indented\n/opt/My App/bin/run   act,read\n/b  admin,input until=2026-12-18T14:00:00+01:00\n/c capture\n"
+	rs := mustRules(t, in)
+	out := rs.Bytes()
+	want, err := Parse(strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("Parse(Bytes): %v\n%s", err, out)
+	}
+	we, ge := want.Entries(), got.Entries()
+	if len(we) != len(ge) {
+		t.Fatalf("entries %v, want %v", ge, we)
+	}
+	for i := range we {
+		if we[i].Exe != ge[i].Exe || we[i].Caps != ge[i].Caps || !we[i].Until.Equal(ge[i].Until) {
+			t.Fatalf("entry %d = %+v, want %+v", i, ge[i], we[i])
+		}
+	}
+	if !strings.HasPrefix(string(out), "# header\n\n  \t# indented\n/opt/My App/bin/run read,act\n") {
+		t.Fatalf("comments or canonical form lost:\n%s", out)
+	}
+	again := mustRules(t, string(out)).Bytes()
+	if !bytes.Equal(again, out) {
+		t.Fatalf("not stable:\n%s\n%s", out, again)
+	}
+}
+
+func TestEditCreatesFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "permissions")
+	err := Edit(path, uid, t0, func(rs *Rules) error {
+		return rs.Add("/usr/bin/grim", domain.CapCapture, time.Hour, t0)
+	})
+	if err != nil {
+		t.Fatalf("Edit: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "/usr/bin/grim capture until=2026-12-18T13:00:00Z\n"; string(data) != want {
+		t.Fatalf("file = %q, want %q", data, want)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode() != 0o644 {
+		t.Fatalf("mode = %v, want 0644", fi.Mode())
+	}
+	// The written file is accepted by the loader.
+	p, err := load(path, uid)
+	if err != nil || !p.Listed("/usr/bin/grim") {
+		t.Fatalf("load = %v, %v", p, err)
+	}
+	assertOnlyFile(t, filepath.Dir(path))
+}
+
+func TestEditUpdatesAndPrunes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "permissions")
+	in := "# keep me\n/old read until=2026-12-18T11:00:00Z\n/a read\n"
+	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := Edit(path, uid, t0, func(rs *Rules) error {
+		return rs.Add("/a", domain.CapAct, 0, t0)
+	})
+	if err != nil {
+		t.Fatalf("Edit: %v", err)
+	}
+	data, _ := os.ReadFile(path)
+	if want := "# keep me\n/a read,act\n"; string(data) != want {
+		t.Fatalf("file = %q, want %q", data, want)
+	}
+	fi, _ := os.Stat(path)
+	if fi.Mode() != 0o644 {
+		t.Fatalf("mode = %v, want 0644", fi.Mode())
+	}
+	assertOnlyFile(t, filepath.Dir(path))
+}
+
+func TestEditFnErrorLeavesOriginal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "permissions")
+	in := "/a read\n/old read until=2020-01-01T00:00:00Z\n"
+	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("boom")
+	err := Edit(path, uid, t0, func(rs *Rules) error {
+		_ = rs.Add("/b", domain.CapRead, 0, t0)
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Edit err = %v, want boom", err)
+	}
+	assertUnchanged(t, path, in, 0o600)
+}
+
+func TestEditInvalidFileNotOverwritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "permissions")
+	in := "/a read\ngrim read\n"
+	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	err := Edit(path, uid, t0, func(*Rules) error { called = true; return nil })
+	var pe *ParseError
+	if !errors.As(err, &pe) || pe.Line != 2 {
+		t.Fatalf("Edit err = %v, want ParseError line 2", err)
+	}
+	if called {
+		t.Fatal("fn called on an invalid file")
+	}
+	assertUnchanged(t, path, in, 0o600)
+}
+
+func TestEditRefusesSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	in := "/a read\n"
+	if err := os.WriteFile(real, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "permissions")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	add := func(rs *Rules) error { return rs.Add("/b", domain.CapRead, 0, t0) }
+	if err := Edit(link, uid, t0, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("Edit through file symlink err = %v", err)
+	}
+	assertUnchanged(t, real, in, 0o600)
+
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dirLink := filepath.Join(dir, "linkdir")
+	if err := os.Symlink(sub, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := Edit(filepath.Join(dirLink, "permissions"), uid, t0, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("Edit through dir symlink err = %v", err)
+	}
+	if entries, _ := os.ReadDir(sub); len(entries) != 0 {
+		t.Fatalf("files written through dir symlink: %v", entries)
+	}
+}
+
+func assertUnchanged(t *testing.T, path, want string, mode os.FileMode) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != want {
+		t.Fatalf("file = %q, want original %q", data, want)
+	}
+	fi, _ := os.Stat(path)
+	if fi.Mode() != mode {
+		t.Fatalf("mode = %v, want %v", fi.Mode(), mode)
+	}
+	assertOnlyFile(t, filepath.Dir(path))
+}
+
+// assertOnlyFile checks that no temporary file is left in dir.
+func assertOnlyFile(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Fatalf("temporary file left: %s", e.Name())
+		}
+	}
+}
