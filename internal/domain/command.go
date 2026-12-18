@@ -7,18 +7,6 @@ import (
 	"time"
 )
 
-// Caps is a set of control permissions.
-type Caps uint8
-
-const (
-	CapRead Caps = 1 << iota
-	CapAct
-	CapInput
-	CapCapture
-	CapAdmin
-	CapsAll = CapRead | CapAct | CapInput | CapCapture | CapAdmin
-)
-
 // CommandKind distinguishes command payloads.
 type CommandKind uint8
 
