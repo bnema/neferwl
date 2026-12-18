@@ -3,7 +3,7 @@
 NeferWL supports `zwlr_screencopy_manager_v1` (used by `grim`) and `ext_image_copy_capture_manager_v1` (used by recorders).
 
 - A red indicator shows on screen while something is captured.
-- Only allowed executables may capture. See [the allowlist](#the-allowlist).
+- Capture requires a grant in the [permissions file](permissions.md).
 - Sandboxed apps (Flatpak) must go through the [portal](#portals).
 
 ## Sources
@@ -31,7 +31,7 @@ grim -o tv tv.png
 ```
 
 Select `tv` in an OBS output-capture source or use `wayvnc -o tv`. The same
-allowlist, portal and lock-security restrictions apply. A virtual output with
+permission, portal and lock-security restrictions apply. A virtual output with
 `output.tv.hdr = on` is shared over the portal in HDR, like a physical one.
 
 ## The indicator
@@ -40,48 +40,13 @@ A 2-pixel red border surrounds the captured output, region or workspace. A captu
 
 A screenshot flashes the indicator for one second; a recording keeps it on.
 
-## The allowlist
+## Permissions
 
-By default, these executables may capture:
-
-```text
-/usr/bin/grim
-/usr/bin/nefercap
-/usr/lib/xdg-desktop-portal-gnome
-/usr/libexec/xdg-desktop-portal-gnome
-```
-
-The list also gates the D-Bus callers of the screen-sharing service (see Portals): a caller whose executable is not listed gets `AccessDenied`.
-
-To change it, create `/etc/neferwl/capture-allow`. It **replaces** the built-in list, so keep the entries you still need:
-
-```sh
-sudo install -Dm644 /usr/share/doc/neferwl/capture-allow.example /etc/neferwl/capture-allow
-sudoedit /etc/neferwl/capture-allow
-```
-
-```text
-# one absolute executable path per line
-/usr/bin/grim
-/usr/bin/nefercap
-/usr/lib/xdg-desktop-portal-gnome
-/opt/tools/bin/recorder
-```
-
-- List the real file, as `/proc/<pid>/exe` shows it: `/usr/bin/python3.12`, not a `python3` symlink. No globs.
-- The client must run the listed file itself: the same device and inode, checked against the listed path as the compositor sees it. A copy, or a bind mount over the listed path inside a private mount namespace, never matches. A missing listed file refuses the client. The check runs when a capture starts (each wlr-screencopy frame request, each ext session creation, each portal call) and again after any allowlist change; the frames of a running ext session reuse that check.
-- A line with only `*` lets every client capture.
-- Changes apply without a restart.
-- The file and every directory above it must be owned by root, not writable by group or others, and not symlinks.
-- If the file is invalid or unsafe, nobody may capture. The log says why.
-- Refused clients are logged as `capture refused`, with the pid and path.
-- Client checks need Linux 6.5 or later. On older kernels, nobody may capture unless the list is `*`.
-
-Never list an interpreter (`python`, `bash`, `node`): every script it runs could capture. Avoid listing files you own: any program running as you could replace them.
-
-The allowlist stops unknown programs, not a program running as you that drives a listed one. The indicator still shows.
-
-Limits that remain for a program running as you: it can `ptrace` a listed program or load code into it with `LD_PRELOAD`, and it can run a listed general-purpose program with arguments of its own choosing.
+Wayland capture and D-Bus screencast require the `capture` cap. See
+[Permissions](permissions.md) for grants, defaults and troubleshooting.
+Wayland capture is blocked while the session is locked. Each wlr-screencopy
+frame request is checked; ext-image-copy-capture frames can reuse the verdict
+until a policy change or grant expiry.
 
 ## Portals
 
@@ -98,7 +63,7 @@ The packaged `neferwl-portals.conf` routes `ScreenCast` and `Screenshot` to the 
 
 The D-Bus interfaces are served on the session bus when NeferWL runs on a hardware session. The persistent [headless profile](server.md#profiles) serves them too; the ephemeral profile only with `--dbus`. Names already owned (by a GNOME session) are skipped.
 
-Screenshots through the portal are taken without asking, for any program running as you whose executable is on the allowlist. The indicator still flashes.
+Direct calls to the GNOME Screenshot interface can take a screenshot without a dialog if the caller has `capture`. The indicator still flashes. D-Bus capture callers without `capture` get `AccessDenied`.
 
 ### Sunshine
 

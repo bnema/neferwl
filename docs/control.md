@@ -3,7 +3,7 @@
 The `neferwl` CLI connects to a session's [control socket](dev/control.md)
 to query state, run actions, send input and capture frames. Commands can target
 a temporary session, a [persistent server](server.md) or, with an
-[allowlist](#the-desktop-session), the desktop.
+[desktop grant](#the-desktop-session), the desktop.
 
 ## Sessions
 
@@ -245,38 +245,10 @@ NEFERWL_SESSION=desktop neferwl do focus-workspace-next
 - The [state file](desktop.md#state-for-scripts) keeps its path.
 - If another desktop session is live, this one serves no control socket.
 
-Unlike a headless session, the desktop gives a client only the rights the
-allowlist grants its program. Two locks guard it: your opt-in
-(`control.desktop`) and the root-owned [allowlist](#the-allowlist). The config
-file is writable by your user, so the opt-in is a switch, not a security
-boundary; the allowlist is what limits programs.
-
-### The allowlist
-
-`/etc/neferwl/control-allow` lists the programs that may use the desktop
-socket and what each may do. One program per line:
-
-```text
-# <absolute executable path> <cap>[,<cap>...]
-/usr/bin/waybar       read
-/usr/local/bin/mybar  read,act
-/opt/tools/automate   read,act,input,capture,admin
-```
-
-- Caps are `read`, `act`, `input`, `capture` and `admin`. `input` requires
-  `admin`.
-- Blank lines and lines starting with `#` are ignored.
-- A relative path, an unknown cap, a repeated program, a line without caps or
-  `input` without `admin` voids the whole file.
-- The file must be owned by root, not writable by group or others, and sit in
-  directories that are real, root-owned and not writable by others. Otherwise
-  it is invalid.
-- A missing or invalid file grants nothing, and the compositor logs why. A
-  client can still send `hello` and gets `"caps":[]`.
-- The compositor reloads the file when it changes, including for connections
-  that are already open.
-- Entries must be real paths. A symlinked or missing entry is logged as a
-  warning.
+Unlike a headless session, the desktop grants only the caps listed for the
+client executable. See [Permissions](permissions.md) to grant or revoke them.
+`control.desktop` enables the socket; it does not grant any caps. A client
+with no caps can still send `hello` and receives `"caps":[]`.
 
 ### What each cap allows
 
@@ -309,42 +281,13 @@ output waits end with `locked` the moment the lock engages. Connections stay
 open and requests work again after unlock. State subscriptions are suspended:
 each gets a `locked` line, no state, and a full-state line after unlock.
 
-Headless sessions are unchanged: their creator holds every cap, the admin-only
-actions are the same list, and `quit` still works while locked.
+Same-user clients on headless sessions hold every control cap. `quit` works
+while locked.
 
 ## Security model and limits
 
-The desktop control socket is reachable only by processes of the session user
-(same uid). The root-owned `/etc/neferwl/control-allow` decides what each one
-may do. With no entry, a client can only ask `hello` and gets `[]`.
-
-**Identity.** A client is identified by the executable file its process runs
-(device and inode), checked against the listed path as the compositor sees it.
-A copy, or a bind mount inside a private mount namespace, never matches; a
-symlink to the listed file is the listed file. A listed path that is itself a
-symlink grants the file it points to (the compositor warns about such
-entries). The identity is pinned when the connection is accepted: a client
-that later runs another program loses every right. A reload of the file
-applies to open connections.
-
-**What it protects against.** A same-user program that is not listed using the
-socket directly, impersonating a listed path, or running another program on a
-connection it already has.
-
-**What it does not protect against.** An entry trusts every process of the
-user that can run the listed program or take over its execution:
-
-- running it with its own arguments, so never list a shell, an interpreter or
-  a general CLI such as `neferwl` itself unless every same-user process should
-  hold those rights;
-- injecting code into it (`LD_PRELOAD`, ptrace, or `pidfd_getfd` on one's own
-  child);
-- connecting and then running a listed program before the compositor accepts,
-  which a same-user process can force by briefly stopping the compositor
-  (`SIGSTOP`).
-
-The allowlist limits accidental and casual use by unlisted programs. It is not
-a boundary against hostile code that already runs as the session user.
+Only processes of the session user can connect to the desktop socket. See
+[Permissions](permissions.md) for executable identity checks and their limits.
 
 **State file.** The desktop still writes
 `$XDG_RUNTIME_DIR/neferwl/<display>.json` for bars and scripts. Every
@@ -369,7 +312,7 @@ command.
 
 ## Limits
 
-- On a DRM desktop, only listed programs reach the socket, and runtime outputs
+- On a DRM desktop, commands require the relevant caps, and runtime outputs
   and continuous shots are unavailable; see [the desktop session](#the-desktop-session).
 - Single shots are 8-bit sRGB; raw PQ is only available with `--every-frame`.
 - On a device without sync-file export (software Vulkan such as lavapipe, in

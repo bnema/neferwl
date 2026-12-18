@@ -82,8 +82,8 @@ Logs are in `$XDG_STATE_HOME/neferwl/sessions/<id>/latest.log`. A session ID is 
   `xdg-desktop-portal-gnome` with the packaged `neferwl-portals.conf`; see
   [Portals](capture.md#portals).
 - **Screenshots**: `neferwl -s server shot --output tv` writes a PNG and prints
-  its path. `grim -o tv` works too once its executable is in
-  [the allowlist](capture.md#the-allowlist).
+  its path. `grim -o tv` works too with the packaged
+  [permissions](permissions.md#packaged-defaults-and-common-tools).
 - **Remote desktop**: [wayvnc](#wayvnc) gives a VNC view with keyboard and
   pointer.
 - **Scripts and agents**: actions, input, state and captures through the
@@ -100,7 +100,7 @@ neferwl -s server shot --output tv
 
 Tools using `zwlr_virtual_pointer_v1` move the pointer like a real mouse, so
 focus, hover and drags behave as they would for a person. Run them with the
-session's `WAYLAND_DISPLAY`:
+session's `WAYLAND_DISPLAY` and grant their executable the [`pointer` cap](permissions.md#capabilities):
 
 ```sh
 neferwl pointer abs 0.5 0.5 click
@@ -116,9 +116,10 @@ neferwl pointer move 200 -50 click right
 
 ### wayvnc
 
-[wayvnc](https://github.com/any1/wayvnc) captures an output with wlr-screencopy and injects input through the virtual pointer and keyboard. Add its executable (`/usr/bin/wayvnc`) to `/etc/neferwl/capture-allow`, then run it in the session:
+[wayvnc](https://github.com/any1/wayvnc) captures an output with wlr-screencopy and injects input through the virtual pointer and keyboard. Grant its executable the [caps it needs](permissions.md#packaged-defaults-and-common-tools), then run it in the session:
 
 ```sh
+sudo neferwl permission add -- /usr/bin/wayvnc capture,keyboard,pointer,outputs
 wayvnc -o tv 127.0.0.1 5900
 ```
 

@@ -88,7 +88,7 @@ NeferWL supports `ext-session-lock-v1` with an external locker such as swaylock 
 - Running captures stop.
 - Windows are suspended: their frame callbacks and FIFO pacing drop to 1 per second, and clients that support it are told they are suspended. A client that renders without waiting for the compositor keeps rendering. Windows on a powered-off output, or with no output at all, are suspended the same way.
 - `Ctrl+Alt+Backspace` is disabled. VT switching still works.
-- A locker that uses a screenshot as background (hyprlock `screenshot`, swaylock-effects `--screenshots`) must be in the [capture allowlist](capture.md#the-allowlist).
+- A locker that uses a screenshot as background (hyprlock `screenshot`, swaylock-effects `--screenshots`) needs the [`capture` cap](permissions.md#capabilities).
 
 The locker is told `locked` only once every output shows a protected frame or is off.
 
@@ -107,7 +107,7 @@ A locker that exits right after unlocking must do a Wayland roundtrip first, or 
 
 ## Screen capture
 
-nefercap, `grim` and screen sharing through `xdg-desktop-portal-gnome` work out of the box. Other tools must be added to the allowlist. See [Screen capture](capture.md).
+nefercap, `grim` and screen sharing through `xdg-desktop-portal-gnome` work out of the box. Other capture tools need a [grant](permissions.md). See [Screen capture](capture.md).
 
 ## Idle and screen off
 

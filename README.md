@@ -9,7 +9,7 @@ A Vulkan-based tiling Wayland compositor written in Go without cgo.
 - Direct scanout, variable refresh rate (VRR), explicit sync and HDR.
 - [Hidden windows](docs/performance.md#window-visibility) idle at 1 FPS unless captured.
 - [X11 applications via Xwayland and desktop integration](docs/desktop.md).
-- [Screen, workspace and window capture](docs/capture.md) with an executable allowlist.
+- [Screen, workspace and window capture](docs/capture.md) with per-executable permissions.
 - [Virtual outputs and headless sessions](docs/server.md).
 - [Command-line control](docs/control.md) for querying state, sending input and taking screenshots.
 
@@ -131,7 +131,8 @@ for multi-GPU setups.
 
 - [Configuration](docs/config.md): keys, bindings, layouts and output settings.
 - [Desktop integration](docs/desktop.md): clipboard, input methods, Xwayland and locking.
-- [Screen capture](docs/capture.md): permissions, sources and portals.
+- [Screen capture](docs/capture.md): protocols, sources and portals.
+- [Permissions](docs/permissions.md): executable grants, capabilities and denial prompts.
 - [Performance](docs/performance.md): frame pacing, memory and VRR.
 - [Headless sessions](docs/server.md): virtual outputs and streaming.
 - [Session control](docs/control.md): actions, state queries and screenshots.

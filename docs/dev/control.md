@@ -12,8 +12,7 @@ an accepted connection has every capability: `read`, `act`, `input`, `capture`,
 `admin`.
 
 The DRM desktop serves the same protocol as session `desktop`, with capabilities
-from the root-owned `/etc/neferwl/control-allow` (see
-[Session control](../control.md#the-desktop-session)). The executable behind
+from the root-owned [permissions file](../permissions.md). The executable behind
 the connection is pinned at accept; the grant is asked again for every request,
 so a reload applies at once. A peer that has since run another program, or
 whose identity cannot be read, holds no capability. The desktop refuses
