@@ -105,8 +105,11 @@ func (c Caps) Names() []string {
 }
 
 // PermissionDenial reports that the client executable Exe was refused the
-// single cap Cap.
+// single cap Cap. Dev and Ino identify the executable file proven behind the
+// client (zero when unknown); a grant offered for the denial must still match
+// them when it is written.
 type PermissionDenial struct {
-	Exe string
-	Cap Caps
+	Exe      string
+	Dev, Ino uint64
+	Cap      Caps
 }
