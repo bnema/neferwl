@@ -158,7 +158,7 @@ func NewStoreOwnedBy(path string, owner uint32, log zerowrap.Logger) *Store {
 // Policy is the policy in force.
 func (s *Store) Policy() *Policy { return s.cur.Load() }
 
-// Caps implements ports.ControlGrants. A peer whose executable is unknown
+// Caps implements ports.Permissions. A peer whose executable is unknown
 // holds nothing. The policy is read on every call, so a reload takes effect
 // on connections that are already open.
 //
@@ -168,7 +168,7 @@ func (s *Store) Policy() *Policy { return s.cur.Load() }
 // every call (packages get upgraded, so nothing is cached), and the peer holds
 // caps only when it runs that very file (same device and inode). A peer of
 // unknown identity, a mismatch or a stat error holds nothing.
-func (s *Store) Caps(peer ports.ControlPeer) domain.Caps {
+func (s *Store) Caps(peer ports.Peer) domain.Caps {
 	if peer.ExeErr != nil || peer.Exe == "" {
 		return 0
 	}
@@ -212,7 +212,7 @@ func (s *Store) warnKeyed(key, path, msg string, err ...error) {
 	e.Msg(msg)
 }
 
-var _ ports.ControlGrants = (*Store)(nil)
+var _ ports.Permissions = (*Store)(nil)
 
 // reload loads the file and logs the outcome. With quiet set it logs only
 // when the policy changed: the check that closes the gap between the first

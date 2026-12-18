@@ -618,7 +618,7 @@ func (s *session) openControl() (string, error) {
 		return "", mapErr
 	}
 	s.controlDone = make(chan domain.CaptureDone, ports.MaxCaptureInflight)
-	var grants ports.ControlGrants
+	var grants ports.Permissions
 	if s.grants != nil {
 		grants = s.grants
 	}

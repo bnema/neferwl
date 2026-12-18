@@ -49,8 +49,8 @@ func newTestStore(path string, log zerowrap.Logger) *Store { return NewStoreOwne
 
 // peer is a peer running the file at exe, with that file's identity when it
 // exists.
-func peer(exe string) ports.ControlPeer {
-	p := ports.ControlPeer{PID: 1, Exe: exe}
+func peer(exe string) ports.Peer {
+	p := ports.Peer{PID: 1, Exe: exe}
 	if dev, ino, err := identity(exe); err == nil {
 		p.Dev, p.Ino = dev, ino
 	}
@@ -137,7 +137,7 @@ func TestStoreUnknownExeGrantsNothing(t *testing.T) {
 	listed := peer(exe)
 	withErr := listed
 	withErr.ExeErr = errors.New("proc gone")
-	for name, p := range map[string]ports.ControlPeer{
+	for name, p := range map[string]ports.Peer{
 		"exe error":         withErr,
 		"exe error no path": {PID: 1, ExeErr: errors.New("no pidfd")},
 		"empty exe":         {PID: 1},
@@ -438,7 +438,7 @@ func TestStoreMatchesFileIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := func(dev, ino uint64) domain.Caps {
-		return s.Caps(ports.ControlPeer{PID: 1, Exe: exe, Dev: dev, Ino: ino})
+		return s.Caps(ports.Peer{PID: 1, Exe: exe, Dev: dev, Ino: ino})
 	}
 	if got := at(dev, ino); got != domain.CapAdmin {
 		t.Fatalf("same file: caps = %v", got)
@@ -486,7 +486,7 @@ func TestStoreWarnsOncePerPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 5 {
-		if s.Caps(ports.ControlPeer{PID: 1, Exe: exe, Dev: dev, Ino: ino + 1}) != 0 {
+		if s.Caps(ports.Peer{PID: 1, Exe: exe, Dev: dev, Ino: ino + 1}) != 0 {
 			t.Fatal("mismatch grants")
 		}
 	}

@@ -23,7 +23,7 @@ var errNoGrants = errors.New("desktop control without a grants policy")
 // controlOptionsFor completes base with the grants of the plan's session kind.
 // A desktop must carry grants; a headless session never does (nil keeps
 // domain.CapsAll, as before).
-func controlOptionsFor(plan core.BackendPlan, grants ports.ControlGrants, base control.Options) (control.Options, error) {
+func controlOptionsFor(plan core.BackendPlan, grants ports.Permissions, base control.Options) (control.Options, error) {
 	if plan.ControlKind == domain.KindDesktop {
 		if grants == nil {
 			return control.Options{}, errNoGrants

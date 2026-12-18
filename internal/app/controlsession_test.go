@@ -19,7 +19,7 @@ import (
 // The desktop wiring must never give the control server nil grants, which
 // would grant every client every cap; headless keeps nil.
 func TestControlOptionsForGrants(t *testing.T) {
-	grants := portsmocks.NewMockControlGrants(t)
+	grants := portsmocks.NewMockPermissions(t)
 	for _, tc := range []struct {
 		name      string
 		backend   domain.Backend
@@ -38,7 +38,7 @@ func TestControlOptionsForGrants(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := core.PlanBackend(tc.backend, tc.profile, core.PlanOverrides{})
-			var in ports.ControlGrants
+			var in ports.Permissions
 			if tc.grants {
 				in = grants
 			}

@@ -46,7 +46,7 @@ func (linuxPeerResolver) Exe(pidfd *os.File) (peerexe.ExeFile, int, error) {
 // again for every request, so a policy reload still applies.
 type connPeer struct {
 	resolver peerResolver
-	grants   ports.ControlGrants
+	grants   ports.Permissions
 	pid      int
 	pidfd    *os.File
 	pidfdErr error
@@ -58,7 +58,7 @@ type connPeer struct {
 // newConnPeer opens the pidfd of conn's peer and pins its executable. It
 // returns nil without grants: every request then holds domain.CapsAll, as in a
 // headless session.
-func newConnPeer(conn *net.UnixConn, grants ports.ControlGrants, resolver peerResolver, pid int) *connPeer {
+func newConnPeer(conn *net.UnixConn, grants ports.Permissions, resolver peerResolver, pid int) *connPeer {
 	if grants == nil {
 		return nil
 	}
@@ -110,7 +110,7 @@ func (p *connPeer) caps() domain.Caps {
 	if pid <= 0 {
 		pid = p.pid
 	}
-	return p.grants.Caps(ports.ControlPeer{PID: pid, Exe: exe.Path, Dev: exe.Dev, Ino: exe.Ino})
+	return p.grants.Caps(ports.Peer{PID: pid, Exe: exe.Path, Dev: exe.Dev, Ino: exe.Ino})
 }
 
 // peerCred returns the credentials SO_PEERCRED reports for conn.

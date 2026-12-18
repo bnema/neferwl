@@ -382,7 +382,7 @@ type grantsRig struct {
 	ino    uint64
 	exeErr error
 	grants map[string]domain.Caps
-	seen   []ports.ControlPeer
+	seen   []ports.Peer
 }
 
 func (r *grantsRig) setExe(exe string) { r.mu.Lock(); r.exe = exe; r.mu.Unlock() }
@@ -415,8 +415,8 @@ func newGrantsRigEvents(t *testing.T, pidfdErr error, events <-chan domain.State
 			return peerexe.ExeFile{Path: r.exe, Dev: 7, Ino: r.ino}, 4242, r.exeErr
 		})
 	}
-	grants := portsmocks.NewMockControlGrants(t)
-	grants.EXPECT().Caps(mock.Anything).RunAndReturn(func(p ports.ControlPeer) domain.Caps {
+	grants := portsmocks.NewMockPermissions(t)
+	grants.EXPECT().Caps(mock.Anything).RunAndReturn(func(p ports.Peer) domain.Caps {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.seen = append(r.seen, p)

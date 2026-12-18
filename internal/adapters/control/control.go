@@ -40,7 +40,7 @@ type Options struct {
 	Security  ports.SessionSecurity
 	// Grants decides the caps of each connection, per request. Nil gives every
 	// client domain.CapsAll, as a headless session does.
-	Grants ports.ControlGrants
+	Grants ports.Permissions
 	// Events carries the core's published states to subscribers; nil
 	// refuses the subscribe op.
 	Events <-chan domain.StateEvent
@@ -71,7 +71,7 @@ type Server struct {
 	injectMu     sync.Mutex
 	injector     *injector
 	keymaps      <-chan *xkb.Keymap
-	grants       ports.ControlGrants
+	grants       ports.Permissions
 	resolver     peerResolver
 	listener     *net.UnixListener
 	ids          *workspaceid.IDs
