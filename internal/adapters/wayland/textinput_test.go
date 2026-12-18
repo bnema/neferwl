@@ -710,3 +710,21 @@ func TestInputMethodRevocationFreesSlot(t *testing.T) {
 		})
 	}
 }
+
+func TestInputMethodRequestsCheckCurrentPermission(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
+	ime := newIMEApp(t, s, dir)
+	app := newTextApp(t, s, events, commands, dir)
+	app.enable(t)
+	settle(t, app.c, ime.c)
+	app.log.take()
+	ime.request(t, inputmethod.ZwpInputMethodV2RequestCommitString, "queued")
+	settle(t, ime.c)
+	setPermissions(t, s, permStore(t, ""), false)
+	ime.request(t, inputmethod.ZwpInputMethodV2RequestCommit, uint32(2))
+	settle(t, ime.c, app.c)
+	expectEvents(t, "text input", app.log.take())
+	_, grab := ime.grab(t)
+	settle(t, ime.c)
+	expectEvents(t, "grab", grab.take())
+}

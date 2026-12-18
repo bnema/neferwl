@@ -345,15 +345,19 @@ func (im *inputMethod) done() {
 	im.dones++
 }
 
-func (im *inputMethod) CommitString(_ *inputmethod.ZwpInputMethodV2, text string) {
-	if im.server.protected() || im.inert || !im.fits(text) {
+func (im *inputMethod) allowed(r *inputmethod.ZwpInputMethodV2) bool {
+	return !im.inert && im.server.mayUseCached(r.Client(), domain.CapInputMethod)
+}
+
+func (im *inputMethod) CommitString(r *inputmethod.ZwpInputMethodV2, text string) {
+	if im.server.protected() || !im.allowed(r) || !im.fits(text) {
 		return
 	}
 	im.pending.commit, im.pending.hasCommit = text, true
 }
 
-func (im *inputMethod) SetPreeditString(_ *inputmethod.ZwpInputMethodV2, text string, begin, end int32) {
-	if im.server.protected() || im.inert || !im.fits(text) {
+func (im *inputMethod) SetPreeditString(r *inputmethod.ZwpInputMethodV2, text string, begin, end int32) {
+	if im.server.protected() || !im.allowed(r) || !im.fits(text) {
 		return
 	}
 	p := &im.pending
@@ -368,8 +372,8 @@ func (im *inputMethod) fits(text string) bool {
 	return true
 }
 
-func (im *inputMethod) DeleteSurroundingText(_ *inputmethod.ZwpInputMethodV2, before, after uint32) {
-	if im.server.protected() || im.inert {
+func (im *inputMethod) DeleteSurroundingText(r *inputmethod.ZwpInputMethodV2, before, after uint32) {
+	if im.server.protected() || !im.allowed(r) {
 		return
 	}
 	im.pending.before, im.pending.after = before, after
@@ -380,14 +384,11 @@ func (im *inputMethod) DeleteSurroundingText(_ *inputmethod.ZwpInputMethodV2, be
 // A commit from before the last activate is dropped: its text belongs to
 // the previous text input. Within one activation, like wlroots, a stale
 // serial is only logged: dropping the commit would lose typed text.
-func (im *inputMethod) Commit(_ *inputmethod.ZwpInputMethodV2, serial uint32) {
-	if im.inert {
-		return
-	}
+func (im *inputMethod) Commit(r *inputmethod.ZwpInputMethodV2, serial uint32) {
 	st := im.pending
 	im.pending = imState{}
 	s := im.server
-	if s.protected() {
+	if s.protected() || !im.allowed(r) {
 		return
 	}
 	t := s.activeText
@@ -423,7 +424,7 @@ func (im *inputMethod) Commit(_ *inputmethod.ZwpInputMethodV2, serial uint32) {
 // learns the text cursor rectangle; it is not drawn.
 func (im *inputMethod) GetInputPopupSurface(r *inputmethod.ZwpInputMethodV2, id uint32, surf *wayland.Surface) {
 	s := im.server
-	if im.inert {
+	if !im.allowed(r) {
 		// An unavailable input method's requests have no effect.
 		_, _ = inputmethod.NewZwpInputPopupSurfaceV2(r.Client(), r.Version(), id, &inputPopup{im: im})
 		return
@@ -457,7 +458,7 @@ func (im *inputMethod) GetInputPopupSurface(r *inputmethod.ZwpInputMethodV2, id 
 func (im *inputMethod) GrabKeyboard(r *inputmethod.ZwpInputMethodV2, id uint32) {
 	g := &keyboardGrab{}
 	res, err := inputmethod.NewZwpInputMethodKeyboardGrabV2(r.Client(), r.Version(), id, g)
-	if err != nil || im.server.protected() || im.inert || im.grab != nil {
+	if err != nil || im.server.protected() || !im.allowed(r) || im.grab != nil {
 		return
 	}
 	g.res, im.grab = res, g

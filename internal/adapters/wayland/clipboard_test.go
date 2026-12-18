@@ -631,3 +631,21 @@ func TestDataControlRevocationWithdrawsSelectedSources(t *testing.T) {
 		t.Fatal("display stopped")
 	}
 }
+
+func TestDataControlSetChecksCurrentPermission(t *testing.T) {
+	s, _, _, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	m := newControlClient(t, s, dir)
+	src := m.source(t)
+	roundtrip(t, m.c)
+	setPermissions(t, s, permStore(t, ""), false)
+	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetSelection, src.ID())
+	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetPrimarySelection, src.ID())
+	roundtrip(t, m.c)
+	if !s.display.Do(func() {
+		if s.selections[selClipboard] != nil || s.selections[selPrimary] != nil {
+			t.Error("unauthorized data-control source installed")
+		}
+	}) {
+		t.Fatal("display stopped")
+	}
+}

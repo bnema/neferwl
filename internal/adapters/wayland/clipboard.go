@@ -564,7 +564,7 @@ func (d *controlDevice) SetPrimarySelection(r *extdatacontrol.ExtDataControlDevi
 // may be used once. A finished device sets nothing; a denied source is
 // cancelled instead of becoming the selection.
 func (d *controlDevice) set(r *extdatacontrol.ExtDataControlDeviceV1, kind int, res *extdatacontrol.ExtDataControlSourceV1) {
-	if d.finished {
+	if d.dead || d.finished || !d.server.mayUseCached(r.Client(), domain.CapClipboard) {
 		return
 	}
 	s := d.server
