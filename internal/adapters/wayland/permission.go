@@ -18,7 +18,9 @@ import (
 // capture path: wlr-screencopy frames, ext-image-copy-capture sessions and
 // frames, whatever their source, and the attach of a layer surface to a
 // capture exclusion. The same permissions file also gates the D-Bus
-// screencast callers (adapters/screencast) and the control socket. In order:
+// screencast callers (adapters/screencast) and the control socket.
+// In AllowAll mode, only the sandbox check applies and refusals are silent.
+// Otherwise, in order:
 //
 //  1. CapCapture only: while the session is protected (ext-session-lock) no
 //     client may capture, so nothing of the locked session reaches a buffer.
@@ -26,9 +28,8 @@ import (
 //  2. A sandboxed client (one that connected through a
 //     wp_security_context_v1 listener, securitycontext.go) holds no cap,
 //     whatever the file says: it goes through the desktop portal. The display
-//     cannot hide globals per client, so the gated globals stay visible to
-//     it and its requests are refused here. No denial is reported: granting
-//     would not help.
+//     hides privileged globals from it, and requests are also refused here.
+//     No denial is reported: granting would not help.
 //  3. Without a store, or while the permissions file is missing, invalid or
 //     untrusted (Policy is nil), nobody holds anything: fail closed.
 //  4. The executable actually running behind the client's connection must
@@ -88,6 +89,9 @@ func (s *Server) mayCaptureFrame(c server.Client) bool {
 // policy in force answers without a full check, and the executable is the
 // latest resolution rather than a fresh one.
 func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool {
+	if s.allowAll {
+		return s.sandboxed[c] == nil
+	}
 	if want == domain.CapCapture && s.protected() {
 		return false
 	}

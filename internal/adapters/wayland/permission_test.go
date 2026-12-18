@@ -16,6 +16,7 @@ import (
 	"bnema.dev/zerowrap"
 	source "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
 	ext "github.com/bnema/go-wayland-bindings/server/extimagecopycapture"
+	"github.com/bnema/go-wayland-bindings/server/virtualkeyboard"
 	"github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
@@ -129,6 +130,45 @@ func TestPermissionRealPeer(t *testing.T) {
 	}
 	if strings.Contains(out.String(), `"message":"permission denied"`) {
 		t.Fatalf("log = %s", out.String())
+	}
+}
+
+func TestPermissionAllowAll(t *testing.T) {
+	denials := make(chan domain.PermissionDenial, 1)
+	// No mock expectations: neither a full nor a cached check may look up the peer.
+	peer := newMockpeerExe(t)
+	h, out := authHarnessWith(t, Options{AllowAll: true, Permissions: permStore(t, ""), Denials: denials, peer: peer})
+	typer, kb := virtualTyper(t, h.s, h.dir)
+	a := h.clientOn(t, typer)
+	req, ok := h.accepted(t, a.captureWlr(t))
+	if !ok {
+		t.Fatal("AllowAll refused capture with an empty permissions store")
+	}
+	h.complete(t, req, 0)
+
+	c := h.lastClient(t)
+	var allocs float64
+	var allowed, sandboxAllowed bool
+	if !h.s.display.Do(func() {
+		allocs = testing.AllocsPerRun(100, func() {
+			allowed = h.s.mayUse(c, domain.CapKeyboard) && h.s.mayUseCached(c, domain.CapCapture)
+		})
+		h.s.sandboxed[c] = &sandbox{}
+		sandboxAllowed = h.s.mayUse(c, domain.CapKeyboard) || h.s.mayUseCached(c, domain.CapCapture)
+		delete(h.s.sandboxed, c)
+	}) {
+		t.Fatal("display stopped")
+	}
+	if !allowed || sandboxAllowed || allocs != 0 {
+		t.Fatalf("AllowAll: allowed=%v, sandbox allowed=%v, allocations=%v", allowed, sandboxAllowed, allocs)
+	}
+
+	// A keyboard granted at creation rejects keys before a keymap. An inert
+	// keyboard silently ignores them, even if a later permission check allows.
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), uint32(1))
+	expectProtocolError(t, typer, kb, uint32(virtualkeyboard.ZwpVirtualKeyboardV1ErrorNoKeymap))
+	if len(drainDenials(denials)) != 0 || strings.Contains(out.String(), `"message":"permission denied"`) {
+		t.Fatalf("AllowAll reported a denial: %s", out.String())
 	}
 }
 

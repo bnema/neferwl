@@ -62,6 +62,9 @@ type Options struct {
 	// executables (permission.go); nil grants nothing. The caller keeps it
 	// current (permissions.Store.Run).
 	Permissions *permissions.Store
+	// AllowAll skips permission checks in throwaway sessions. Sandboxed
+	// clients still cannot see or use privileged protocols.
+	AllowAll bool
 	// Denials receives a refused cap of a known executable, once per client,
 	// never blocking (dropped when full); nil reports nothing.
 	Denials chan<- domain.PermissionDenial
@@ -184,6 +187,7 @@ type Server struct {
 	// keeps each client's pidfd until it is destroyed; denials reports
 	// refusals. permissionWatchers revalidate long-lived grants after a
 	// policy change (onPermissionsChanged); display goroutine only.
+	allowAll           bool // immutable after New
 	permissions        *permissions.Store
 	denials            chan<- domain.PermissionDenial
 	peer               peerExe
@@ -473,6 +477,7 @@ func New(opts Options, ch Channels, log zerowrap.Logger) (*Server, error) {
 	if s.clock == nil {
 		s.clock = clock.System{}
 	}
+	s.allowAll = opts.AllowAll
 	s.permissions, s.denials, s.peer, s.peers = opts.Permissions, opts.Denials, opts.peer, map[server.Client]*peerID{}
 	if s.peer == nil {
 		s.peer = linuxPeerExe{}
