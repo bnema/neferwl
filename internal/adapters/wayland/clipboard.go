@@ -200,13 +200,21 @@ func (s *Server) addClipDevice(d *clipDevice) {
 // sourceGone clears the selections held by a destroyed source.
 func (s *Server) sourceGone(src *clipSource) {
 	s.dndSourceGone(src)
+	s.withdrawSelections(src)
+}
+
+// withdrawSelections clears and re-announces every selection held by src,
+// including clearing X11 exposure while the session is protected.
+func (s *Server) withdrawSelections(src *clipSource) (withdrawn bool) {
 	for kind := range s.selections {
 		if s.selections[kind] == src {
 			s.selections[kind] = nil
+			withdrawn = true
 			s.announceAll(kind)
 			s.exposeToX(kind, nil)
 		}
 	}
+	return withdrawn
 }
 
 // maySet reports whether a client may set the selection: only the
@@ -457,6 +465,9 @@ func (s *Server) revalidateClipboard() {
 	for _, src := range s.controlSources {
 		if !src.denied && !may(src.client) {
 			src.denied = true
+			if s.withdrawSelections(src) && src.alive() {
+				src.cancel()
+			}
 		}
 	}
 }

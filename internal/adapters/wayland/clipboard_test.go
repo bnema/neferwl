@@ -572,3 +572,51 @@ func TestDataControlRetainedOfferCannotReceive(t *testing.T) {
 		})
 	}
 }
+
+func TestDataControlRevocationWithdrawsSelectedSources(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	a := newClipClient(t, s, dir, events)
+	a.focus(t, commands)
+	m := newControlClient(t, s, dir)
+	clip, primary := m.source(t), m.source(t)
+	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetSelection, clip.ID())
+	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetPrimarySelection, primary.ID())
+	roundtrip(t, m.c, a.c)
+	if id, ok := a.selection(t); !ok || id == 0 {
+		t.Fatal("focused client did not receive the selected clipboard source")
+	}
+	if !s.display.Do(func() {
+		for kind, src := range s.selections {
+			if src == nil {
+				t.Errorf("selection %d was not installed", kind)
+			}
+		}
+	}) {
+		t.Fatal("display stopped")
+	}
+
+	deny := permStore(t, "")
+	setPermissions(t, s, deny, true)
+	setPermissions(t, s, deny, true)
+	roundtrip(t, m.c, a.c)
+	if clip.cancelled != 1 || primary.cancelled != 1 {
+		t.Fatalf("cancellations: clipboard=%d primary=%d; want one each", clip.cancelled, primary.cancelled)
+	}
+	if id, ok := a.selection(t); !ok || id != 0 {
+		t.Fatalf("focused client retained selection %d", id)
+	}
+	if !s.display.Do(func() {
+		for kind, src := range s.selections {
+			if src != nil {
+				t.Errorf("selection %d retained its revoked source", kind)
+				continue
+			}
+			if fd := s.xSelectionRead(kind, "text/plain"); fd >= 0 {
+				_ = unix.Close(fd)
+				t.Errorf("selection %d remained readable by X11", kind)
+			}
+		}
+	}) {
+		t.Fatal("display stopped")
+	}
+}
