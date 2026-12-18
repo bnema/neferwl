@@ -29,48 +29,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// permFile writes content as a permissions file and returns its path.
-func permFile(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "permissions")
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-// permStore is a permissions store over content, owned by the test's uid.
-func permStore(t *testing.T, content string) *permissions.Store {
-	t.Helper()
-	return permissions.NewStoreOwnedBy(permFile(t, content), uint32(os.Getuid()), clock.System{}, logging.For(context.Background(), "permissions"))
-}
-
-// selfExe is the real path of the test binary: the executable behind a real
-// client connection from this very process.
-func selfExe(t *testing.T) string {
-	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if real, err := filepath.EvalSymlinks(self); err == nil {
-		self = real
-	}
-	return self
-}
-
-// permLine lists exe with caps in the permissions file format.
-func permLine(exe string, caps domain.Caps) string {
-	return exe + " " + strings.Join(caps.Names(), ",") + "\n"
-}
-
-// allowAllForTest is a permissions store granting caps to the test binary,
-// so every real client of the test holds them.
-func allowAllForTest(t *testing.T, caps domain.Caps) *permissions.Store {
-	t.Helper()
-	return permStore(t, permLine(selfExe(t), caps))
-}
-
 // listedExe makes a regular file and returns it as the executable of a peer.
 func listedExe(t *testing.T, name string) peerexe.ExeFile {
 	t.Helper()
@@ -348,7 +306,7 @@ func TestPermissionMayUseEveryCap(t *testing.T) {
 					store = permStore(t, tc.content(want))
 				}
 				var got [2]bool
-				h.s.display.Do(func() {
+				onDisplay(t, h.s, func() {
 					h.s.permissions = store
 					if tc.sandbox {
 						h.s.sandboxed[c] = &sandbox{engine: "org.flatpak"}
@@ -450,14 +408,14 @@ func TestPermissionResolvesEachRequest(t *testing.T) {
 	}
 	peers := func() int {
 		n := -1
-		h.s.display.Do(func() { n = len(h.s.peers) })
+		onDisplay(t, h.s, func() { n = len(h.s.peers) })
 		return n
 	}
 	if peers() != 1 {
 		t.Fatalf("peers = %d", peers())
 	}
 	disconnected := make(chan struct{}, 1)
-	h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		for client := range h.s.peers {
 			client.OnDestroy(func() { disconnected <- struct{}{} })
 		}
@@ -520,7 +478,9 @@ func TestPermissionIdentityPinned(t *testing.T) {
 
 // Without SO_PEERPIDFD nobody is identified: fail closed, one Warn.
 func TestPermissionNoPidfdFailsClosed(t *testing.T) {
-	h, out := authHarness(t, permStore(t, permLine(selfExe(t), domain.CapCapture)), linuxPeerExe{noPidfd: true})
+	peer := newMockpeerExe(t)
+	peer.EXPECT().Pidfd(mock.Anything).Return(nil, peerexe.ErrNoPidfd).Times(3)
+	h, out := authHarness(t, allowAllForTest(t, domain.CapCapture), peer)
 	a := h.client(t)
 	for i := 0; i < 3; i++ {
 		if _, ok := h.accepted(t, a.captureWlr(t)); ok {
@@ -564,7 +524,7 @@ func TestPermissionProtectedSkipsLookup(t *testing.T) {
 	h, out := authHarness(t, permStore(t, permLine(selfExe(t), domain.CapCapture)), peer)
 	h.client(t)
 	c := h.lastClient(t)
-	h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		h.s.security = security
 		defer func() { h.s.security = nil }()
 		if h.s.mayCapture(c) || h.s.mayCaptureFrame(c) {
@@ -651,9 +611,7 @@ func TestLinuxPeerExeSelf(t *testing.T) {
 	if exe.Path != self || exe.Ino == 0 || pid != os.Getpid() {
 		t.Fatalf("Exe = %+v, %d; want %q, %d", exe, pid, self, os.Getpid())
 	}
-	if _, err := (linuxPeerExe{noPidfd: true}).Pidfd(fds[0]); !errors.Is(err, peerexe.ErrNoPidfd) {
-		t.Fatalf("noPidfd: %v", err)
-	}
+
 }
 
 // The exclusion attach asks too: a HUD whose executable is not listed gets
@@ -785,7 +743,7 @@ func frameVerdict(t *testing.T, reload bool) {
 		t.Fatal(err)
 	}
 	reloaded := permStore(t, permLine(grim.Path, domain.CapCapture))
-	h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		c := h.onlyPeer()
 		for range 5 {
 			if !h.s.mayCaptureFrame(c) {
@@ -817,7 +775,7 @@ func TestCaptureFrameVerdictExpires(t *testing.T) {
 	var now atomic.Pointer[time.Time]
 	clk := portsmocks.NewMockClock(t)
 	clk.EXPECT().Now().RunAndReturn(func() time.Time { return *now.Load() }).Maybe()
-	h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		c := h.onlyPeer()
 		saved := h.s.clock
 		h.s.clock = clk
@@ -838,7 +796,7 @@ func TestCaptureFrameVerdictExpires(t *testing.T) {
 func TestCaptureFrameAllocations(t *testing.T) {
 	grim := listedExe(t, "grim")
 	h := listedClient(t, grim, permLine(grim.Path, domain.CapCapture))
-	h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		c := h.onlyPeer()
 		if n := testing.AllocsPerRun(100, func() { _ = h.s.mayCaptureFrame(c) }); n != 0 {
 			t.Errorf("%v allocs per frame decision", n)

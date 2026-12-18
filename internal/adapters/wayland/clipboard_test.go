@@ -183,7 +183,7 @@ func TestClipboardFollowsFocus(t *testing.T) {
 // A clipboard manager (ext_data_control_v1) sees the selection without
 // focus, and a destroyed source clears it.
 func TestDataControlSeesSelection(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapClipboard))
 	a := newClipClient(t, s, dir, events)
 	a.focus(t, commands)
 
@@ -268,7 +268,7 @@ func TestClipboardReplaceCancelsOldSource(t *testing.T) {
 
 // A data-control source can be set once.
 func TestDataControlUsedSource(t *testing.T) {
-	s, _, _, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	s, _, _, dir := keyboardServer(t, withCaps(t, domain.CapClipboard))
 	m := protocolClient(t, s, dir)
 	seat := bindProtocol(t, m, "wl_seat")
 	registerProtocol(t, m, seat)
@@ -304,7 +304,7 @@ func (p *primaryEvents) Dispatch(e *wlturbo.Event) {
 // A clipboard manager setting the primary selection reaches the focused
 // client's primary selection device.
 func TestPrimarySelectionFromManager(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapClipboard))
 	a := newClipClient(t, s, dir, events)
 	pm := bindProtocol(t, a.c, "zwp_primary_selection_device_manager_v1")
 	seat := bindProtocol(t, a.c, "wl_seat")
@@ -401,7 +401,7 @@ func (cc *controlClient) source(t *testing.T) *controlSourceEvents {
 // sees a selection; the grant applies to the client's next device.
 func TestDataControlDeniedDevice(t *testing.T) {
 	denials := make(chan domain.PermissionDenial, 4)
-	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod), func(s *Server) { s.denials = denials })
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapInputMethod), func(s *Server) { s.denials = denials })
 	a := newClipClient(t, s, dir, events)
 	a.focus(t, commands)
 	m := newControlClient(t, s, dir)
@@ -411,7 +411,7 @@ func TestDataControlDeniedDevice(t *testing.T) {
 	if d := drainDenials(denials); len(d) != 1 || d[0] != selfDenial(t, domain.CapClipboard) {
 		t.Fatalf("denials = %+v", d)
 	}
-	s.display.Do(func() {
+	onDisplay(t, s, func() {
 		for _, d := range s.clipDevices {
 			if d.control {
 				t.Error("denied device tracked")
@@ -445,7 +445,7 @@ func TestDataControlDeniedDevice(t *testing.T) {
 // A source created by a client without CapClipboard never becomes the
 // selection: setting it cancels it, even once the client holds the cap.
 func TestDataControlDeniedSource(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapClipboard))
 	a := newClipClient(t, s, dir, events)
 	a.focus(t, commands)
 	m := newControlClient(t, s, dir)
@@ -454,7 +454,7 @@ func TestDataControlDeniedSource(t *testing.T) {
 	// The source is created while the client lacks the cap (no revalidation
 	// ran, so the device lives on), and set after it got it back: still
 	// refused, a grant applies to the next source only.
-	s.display.Do(func() { s.permissions = allowAllForTest(t, domain.CapInputMethod) })
+	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod), false)
 	src := m.source(t)
 	roundtrip(t, m.c)
 	if !s.display.Do(func() {
@@ -466,7 +466,7 @@ func TestDataControlDeniedSource(t *testing.T) {
 	}) {
 		t.Fatal("display stopped")
 	}
-	s.display.Do(func() { s.permissions = allowAllForTest(t, domain.CapClipboard) })
+	setPermissions(t, s, allowAllForTest(t, domain.CapClipboard), false)
 	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetSelection, src.ID())
 	roundtrip(t, m.c)
 	dispatchUntil(t, m.c, func() bool { return src.cancelled > 0 })
@@ -475,7 +475,7 @@ func TestDataControlDeniedSource(t *testing.T) {
 	if id, ok := a.selection(t); ok {
 		t.Fatalf("denied source announced as %d", id)
 	}
-	s.display.Do(func() {
+	onDisplay(t, s, func() {
 		if s.selections[selClipboard] != nil {
 			t.Error("denied source became the selection")
 		}
@@ -495,7 +495,7 @@ func TestDataControlDeniedSource(t *testing.T) {
 // Revoking CapClipboard finishes the client's devices, which get no more
 // selections, and its existing sources can no longer be set.
 func TestDataControlRevocationFinishes(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapClipboard))
 	a := newClipClient(t, s, dir, events)
 	a.focus(t, commands)
 	m := newControlClient(t, s, dir)
@@ -506,7 +506,7 @@ func TestDataControlRevocationFinishes(t *testing.T) {
 
 	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod), true)
 	dispatchUntil(t, m.c, func() bool { return m.dev.finished > 0 })
-	s.display.Do(func() {
+	onDisplay(t, s, func() {
 		for _, d := range s.clipDevices {
 			if d.control {
 				t.Error("revoked device still tracked")
@@ -545,7 +545,7 @@ func TestDataControlRevocationFinishes(t *testing.T) {
 func TestDataControlRetainedOfferCannotReceive(t *testing.T) {
 	for _, reason := range []string{"device destroyed", "policy swapped", "device finished"} {
 		t.Run(reason, func(t *testing.T) {
-			s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+			s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapClipboard))
 			a := newClipClient(t, s, dir, events)
 			a.focus(t, commands)
 			m := newControlClient(t, s, dir)
@@ -585,7 +585,7 @@ func TestDataControlRetainedOfferCannotReceive(t *testing.T) {
 }
 
 func TestDataControlRevocationWithdrawsSelectedSources(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapClipboard))
 	a := newClipClient(t, s, dir, events)
 	a.focus(t, commands)
 	m := newControlClient(t, s, dir)
@@ -633,7 +633,7 @@ func TestDataControlRevocationWithdrawsSelectedSources(t *testing.T) {
 }
 
 func TestDataControlSetChecksCurrentPermission(t *testing.T) {
-	s, _, _, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	s, _, _, dir := keyboardServer(t, withCaps(t, domain.CapClipboard))
 	m := newControlClient(t, s, dir)
 	src := m.source(t)
 	roundtrip(t, m.c)
@@ -651,7 +651,7 @@ func TestDataControlSetChecksCurrentPermission(t *testing.T) {
 }
 
 func TestDataControlRevalidationDropsDestroyedDevice(t *testing.T) {
-	s, _, _, dir := keyboardServer(t, grantForTest(t, domain.CapClipboard))
+	s, _, _, dir := keyboardServer(t, withCaps(t, domain.CapClipboard))
 	m := newControlClient(t, s, dir)
 	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestDestroy)
 	roundtrip(t, m.c)

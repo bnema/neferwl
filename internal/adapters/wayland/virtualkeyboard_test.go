@@ -367,31 +367,6 @@ func TestVirtualKeyboardInputEmitAllocations(t *testing.T) {
 	}
 }
 
-// withCaps is a keyboardServer setup granting caps to the test binary, so
-// every real client of the test holds them.
-func withCaps(t *testing.T, caps domain.Caps) func(*Server) {
-	t.Helper()
-	store := allowAllForTest(t, caps)
-	return func(s *Server) { s.permissions = store }
-}
-
-// swapPolicy swaps in a store granting caps to the test binary (none: an
-// empty file) and runs the revalidators, as a reload of the permissions
-// file does.
-func swapPolicy(t *testing.T, s *Server, caps domain.Caps) {
-	t.Helper()
-	store := permStore(t, "")
-	if caps != 0 {
-		store = allowAllForTest(t, caps)
-	}
-	if !s.display.Do(func() {
-		s.permissions = store
-		s.onPermissionsChanged()
-	}) {
-		t.Fatal("display stopped")
-	}
-}
-
 // A client without CapKeyboard gets an inert keyboard: no key reaches the
 // focused client and no request is a protocol error, not even a key before
 // any keymap. A listed client types.

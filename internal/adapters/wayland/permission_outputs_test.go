@@ -146,7 +146,6 @@ func TestPermissionOutputManagementExpiry(t *testing.T) {
 	setPermissions(t, s, permStore(t, self+" outputs until="+until.Format(time.RFC3339)+"\n"), false)
 	clk := portsmocks.NewMockClock(t)
 	var now atomic.Pointer[time.Time]
-	now.Store(&time.Time{})
 	clk.EXPECT().Now().RunAndReturn(func() time.Time { return *now.Load() }).Maybe()
 	before, after := until.Add(-time.Minute), until.Add(time.Minute)
 	now.Store(&before)
@@ -154,7 +153,7 @@ func TestPermissionOutputManagementExpiry(t *testing.T) {
 		t.Fatal("display stopped")
 	}
 	c := protocolClient(t, s, dir)
-	g := gatedManagers[3]
+	g := outputManagementGate
 	p := bindGated(t, c, g)
 	if got := opcodes(p); slices.Contains(got, g.finished) {
 		t.Fatalf("bind before the expiry got %v", got)

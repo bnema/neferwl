@@ -10,7 +10,6 @@ import (
 	extws "github.com/bnema/go-wayland-bindings/server/extworkspace"
 	wlrtop "github.com/bnema/go-wayland-bindings/server/wlrforeigntoplevelmanagement"
 	wlrout "github.com/bnema/go-wayland-bindings/server/wlroutputmanagement"
-	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )
@@ -52,17 +51,19 @@ var gatedManagers = []gatedManager{
 		},
 		listed: func(s *Server) int { return len(s.workspaceManagers) },
 	},
-	{
-		iface: "zwlr_output_manager_v1", version: 4, cap: domain.CapOutputs,
-		announce: wlrout.ZwlrOutputManagerV1EventHead, finished: wlrout.ZwlrOutputManagerV1EventFinished,
-		seed: func(t *testing.T, s *Server, _ *wlturbo.Display, _ <-chan ports.ClientEvent) {
-			t.Helper()
-			if !s.display.Do(func() { s.setOutputHeads(testHead()) }) {
-				t.Fatal("display stopped")
-			}
-		},
-		listed: func(s *Server) int { return len(s.outputManagers) },
+	outputManagementGate,
+}
+
+var outputManagementGate = gatedManager{
+	iface: "zwlr_output_manager_v1", version: 4, cap: domain.CapOutputs,
+	announce: wlrout.ZwlrOutputManagerV1EventHead, finished: wlrout.ZwlrOutputManagerV1EventFinished,
+	seed: func(t *testing.T, s *Server, _ *wlturbo.Display, _ <-chan ports.ClientEvent) {
+		t.Helper()
+		if !s.display.Do(func() { s.setOutputHeads(testHead()) }) {
+			t.Fatal("display stopped")
+		}
 	},
+	listed: func(s *Server) int { return len(s.outputManagers) },
 }
 
 // seedWindow maps a toplevel of c, so the toplevel lists have one to
@@ -82,20 +83,6 @@ func gateServer(t *testing.T, g gatedManager, content string) (*Server, *wlturbo
 	c := protocolClient(t, s, dir)
 	g.seed(t, s, c, events)
 	return s, c
-}
-
-// setPermissions installs store as the policy in force, and with notify runs
-// the revalidators as a policy change does.
-func setPermissions(t *testing.T, s *Server, store *permissions.Store, notify bool) {
-	t.Helper()
-	if !s.display.Do(func() {
-		s.permissions = store
-		if notify {
-			s.onPermissionsChanged()
-		}
-	}) {
-		t.Fatal("display stopped")
-	}
 }
 
 // bindGated binds g on c and records the opcodes of the manager's events.

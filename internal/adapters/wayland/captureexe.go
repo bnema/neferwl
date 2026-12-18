@@ -26,15 +26,9 @@ type peerExe interface {
 // with the proof of peerexe.ExeFileOfPidfd. There is no fallback to the
 // SO_PEERCRED pid: it has no such proof, so a kernel without SO_PEERPIDFD
 // identifies nobody.
-type linuxPeerExe struct {
-	// noPidfd simulates a kernel without SO_PEERPIDFD (tests).
-	noPidfd bool
-}
+type linuxPeerExe struct{}
 
-func (l linuxPeerExe) Pidfd(sockFD int) (*os.File, error) {
-	if l.noPidfd {
-		return nil, peerexe.ErrNoPidfd
-	}
+func (linuxPeerExe) Pidfd(sockFD int) (*os.File, error) {
 	return peerexe.Pidfd(sockFD)
 }
 
