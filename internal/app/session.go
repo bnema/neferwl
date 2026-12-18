@@ -467,7 +467,13 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 	}()
 	go func() {
 		defer workers.Done()
-		logDenials(ctx, s.denials, logging.For(ctx, "permissions"))
+		if !s.plan.KMS {
+			// Headless sessions log denials; only the desktop prompts.
+			logDenials(ctx, s.denials, logging.For(ctx, "permissions"))
+			return
+		}
+		prompter := launcher.NewPermissionPrompter(logging.For(ctx, "permissions"), s.clock, nil, childEnv)
+		_ = prompter.Run(ctx, s.denials)
 	}()
 	// Without hints or control the outputs reply on the wayland channel
 	// itself; any split needs the router or wayland replies are lost.
