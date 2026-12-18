@@ -228,3 +228,39 @@ func TestForeignToplevelInvalidRectangle(t *testing.T) {
 	requestProtocol(t, c, handle, wlr.ZwlrForeignToplevelHandleV1RequestSetRectangle, surf, int32(0), int32(0), int32(-1), int32(1))
 	expectProtocolError(t, c, handle, uint32(wlr.ZwlrForeignToplevelHandleV1ErrorInvalidRectangle))
 }
+
+func TestForeignToplevelRetainedHandlePermission(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		name := "policy swap before watcher"
+		if stop {
+			name = "stop then revoke"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, events, _, dir := lifecycleServer(t)
+			c := protocolClient(t, s, dir)
+			seat := bindProtocol(t, c, "wl_seat")
+			registerProtocol(t, c, seat)
+			surfaceMapper(t, c, events)()
+			manager := bindVersion(t, c, "zwlr_foreign_toplevel_manager_v1", 3)
+			p := &toplevelManagerEvents{client: c, handles: make(chan uint32, 4), events: make(chan string, 64)}
+			p.SetID(manager)
+			registerWireProxy(c, p)
+			takeEvents(t, c, p.events)
+			handle := <-p.handles
+			if stop {
+				requestProtocol(t, c, manager, wlr.ZwlrForeignToplevelManagerV1RequestStop)
+				if got := takeEvents(t, c, p.events); !slices.Equal(got, []string{"closed"}) {
+					t.Fatalf("stop sent %q, want closed", got)
+				}
+			}
+			setPermissions(t, s, permStore(t, ""), stop)
+			requestProtocol(t, c, handle, wlr.ZwlrForeignToplevelHandleV1RequestActivate, seat)
+			roundtrip(t, c)
+			for len(events) != 0 {
+				if ev, ok := (<-events).(ports.WindowActivate); ok {
+					t.Fatalf("retained handle activated window %v", ev.ID)
+				}
+			}
+		})
+	}
+}

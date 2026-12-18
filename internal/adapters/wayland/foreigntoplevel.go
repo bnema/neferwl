@@ -74,6 +74,9 @@ func (m *toplevelManager) Stop(*wlr.ZwlrForeignToplevelManagerV1) { m.finish() }
 // finish ends the manager: finished, then the server destroys it (its
 // OnDestroy, once set, drops it from Server.toplevelManagers).
 func (m *toplevelManager) finish() {
+	for id, h := range m.handles {
+		m.retireHandle(id, h)
+	}
 	m.res.SendFinished()
 	m.res.Destroy()
 }
@@ -87,14 +90,6 @@ func (s *Server) revalidateToplevelManagers() {
 	for _, m := range slices.Clone(s.toplevelManagers) {
 		if !m.res.Alive() || s.mayUse(m.res.Client(), domain.CapWindows) {
 			continue
-		}
-		s.toplevelManagers = removeItem(s.toplevelManagers, m)
-		for id, h := range m.handles {
-			h.req.closed = true
-			delete(m.handles, id)
-			if h.res.Alive() {
-				h.res.SendClosed()
-			}
 		}
 		m.finish()
 	}
@@ -161,6 +156,11 @@ func (m *toplevelManager) closed(id domain.WindowID) {
 	if m.s.protected() {
 		return
 	}
+	m.retireHandle(id, h)
+}
+
+func (m *toplevelManager) retireHandle(id domain.WindowID, h *toplevelHandle) {
+	h.req.closed = true
 	delete(m.handles, id)
 	if h.res.Alive() {
 		h.res.SendClosed()
@@ -290,8 +290,12 @@ type toplevelRequests struct {
 	closed bool
 }
 
-func (t *toplevelRequests) window() *window {
-	if t.s.protected() || t.closed {
+func (t *toplevelRequests) allowed(r *wlr.ZwlrForeignToplevelHandleV1) bool {
+	return !t.closed && !t.s.protected() && t.s.mayUseCached(r.Client(), domain.CapWindows)
+}
+
+func (t *toplevelRequests) window(r *wlr.ZwlrForeignToplevelHandleV1) *window {
+	if !t.allowed(r) {
 		return nil
 	}
 	if w := t.s.windows[t.id]; w != nil && w.toplevelAlive() && w.mapped {
@@ -307,29 +311,29 @@ func (*toplevelRequests) SetMinimized(*wlr.ZwlrForeignToplevelHandleV1)   {}
 func (*toplevelRequests) UnsetMinimized(*wlr.ZwlrForeignToplevelHandleV1) {}
 func (*toplevelRequests) Destroy(*wlr.ZwlrForeignToplevelHandleV1)        {}
 
-func (t *toplevelRequests) Activate(*wlr.ZwlrForeignToplevelHandleV1, *wayland.Seat) {
-	if w := t.window(); w != nil {
+func (t *toplevelRequests) Activate(r *wlr.ZwlrForeignToplevelHandleV1, _ *wayland.Seat) {
+	if w := t.window(r); w != nil {
 		t.s.log.Info().Uint64("id", uint64(w.id)).Msg("foreign toplevel activation")
 		t.s.emit(ports.WindowActivate{ID: w.id})
 	}
 }
-func (t *toplevelRequests) Close(*wlr.ZwlrForeignToplevelHandleV1) {
-	if w := t.window(); w != nil {
+func (t *toplevelRequests) Close(r *wlr.ZwlrForeignToplevelHandleV1) {
+	if w := t.window(r); w != nil {
 		w.sendClose()
 	}
 }
 func (t *toplevelRequests) SetRectangle(r *wlr.ZwlrForeignToplevelHandleV1, _ *wayland.Surface, _, _, w, h int32) {
-	if !t.closed && (w < 0 || h < 0) {
+	if t.allowed(r) && (w < 0 || h < 0) {
 		r.PostError(uint32(wlr.ZwlrForeignToplevelHandleV1ErrorInvalidRectangle), "negative rectangle size")
 	}
 }
-func (t *toplevelRequests) SetFullscreen(*wlr.ZwlrForeignToplevelHandleV1, *wayland.Output) {
-	if w := t.window(); w != nil {
+func (t *toplevelRequests) SetFullscreen(r *wlr.ZwlrForeignToplevelHandleV1, _ *wayland.Output) {
+	if w := t.window(r); w != nil {
 		t.s.emit(ports.WindowFullscreenRequest{ID: w.id, Fullscreen: true, External: true})
 	}
 }
-func (t *toplevelRequests) UnsetFullscreen(*wlr.ZwlrForeignToplevelHandleV1) {
-	if w := t.window(); w != nil {
+func (t *toplevelRequests) UnsetFullscreen(r *wlr.ZwlrForeignToplevelHandleV1) {
+	if w := t.window(r); w != nil {
 		t.s.emit(ports.WindowFullscreenRequest{ID: w.id, External: true})
 	}
 }
