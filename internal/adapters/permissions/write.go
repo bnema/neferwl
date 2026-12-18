@@ -137,9 +137,10 @@ func validLine(l Line) error {
 }
 
 // Add grants caps to exe, as a union with an existing line, or as a new line
-// appended at the end. dur == 0 makes the line permanent. dur > 0 leaves a
-// permanent line permanent, and otherwise sets the expiry to now+dur,
-// truncated to the second. The resulting line must be valid (input requires
+// appended at the end. dur == 0 makes the line permanent. dur > 0 never
+// shortens a grant: a permanent line stays permanent, a timed line keeps the
+// later of its expiry and now+dur, and a new line expires at now+dur. now+dur
+// is truncated to the second. The resulting line must be valid (input requires
 // admin); on error rs is unchanged.
 func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.Time) error {
 	if err := checkExe(exe); err != nil {
@@ -162,7 +163,9 @@ func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.T
 	case dur == 0:
 		l.Until = time.Time{}
 	case !permanent:
-		l.Until = now.Add(dur).UTC().Truncate(time.Second)
+		if until := now.Add(dur).UTC().Truncate(time.Second); until.After(l.Until) {
+			l.Until = until
+		}
 	}
 	if err := validLine(l); err != nil {
 		return err
