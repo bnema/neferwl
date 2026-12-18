@@ -93,15 +93,3 @@ func TestSandboxHidesPrivilegedGlobals(t *testing.T) {
 		}
 	}
 }
-
-// Every hidden interface is in the privileged list the test checks.
-func TestSandboxHiddenMatchesPrivileged(t *testing.T) {
-	if len(sandboxHidden) != len(privilegedInterfaces) {
-		t.Fatalf("sandboxHidden has %d interfaces, want %d", len(sandboxHidden), len(privilegedInterfaces))
-	}
-	for _, iface := range privilegedInterfaces {
-		if _, ok := sandboxHidden[iface]; !ok {
-			t.Errorf("sandboxHidden lacks %s", iface)
-		}
-	}
-}

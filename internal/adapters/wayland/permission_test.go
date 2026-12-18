@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	source "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
 	ext "github.com/bnema/go-wayland-bindings/server/extimagecopycapture"
 	"github.com/bnema/go-wayland-bindings/server/virtualkeyboard"
+	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
@@ -209,14 +211,13 @@ func TestPermissionCaptureEveryPath(t *testing.T) {
 	if _, ok := h.accepted(t, a.captureWlr(t)); ok {
 		t.Fatal("wlr capture allowed")
 	}
-	if !a.extSessionStopped(t) {
-		t.Fatal("ext session not refused")
-	}
+	a.extSessionStopped(t)
 }
 
-// extSessionStopped opens an ext capture session and reports whether the
-// compositor stopped it at once, as it does for a client that may not capture.
-func (a *admissionClient) extSessionStopped(t *testing.T) bool {
+// extSessionStopped opens an ext capture session and fails unless the
+// compositor stopped it at once, as it does for a client that may not
+// capture: stopped is the only event, and no constraint follows.
+func (a *admissionClient) extSessionStopped(t *testing.T) {
 	t.Helper()
 	c := a.c
 	sourceManager := bindProtocol(t, c, "ext_output_image_capture_source_manager_v1")
@@ -231,7 +232,30 @@ func (a *admissionClient) extSessionStopped(t *testing.T) bool {
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
-	return <-events.events == uint16(ext.ExtImageCopyCaptureSessionV1EventStopped)
+	// The roundtrip dispatched everything sent before it: an absent event
+	// is a failure, not something to wait for.
+	if got := drainOpcodes(events.events); !slices.Equal(got, []uint16{uint16(ext.ExtImageCopyCaptureSessionV1EventStopped)}) {
+		t.Fatalf("refused ext session got events %v, want only stopped (%d)", got, ext.ExtImageCopyCaptureSessionV1EventStopped)
+	}
+	if err := c.Roundtrip(); err != nil {
+		t.Fatal(err)
+	}
+	if got := drainOpcodes(events.events); len(got) != 0 {
+		t.Fatalf("stopped ext session got events %v after stopped", got)
+	}
+}
+
+// drainOpcodes returns the opcodes queued so far without waiting.
+func drainOpcodes(ch <-chan uint16) []uint16 {
+	var out []uint16
+	for {
+		select {
+		case op := <-ch:
+			out = append(out, op)
+		default:
+			return out
+		}
+	}
 }
 
 func TestPermissionCaptureFiles(t *testing.T) {
@@ -918,15 +942,44 @@ func TestWritePermissionWake(t *testing.T) {
 	}
 }
 
-// onPermissionsChanged runs every registered revalidator, in order.
-func TestPermissionWatchers(t *testing.T) {
-	s := &Server{}
-	var got []int
-	s.onPermissionWatch(func() { got = append(got, 1) })
-	s.onPermissionWatch(func() { got = append(got, 2) })
-	s.onPermissionsChanged()
-	if len(got) != 2 || got[0] != 1 || got[1] != 2 {
-		t.Fatalf("watchers ran %v", got)
+// One policy change revokes every live gated object of the client at once:
+// the held virtual key is released, the data-control device and the
+// toplevel manager are finished.
+func TestPermissionChangeRevokesEveryGate(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard|domain.CapClipboard|domain.CapWindows))
+	target, proxy := focusedTarget(t, s, events, commands, dir)
+	typer, kb := virtualTyper(t, s, dir)
+	sendVirtualKeymap(t, typer, kb, keymapText(t))
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), uint32(1))
+	roundtrip(t, typer, target)
+	if want := [][2]uint32{{30, 1}}; !slices.Equal(proxy.keys, want) {
+		t.Fatalf("press keys %v, want %v", proxy.keys, want)
+	}
+	proxy.keys = nil
+	control := newControlClient(t, s, dir)
+	i := slices.IndexFunc(gatedManagers, func(g gatedManager) bool { return g.iface == "zwlr_foreign_toplevel_manager_v1" })
+	if i < 0 {
+		t.Fatal("no toplevel manager gate")
+	}
+	g := gatedManagers[i]
+	toplevels := bindGated(t, control.c, g)
+	if got := opcodes(toplevels); control.dev.finished != 0 || !slices.Contains(got, g.announce) || slices.Contains(got, g.finished) {
+		t.Fatalf("granted objects before the policy change: device finished %d, toplevel manager %v", control.dev.finished, got)
+	}
+
+	setPermissions(t, s, permStore(t, ""), true)
+	roundtrip(t, target, control.c)
+	if want := [][2]uint32{{30, uint32(wayland.KeyboardKeyStateReleased)}}; !slices.Equal(proxy.keys, want) {
+		t.Errorf("virtual keyboard not revoked: keys %v, want %v", proxy.keys, want)
+	}
+	if control.dev.finished != 1 {
+		t.Errorf("data-control device finished %d times, want 1", control.dev.finished)
+	}
+	if got := opcodes(toplevels); !slices.Equal(got, []uint32{g.finished}) {
+		t.Errorf("toplevel manager got %v, want only finished (%d)", got, g.finished)
+	}
+	if n := listedOn(t, s, g); n != 0 {
+		t.Errorf("revoked toplevel manager still listed: %d", n)
 	}
 }
 

@@ -155,22 +155,6 @@ func TestProtectedVirtualPointer(t *testing.T) {
 	}
 }
 
-// Sandboxed clients do not see the manager global.
-func TestVirtualPointerHiddenFromSandbox(t *testing.T) {
-	h := newAdmissionHarness(t, 4)
-	plain := protocolClient(t, h.s, h.dir)
-	if _, ok := plain.Registry().FindGlobal(virtualPointerInterface); !ok {
-		t.Fatal("plain client lacks the virtual pointer global")
-	}
-	l := newSandboxListener(t)
-	cc := newContextClient(t, h)
-	cc.commit(t, l, "org.flatpak", "org.example.App")
-	sandboxed := l.connect(t)
-	if _, ok := sandboxed.Registry().FindGlobal(virtualPointerInterface); ok {
-		t.Fatal("sandboxed client sees the virtual pointer global")
-	}
-}
-
 const (
 	vpMotion    = wlrvirtualpointer.ZwlrVirtualPointerV1RequestMotion
 	vpAbsolute  = wlrvirtualpointer.ZwlrVirtualPointerV1RequestMotionAbsolute
