@@ -118,6 +118,9 @@ func (s *Service) giveBack(st *stream) {
 // frameDone settles the frame in flight: a complete image is queued and
 // triggered, anything else gives the buffer back.
 func (s *Service) frameDone(st *stream, ev *domain.CastEvent) {
+	// Close first so settleFrame releases a revoked in-flight buffer instead
+	// of delivering it to PipeWire.
+	s.checkSessionPermission(st.sess)
 	b := s.settleFrame(st, ev)
 	if b == nil {
 		return
@@ -328,7 +331,7 @@ func (s *Service) openSource(st *stream) {
 
 // pumpFrame requests the next frame when one is due.
 func (s *Service) pumpFrame(st *stream, now time.Time) {
-	if !s.frameDue(st, now) {
+	if !s.frameDue(st, now) || !s.checkSessionPermission(st.sess) {
 		return
 	}
 	b := st.src.Dequeue()

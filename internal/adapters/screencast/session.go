@@ -2,6 +2,10 @@ package screencast
 
 import (
 	"strconv"
+	"time"
+
+	"github.com/bnema/neferwl/internal/adapters/peerexe"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 
 	"github.com/bnema/neferwl/internal/domain"
 )
@@ -16,6 +20,11 @@ type session struct {
 	owner string // unique name that called CreateSession
 	// started: Start was called, the streams were opened.
 	started bool
+	// A successful check is reusable only for the same policy and executable,
+	// and never at or after the grant deadline.
+	checkedPolicy *permissions.Policy
+	checkedExe    peerexe.ExeFile
+	captureUntil  time.Time
 	// dying: the session is closed to the bus; the slot is freed once every
 	// stream released its PipeWire resources.
 	dying   bool
@@ -167,6 +176,30 @@ func (s *Service) start(req *request, sess *session) {
 	}
 	sess.started = true
 	s.reply(req)
+}
+
+// checkSessionPermission runs on the owner and closes a session if its
+// previously identified caller no longer holds capture.
+func (s *Service) checkSessionPermission(sess *session) bool {
+	if sess.dying {
+		return false
+	}
+	c := s.callerOf(sess.owner)
+	if c != nil && c.state == callerKnown {
+		p, now := s.policy(), s.clock.Now()
+		if p != nil && p == sess.checkedPolicy && c.exe == sess.checkedExe && (sess.captureUntil.IsZero() || now.Before(sess.captureUntil)) {
+			return true
+		}
+		if p.Allows(c.exe.Path, c.exe.Dev, c.exe.Ino, domain.CapCapture, now) {
+			sess.checkedPolicy, sess.checkedExe = p, c.exe
+			// A conservative deadline is enough: if another rule expires first,
+			// recheck early. This avoids scanning or stat'ing on every frame.
+			sess.captureUntil, _ = p.NextExpiry(now)
+			return true
+		}
+	}
+	s.closeSession(sess, true)
+	return false
 }
 
 // closeSession ends a session: its streams are closed on the wayland side

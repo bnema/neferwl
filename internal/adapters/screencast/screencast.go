@@ -87,13 +87,14 @@ type Service struct {
 	env     []string
 
 	// Transport: filled by other goroutines, drained by the owner.
-	mu      sync.Mutex
-	queue   []domain.CastEvent
-	spare   []domain.CastEvent
-	lost    bool // damage was merged away
-	woken   bool
-	invNew  *domain.CastInventory
-	shotRes shotResult
+	mu               sync.Mutex
+	queue            []domain.CastEvent
+	spare            []domain.CastEvent
+	lost             bool // damage was merged away
+	woken            bool
+	invNew           *domain.CastInventory
+	shotRes          shotResult
+	permissionsDirty bool
 
 	// Owner state.
 	ctx       context.Context // the attempt's: it ends with the attempt
@@ -197,6 +198,22 @@ func (s *Service) Inventory(inv domain.CastInventory) {
 	}
 }
 
+// PermissionsChanged wakes the owner to revalidate its sessions. It can be
+// called from any goroutine, including when no service was configured.
+func (s *Service) PermissionsChanged() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.permissionsDirty = true
+	wake := !s.woken
+	s.woken = true
+	s.mu.Unlock()
+	if wake {
+		s.wake()
+	}
+}
+
 func (s *Service) wake() {
 	if s.poller != nil {
 		s.poller.Wake()
@@ -205,7 +222,7 @@ func (s *Service) wake() {
 
 // take swaps out what other goroutines queued. The events stay valid until
 // the next take.
-func (s *Service) take() (evs []domain.CastEvent, lost bool, inv *domain.CastInventory, shot *shotResult) {
+func (s *Service) take() (evs []domain.CastEvent, lost bool, inv *domain.CastInventory, shot *shotResult, permissionsDirty bool) {
 	s.mu.Lock()
 	s.spare, s.queue = s.queue, s.spare[:0]
 	evs, lost, inv = s.spare, s.lost, s.invNew
@@ -215,8 +232,9 @@ func (s *Service) take() (evs []domain.CastEvent, lost bool, inv *domain.CastInv
 		s.shotRes = shotResult{}
 		shot = &r
 	}
+	permissionsDirty, s.permissionsDirty = s.permissionsDirty, false
 	s.mu.Unlock()
-	return evs, lost, inv, shot
+	return evs, lost, inv, shot, permissionsDirty
 }
 
 // Run serves until ctx ends. A lost bus or a name that others own is tried
@@ -423,7 +441,13 @@ func (s *Service) readOne() {
 // service applies everything the other goroutines queued, then produces the
 // frames that are due.
 func (s *Service) service() {
-	evs, lost, inv, shot := s.take()
+	evs, lost, inv, shot, permissionsDirty := s.take()
+	if permissionsDirty {
+		s.forEachSession(func(sess *session) {
+			sess.checkedPolicy = nil
+			s.checkSessionPermission(sess)
+		})
+	}
 	if inv != nil {
 		s.applyInventory(*inv)
 	}
@@ -470,7 +494,7 @@ func (s *Service) shutdown(parent context.Context) {
 	s.forEachSession(func(sess *session) { s.closeSession(sess, true) })
 	var deadline time.Time // set once parent ended
 	for {
-		evs, _, _, _ := s.take()
+		evs, _, _, _, _ := s.take()
 		for i := range evs {
 			s.onCastEvent(&evs[i])
 		}

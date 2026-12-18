@@ -236,6 +236,7 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 		return s, err
 	}
 	s.permissions.OnChange(s.server.PermissionsChanged)
+	s.permissions.OnChange(s.cast.PermissionsChanged)
 	s.childEnv = launcher.ChildEnv(os.Environ(), s.server.SocketName(), runtimeDir, xcursor.CursorSize())
 	if controlPath != "" {
 		s.childEnv = append(s.childEnv, childControlEnv(s.plan, controlPath, "")...)

@@ -55,7 +55,8 @@ func newProducer(t *testing.T) *producer {
 	t.Helper()
 	cmds := make(chan domain.CastCommand, 16)
 	p := &producer{t: t, now: time.Unix(1000, 0), cmds: cmds}
-	p.s = New(func() *permissions.Policy { return nil }, cmds, testLog(&logBuf{}))
+	exe, policy := listedPolicy(t)
+	p.s = New(func() *permissions.Policy { return policy }, cmds, testLog(&logBuf{}))
 	t.Cleanup(func() { _ = p.s.poller.Close() })
 	p.bus = newMockbus(t)
 	p.bus.EXPECT().NewSignalTo(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
@@ -73,6 +74,7 @@ func newProducer(t *testing.T) *producer {
 
 	sess := &p.s.sessions[0]
 	*sess = session{used: true, id: 1, owner: ":1.7", path: prefixSession + "1", started: true}
+	p.s.callers[0] = caller{state: callerKnown, name: sess.owner, exe: exe}
 	st := &sess.streams[0]
 	*st = stream{used: true, sess: sess, id: 1, cast: 1, path: prefixStream + "1", output: "HEADLESS-1", maxFPS: 60, pwState: -2, needOpen: true}
 	st.h2 = streamHandler{st: st}
@@ -337,7 +339,7 @@ func TestCastProducerAllocations(t *testing.T) {
 	now := p.now
 	cycle := func() {
 		p.s.Push(damage)
-		evs, _, _, _ := p.s.take()
+		evs, _, _, _, _ := p.s.take()
 		for i := range evs {
 			p.s.onCastEvent(&evs[i])
 		}
@@ -347,7 +349,7 @@ func TestCastProducerAllocations(t *testing.T) {
 		}
 		<-cmds
 		p.s.Push(done)
-		evs, _, _, _ = p.s.take()
+		evs, _, _, _, _ = p.s.take()
 		if p.s.settleFrame(st, &evs[0]) != b {
 			t.Fatal("frame not settled")
 		}
@@ -521,4 +523,64 @@ func TestShutdownTimeoutKeepsHandlerStateAndFreesTable(t *testing.T) {
 			p.s.sessions[i] = session{used: true, id: uint32(i + 1)}
 		}
 	})
+}
+
+func TestPermissionsChangedClosesOnlyRevokedSessions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newProducer(t)
+		retained := tempExe(t, "retained")
+		p.s.callers[1] = caller{state: callerKnown, name: ":1.8", exe: retained}
+		p.s.sessions[1] = session{used: true, id: 2, owner: ":1.8"}
+		policy := parsePermissions(t, retained.Path+" capture\n")
+		p.s.policy = func() *permissions.Policy { return policy }
+		clk := portsmocks.NewMockClock(t)
+		clk.EXPECT().Now().Return(p.now).Maybe()
+		p.s.clock = clk
+		go p.s.PermissionsChanged()
+		synctest.Wait()
+		if p.s.sessionByID(1) == nil {
+			t.Fatal("notification changed owner state directly")
+		}
+		p.s.service()
+		if p.s.sessionByID(1) != nil || p.s.sessionByID(2) == nil {
+			t.Fatal("owner did not close exactly the revoked session")
+		}
+	})
+}
+
+func TestCaptureExpiryAtFrameBoundary(t *testing.T) {
+	for _, boundary := range []string{"schedule", "delivery"} {
+		t.Run(boundary, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newProducer(t)
+				exe := p.s.callers[0].exe
+				until := p.now.Add(time.Second)
+				policy := parsePermissions(t, exe.Path+" capture until="+until.UTC().Format(time.RFC3339)+"\n")
+				p.s.policy = func() *permissions.Policy { return policy }
+				now := p.now
+				clk := portsmocks.NewMockClock(t)
+				clk.EXPECT().Now().RunAndReturn(func() time.Time { return now })
+				p.s.clock = clk
+				p.streaming()
+				if boundary == "delivery" {
+					p.src.EXPECT().Dequeue().Return(p.buf).Once()
+					p.s.pumpFrame(p.st, now)
+					if cmd := p.cmd(); cmd.Kind != domain.CastFrame {
+						t.Fatalf("command = %+v, want frame", cmd)
+					}
+					p.src.EXPECT().Release(p.buf).Once()
+				}
+				now = until
+				if boundary == "delivery" {
+					p.s.onCastEvent(&domain.CastEvent{Kind: domain.CastFrameDone, ID: 1, Buf: p.buf.Index})
+				} else {
+					p.s.pumpFrame(p.st, now)
+				}
+				if !p.st.sess.dying || p.st.inflight {
+					t.Fatal("expired session not closed or buffer still in flight")
+				}
+				p.none()
+			})
+		})
+	}
 }
