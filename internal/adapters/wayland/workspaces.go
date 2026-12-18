@@ -31,7 +31,7 @@ type workspaceHandle struct {
 	group string
 }
 
-// registerWorkspaces advertises ext-workspace to every client; only a
+// registerWorkspaces advertises ext-workspace to unsandboxed clients; only a
 // client holding CapWindows (mayUse, permission.go) gets a live manager: any
 // other one gets finished at bind and no group or workspace. A client whose
 // grant goes is finished (revalidateWorkspaceManagers).

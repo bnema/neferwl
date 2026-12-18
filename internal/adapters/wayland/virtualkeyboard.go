@@ -45,8 +45,7 @@ type virtualKeyboard struct {
 // CapKeyboard; display goroutine only.
 type virtualKeyboards map[*virtualKeyboard]struct{}
 
-// registerVirtualKeyboard exposes the global to every client, as wlroots
-// does by default; only a client holding CapKeyboard may type into the
+// registerVirtualKeyboard exposes the global to unsandboxed clients; only a client holding CapKeyboard may type into the
 // focused window. After every policy change, a keyboard whose client no
 // longer holds it is revoked.
 func registerVirtualKeyboard(d *server.Display, s *Server) error {

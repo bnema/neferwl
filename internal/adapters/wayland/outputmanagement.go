@@ -27,8 +27,8 @@ type outputManager struct {
 	places         map[string]domain.OutputPlacement
 }
 
-// registerOutputManagement advertises wlr-output-management to every
-// client; only a client holding CapOutputs (mayUse, permission.go) gets a
+// registerOutputManagement advertises wlr-output-management to unsandboxed
+// clients; only a client holding CapOutputs (mayUse, permission.go) gets a
 // live manager: any other one gets finished at bind and no head. A client
 // whose grant goes is finished (revalidateOutputManagers).
 func registerOutputManagement(d *server.Display, s *Server) error {

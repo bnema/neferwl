@@ -265,8 +265,8 @@ type inputMethod struct {
 	popups    []*inputPopup
 }
 
-// registerInputMethod advertises the input method global to every client,
-// sandboxed or not: the gate is CapInputMethod, checked at get_input_method
+// registerInputMethod advertises the input method global to unsandboxed
+// clients: the gate is CapInputMethod, checked at get_input_method
 // and again after every policy change (revalidateInputMethod).
 func registerInputMethod(d *server.Display, s *Server) error {
 	err := inputmethod.NewZwpInputMethodManagerV2Global(d, 1, func(c server.Client, v, id uint32) {

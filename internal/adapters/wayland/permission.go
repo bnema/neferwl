@@ -28,7 +28,7 @@ import (
 //  2. A sandboxed client (one that connected through a
 //     wp_security_context_v1 listener, securitycontext.go) holds no cap,
 //     whatever the file says: it goes through the desktop portal. The display
-//     hides privileged globals from it, and requests are also refused here.
+//     hides privileged globals from it; this check is defense in depth.
 //     No denial is reported: granting would not help.
 //  3. Without a store, or while the permissions file is missing, invalid or
 //     untrusted (Policy is nil), nobody holds anything: fail closed.

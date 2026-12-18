@@ -15,7 +15,7 @@ import (
 
 // wlr-foreign-toplevel-management lists mapped toplevels for taskbars and
 // notification daemons (Dunst reads the fullscreen state). The global is
-// advertised to every client, but only a client holding CapWindows
+// hidden from sandboxed clients; only a client holding CapWindows
 // (mayUse, permission.go) gets a live manager: any other one gets finished
 // at bind and sees nothing. A client whose grant goes is finished too
 // (revalidateToplevelManagers). Requests reuse the messages of xdg-shell
@@ -52,14 +52,7 @@ func registerForeignToplevel(d *server.Display, s *Server) error {
 		}
 		s.toplevelManagers = append(s.toplevelManagers, m)
 		r.OnDestroy = func() { s.toplevelManagers = removeItem(s.toplevelManagers, m) }
-		ids := make([]domain.WindowID, 0, len(s.windows))
-		for id, w := range s.windows {
-			if w.isToplevel() && w.mapped {
-				ids = append(ids, id)
-			}
-		}
-		slices.Sort(ids)
-		for _, id := range ids {
+		for _, id := range s.mappedToplevels() {
 			m.refresh(s.windows[id])
 		}
 	}); err != nil {
