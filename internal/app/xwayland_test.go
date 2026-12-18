@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"
@@ -57,6 +58,7 @@ type probe struct {
 type xwaylandEnv struct {
 	bin, display, statePath, shots string
 	script                         *controlTestClient
+	logs                           *lockedBuffer
 }
 
 // startXwayland runs the compositor on one headless output and waits for its
@@ -92,7 +94,7 @@ func startXwaylandConfig(t *testing.T, sizes [][2]int, mutate func(*domain.Confi
 // startXwaylandProfileConfig combines profile selection and config reloads.
 //
 //testpolicy:realtime bounded wait on real X11/Wayland sockets or child process I/O
-func startXwaylandProfileConfig(t *testing.T, profile domain.Profile, sizes [][2]int, mutate func(*domain.Config), path string) *xwaylandEnv {
+func startXwaylandProfileConfig(t *testing.T, profile domain.Profile, sizes [][2]int, mutate func(*domain.Config), path string, clipboardClients ...string) *xwaylandEnv {
 	t.Helper()
 	if path == "" {
 		// Never the user's own config file.
@@ -203,7 +205,10 @@ func startXwaylandProfileConfig(t *testing.T, profile domain.Profile, sizes [][2
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	permsPath := writePermissions(t, wlClipboardPermissions())
+	if len(clipboardClients) == 0 {
+		clipboardClients = []string{"wl-copy", "wl-paste"}
+	}
+	permsPath := writePermissions(t, wlClipboardPermissions(clipboardClients...))
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, Options{
@@ -245,7 +250,7 @@ func startXwaylandProfileConfig(t *testing.T, profile domain.Profile, sizes [][2
 	if err := client.call(map[string]any{"op": "shot", "every_frame": true, "dir": shots}); err != nil {
 		t.Fatal(err)
 	}
-	return &xwaylandEnv{bin: bin, display: display, statePath: statePath, shots: shots, script: client}
+	return &xwaylandEnv{bin: bin, display: display, statePath: statePath, shots: shots, script: client, logs: logs}
 }
 
 // TestXwaylandProbe: an X11 client is managed by the built-in XWM. It shows
@@ -786,7 +791,8 @@ func TestXwaylandClassRule(t *testing.T) {
 // waylandEnv is the environment of a Wayland client of the headless
 // compositor: its socket, not the user's session.
 func waylandEnv() []string {
-	return append(envWithout("DISPLAY", "WAYLAND_DISPLAY", "NEFERWL_STATE", "NEFERWL_SLOT"), "WAYLAND_DISPLAY=wayland-1")
+	runtime := os.Getenv("XDG_RUNTIME_DIR")
+	return []string{"HOME=" + runtime, "PATH=" + os.Getenv("PATH"), "XDG_RUNTIME_DIR=" + runtime, "WAYLAND_DISPLAY=wayland-1"}
 }
 
 // runProbe runs a one-shot x11probe mode and returns its stdout.
@@ -815,11 +821,10 @@ func needWlClipboard(t *testing.T) {
 	}
 }
 
-// wlClipboardPermissions grants the clipboard cap to wl-copy and wl-paste,
-// which use ext_data_control_v1, as found on PATH; empty without them.
-func wlClipboardPermissions() string {
+// wlClipboardPermissions grants the clipboard cap to the named clients on PATH.
+func wlClipboardPermissions(clients ...string) string {
 	var b strings.Builder
-	for _, c := range []string{"wl-copy", "wl-paste"} {
+	for _, c := range clients {
 		path, err := exec.LookPath(c)
 		if err != nil {
 			continue
@@ -943,6 +948,48 @@ func TestXwaylandClipboard(t *testing.T) {
 		}
 		until(t, "paste none after clear", func() bool { return runProbe(t, e, "-paste", "CLIPBOARD") == "paste none" })
 	})
+}
+
+// TestXwaylandClipboardUnlistedPaste verifies that a live Wayland selection
+// is not delivered to an executable without the clipboard capability.
+func TestXwaylandClipboardUnlistedPaste(t *testing.T) {
+	needWlClipboard(t)
+	paste, err := exec.LookPath("wl-paste")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paste, err = filepath.EvalSymlinks(paste)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paste, err = filepath.Abs(paste)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e := startXwaylandProfileConfig(t, domain.ProfileEphemeral, [][2]int{{xwaylandW, xwaylandH}}, nil, "", "wl-copy")
+	startProbe(t, e.bin, e.display, "-title", "focus")
+	until(t, "probe focused", func() bool { return readState(e.statePath).Window != nil })
+	const selection = "selection from an authorized wl-copy"
+	wlCopy(t, selection)
+	until(t, "X11 probe reads the live selection", func() bool {
+		return runProbe(t, e, "-paste", "CLIPBOARD") == pasteLine(selection)
+	})
+
+	// Some wl-paste versions exit with an error on the finished event.
+	if got, _ := wlPaste(); got != "" {
+		t.Errorf("unlisted wl-paste received selection data: %q", got)
+	}
+	for _, line := range strings.Split(e.logs.String(), "\n") {
+		var entry struct {
+			Level, Message, Exe, Cap string
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Level == "info" &&
+			entry.Message == "permission denied" && entry.Exe == paste && entry.Cap == "clipboard" {
+			return
+		}
+	}
+	t.Errorf("no clipboard permission denial for %s", paste)
 }
 
 // cursorTheme installs a one-arrow Xcursor theme of the given size and
