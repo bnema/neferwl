@@ -11,11 +11,11 @@ import (
 )
 
 type outputConfiguration struct {
-	manager         *outputManager
-	res             *wlr.ZwlrOutputConfigurationV1
-	heads           map[string]*headConfiguration
-	used, cancelled bool
-	serial          uint32
+	manager *outputManager
+	res     *wlr.ZwlrOutputConfigurationV1
+	heads   map[string]*headConfiguration
+	used    bool
+	serial  uint32
 }
 type headConfiguration struct {
 	parent                                                *outputConfiguration
@@ -71,17 +71,25 @@ func (c *outputConfiguration) DisableHead(r *wlr.ZwlrOutputConfigurationV1, head
 func (c *outputConfiguration) Destroy(*wlr.ZwlrOutputConfigurationV1) { c.used = true }
 func (c *outputConfiguration) Test(r *wlr.ZwlrOutputConfigurationV1)  { c.submit(r, true) }
 func (c *outputConfiguration) Apply(r *wlr.ZwlrOutputConfigurationV1) { c.submit(r, false) }
+func (c *outputConfiguration) cancel() {
+	c.used = true
+	if c.res.Alive() {
+		c.res.SendCancelled()
+	}
+}
+
 func (c *outputConfiguration) submit(r *wlr.ZwlrOutputConfigurationV1, test bool) {
 	if c.used {
 		r.PostError(uint32(wlr.ZwlrOutputConfigurationV1ErrorAlreadyUsed), "configuration already used")
 		return
 	}
-	c.used = true
-	if c.manager.revoked || c.manager.s.managementSerial != c.serial {
-		c.cancelled = true
-		r.SendCancelled()
+	delete(c.manager.configurations, c)
+	s := c.manager.s
+	if c.manager.stopped || !s.mayUseCached(r.Client(), domain.CapOutputs) || s.managementSerial != c.serial {
+		c.cancel()
 		return
 	}
+	c.used = true
 	if len(c.heads) != len(c.manager.heads) {
 		r.PostError(uint32(wlr.ZwlrOutputConfigurationV1ErrorUnconfiguredHead), "not all heads configured")
 		return

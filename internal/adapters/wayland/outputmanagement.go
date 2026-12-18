@@ -22,9 +22,9 @@ type outputManager struct {
 	res     *wlr.ZwlrOutputManagerV1
 	heads   map[string]*managementHead
 	stopped bool
-	// revoked: the client lost CapOutputs; its configurations are cancelled.
-	revoked bool
-	places  map[string]domain.OutputPlacement
+	// Unsubmitted configurations. Submitted ones awaiting a result are in outputReplies.
+	configurations map[*outputConfiguration]struct{}
+	places         map[string]domain.OutputPlacement
 }
 
 // registerOutputManagement advertises wlr-output-management to every
@@ -63,23 +63,30 @@ func (m *outputManager) Stop(_ *wlr.ZwlrOutputManagerV1) { m.finish() }
 // destroys it.
 func (m *outputManager) finish() {
 	m.stopped = true
+	for c := range m.configurations {
+		c.cancel()
+	}
+	clear(m.configurations)
+	for id, c := range m.s.outputReplies {
+		if c.manager == m {
+			delete(m.s.outputReplies, id)
+			c.cancel()
+		}
+	}
 	m.res.SendFinished()
 	m.res.Destroy()
 }
 
 // revalidateOutputManagers finishes the manager of every client that no
 // longer holds CapOutputs after a policy change, then removes it from
-// Server.outputManagers. Its configurations then apply nothing: a revoked
-// manager's are cancelled (outputConfiguration.submit). Display goroutine
+// Server.outputManagers. Finishing cancels its outstanding configurations. Display goroutine
 // only (onPermissionWatch).
 func (s *Server) revalidateOutputManagers() {
 	for _, m := range slices.Clone(s.outputManagers) {
 		if m.stopped || !m.res.Alive() || s.mayUse(m.res.Client(), domain.CapOutputs) {
 			continue
 		}
-		m.revoked = true
 		m.finish()
-		s.outputManagers = removeItem(s.outputManagers, m)
 	}
 }
 func (m *outputManager) CreateConfiguration(r *wlr.ZwlrOutputManagerV1, id, serial uint32) {
@@ -90,6 +97,7 @@ func (m *outputManager) CreateConfiguration(r *wlr.ZwlrOutputManagerV1, id, seri
 	}
 	c.res = res
 	res.OnDestroy = func() {
+		delete(m.configurations, c)
 		for _, h := range c.heads {
 			if h.res != nil {
 				h.res.Destroy()
@@ -102,10 +110,13 @@ func (m *outputManager) CreateConfiguration(r *wlr.ZwlrOutputManagerV1, id, seri
 		}
 	}
 	if serial != m.s.managementSerial {
-		c.cancelled = true
-		c.used = true
-		res.SendCancelled()
+		c.cancel()
+		return
 	}
+	if m.configurations == nil {
+		m.configurations = make(map[*outputConfiguration]struct{})
+	}
+	m.configurations[c] = struct{}{}
 }
 func (m *outputManager) addHead(info domain.OutputHead) {
 	h := &managementHead{info: info, modes: map[*server.Resource]domain.OutputMode{}}

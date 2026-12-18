@@ -97,14 +97,42 @@ func TestPermissionOutputManagementRevokedConfiguration(t *testing.T) {
 	requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestEnableHead, ch, head)
 	roundtripWithin(t, c, 2*time.Second)
 	setPermissions(t, s, permStore(t, permLine(selfExe(t), domain.CapCapture)), true)
-	requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestApply)
 	waitManagementEvent(t, c, p.events, wlr.ZwlrOutputConfigurationV1EventCancelled)
+	requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestApply)
+	expectProtocolError(t, c, cfg, uint32(wlr.ZwlrOutputConfigurationV1ErrorAlreadyUsed))
 	if !s.display.Do(func() {
 		if len(s.outputReplies) != 0 {
 			t.Errorf("revoked configuration sent to core: %d pending", len(s.outputReplies))
 		}
 	}) {
 		t.Fatal("display stopped")
+	}
+}
+
+func TestPermissionRetainedOutputConfiguration(t *testing.T) {
+	for _, name := range []string{"stop then revoke", "submit before watcher"} {
+		t.Run(name, func(t *testing.T) {
+			s, c, manager, head, _, serial := managementSetup(t)
+			cfg, p := newEventProxy(c)
+			requestProtocol(t, c, manager, wlr.ZwlrOutputManagerV1RequestCreateConfiguration, cfg, serial)
+			requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestDisableHead, head)
+			roundtrip(t, c)
+			if name == "stop then revoke" {
+				requestProtocol(t, c, manager, wlr.ZwlrOutputManagerV1RequestStop)
+				if got := p.next(t, c)[0]; got != uint32(wlr.ZwlrOutputConfigurationV1EventCancelled) {
+					t.Fatalf("stop sent %d, want cancelled", got)
+				}
+				setPermissions(t, s, permStore(t, ""), true)
+				requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestApply)
+				expectProtocolError(t, c, cfg, uint32(wlr.ZwlrOutputConfigurationV1ErrorAlreadyUsed))
+				return
+			}
+			setPermissions(t, s, permStore(t, ""), false)
+			requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestApply)
+			if got := p.next(t, c)[0]; got != uint32(wlr.ZwlrOutputConfigurationV1EventCancelled) {
+				t.Fatalf("submit sent %d, want cancelled", got)
+			}
+		})
 	}
 }
 
