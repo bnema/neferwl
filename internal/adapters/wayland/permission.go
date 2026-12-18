@@ -53,7 +53,7 @@ func (s *Server) mayUse(c server.Client, want domain.Caps) bool {
 // resolved at the client's latest check. The lock, the sandbox and the policy
 // in force are still checked each time. The verdict is reused:
 // peerID.verified holds the policy for which the latest full check computed
-// the client's caps, and the earliest grant expiry of that policy. While the
+// the client's caps, and the executable's earliest relevant grant expiry. While the
 // store still serves that very pointer, the cached caps hold want and that
 // expiry has not passed, the call returns true without a stat and without
 // allocating. Every reload or expiry swaps in a new pointer, which makes the
@@ -149,19 +149,14 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 func (s *Server) refreshVerdict(c server.Client, pol *permissions.Policy, now time.Time) *peerID {
 	id := s.peerIdentity(c)
 	if pol != nil && id.err == nil && !id.changed {
-		caps := pol.Caps(id.exe.Path, id.exe.Dev, id.exe.Ino, now)
-		// TODO(perm-caps-until): use the matched rule's expiry instead.
-		var until time.Time
-		if caps != 0 {
-			until, _ = pol.NextExpiry(now)
-		}
+		caps, until := pol.CapsUntil(id.exe.Path, id.exe.Dev, id.exe.Ino, now)
 		id.verified = verdict{pol: pol, caps: caps, until: until}
 	}
 	return id
 }
 
 // verdict is the outcome of a client's latest full check: the caps it held
-// under pol, valid until the policy's earliest grant expiry (zero: none).
+// under pol, valid until the executable's earliest relevant grant expiry (zero: none).
 // The zero verdict matches no policy.
 type verdict struct {
 	pol   *permissions.Policy

@@ -1068,3 +1068,26 @@ func TestGetExclusionChecksCurrentPermission(t *testing.T) {
 		t.Fatal("display stopped")
 	}
 }
+
+func TestCaptureVerdictIgnoresUnrelatedExpiry(t *testing.T) {
+	grim, other := listedExe(t, "grim"), listedExe(t, "other")
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	store := permStore(t, permLine(grim.Path, domain.CapCapture)+other.Path+" capture until="+until.Format(time.RFC3339)+"\n")
+	peer := newMockpeerExe(t)
+	pidfd := devNull(t)
+	peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
+	peer.EXPECT().Exe(pidfd).Return(grim, 42, nil).Once()
+	h, _ := authHarness(t, store, peer)
+	h.client(t)
+	c := h.lastClient(t)
+	clk := portsmocks.NewMockClock(t)
+	clk.EXPECT().Now().Return(until).Once()
+	var granted, cached bool
+	if !h.s.display.Do(func() {
+		granted = h.s.mayCapture(c)
+		h.s.clock = clk
+		cached = h.s.mayCaptureFrame(c)
+	}) || !granted || !cached {
+		t.Fatalf("unrelated expiry invalidated the capture grant: initial=%v cached=%v", granted, cached)
+	}
+}
