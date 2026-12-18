@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"
@@ -24,10 +25,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"bnema.dev/xturbo"
+	"bnema.dev/xturbo/xfixes"
+	"bnema.dev/xturbo/xproto"
 	"bnema.dev/zerowrap"
+	"github.com/bnema/neferwl/internal/adapters/fdwait"
 
 	"github.com/bnema/neferwl/internal/adapters/config"
 	"github.com/bnema/neferwl/internal/adapters/statefile"
@@ -862,16 +868,16 @@ func wlCopy(t *testing.T, data string, args ...string) {
 	})
 }
 
-// wlPaste returns what wl-paste prints, and whether it succeeded.
+// wlPaste returns stdout, the process error, and whether its deadline expired.
 //
 //testpolicy:realtime bounded wait on real X11/Wayland sockets or child process I/O
-func wlPaste(args ...string) (string, bool) {
+func wlPaste(args ...string) (string, error, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), xwaylandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "wl-paste", append([]string{"--no-newline", "--type", "text/plain;charset=utf-8"}, args...)...)
 	cmd.Env = waylandEnv()
 	out, err := cmd.Output()
-	return string(out), err == nil
+	return string(out), err, errors.Is(ctx.Err(), context.DeadlineExceeded)
 }
 
 // payload is n bytes of printable text that differ along the way, so a
@@ -927,9 +933,9 @@ func TestXwaylandClipboard(t *testing.T) {
 				}
 				var got string
 				until(t, "wl-paste returns the X copy", func() bool {
-					var ok bool
-					got, ok = wlPaste(wargs...)
-					return ok && got == text
+					var err error
+					got, err, _ = wlPaste(wargs...)
+					return err == nil && got == text
 				})
 				if got != text {
 					t.Errorf("wl-paste differs: %d bytes", len(got))
@@ -948,6 +954,63 @@ func TestXwaylandClipboard(t *testing.T) {
 		}
 		until(t, "paste none after clear", func() bool { return runProbe(t, e, "-paste", "CLIPBOARD") == "paste none" })
 	})
+}
+
+// waitForXClipboardOwner subscribes before publishing, so it observes the
+// bridge taking ownership without attempting any clipboard reads.
+//
+//testpolicy:realtime waits for an XFixes selection event over a real X11 socket
+func waitForXClipboardOwner(t *testing.T, display string, publish func()) {
+	t.Helper()
+	c, err := xturbo.Dial(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if !c.Ext().Info(xturbo.ExtXFixes).Present {
+		t.Fatal("XFixes unavailable")
+	}
+	var atoms [1]uint32
+	if err := c.InternAtoms([]string{"CLIPBOARD"}, false, atoms[:]); err != nil {
+		t.Fatal(err)
+	}
+	clip := xproto.Atom(atoms[0])
+	owned := false
+	h := xturbo.Handler{OnEvent: func(ev *xturbo.Event) {
+		if ev.Kind == xfixes.KindSelectionNotify {
+			sel := xfixes.SelectionNotifyOf(ev)
+			owned = owned || sel.Selection() == clip && sel.Owner() != 0
+		}
+	}, OnError: func(err *xturbo.XError) { t.Errorf("XFixes: %v", err) }}
+	seq := xfixes.QueryVersion(c.Buf(), 1, 0)
+	if err := c.Expect(seq, 16, 0, 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	xfixes.SelectSelectionInput(c.Buf(), xproto.Window(c.Root()), clip, xfixes.SelectionEventMaskSetSelectionOwner)
+	if err := c.Sync(&h); err != nil {
+		t.Fatal(err)
+	}
+	poller, err := fdwait.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer poller.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), xwaylandTimeout)
+	defer cancel()
+	poller.StopOn(ctx)
+	fds := []unix.PollFd{{Fd: int32(c.Fd()), Events: unix.POLLIN}}
+	publish()
+	for !owned {
+		if _, err := poller.Poll(fds, -1); err != nil {
+			t.Fatal(err)
+		}
+		if fds[0].Revents == 0 {
+			t.Fatal("no XFixes clipboard owner event before deadline")
+		}
+		if err := c.Dispatch(&h); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // TestXwaylandClipboardUnlistedPaste verifies that a live Wayland selection
@@ -971,15 +1034,26 @@ func TestXwaylandClipboardUnlistedPaste(t *testing.T) {
 	startProbe(t, e.bin, e.display, "-title", "focus")
 	until(t, "probe focused", func() bool { return readState(e.statePath).Window != nil })
 	const selection = "selection from an authorized wl-copy"
-	wlCopy(t, selection)
-	until(t, "X11 probe reads the live selection", func() bool {
-		return runProbe(t, e, "-paste", "CLIPBOARD") == pasteLine(selection)
-	})
-
-	// Some wl-paste versions exit with an error on the finished event.
-	if got, _ := wlPaste(); got != "" {
+	waitForXClipboardOwner(t, e.display, func() { wlCopy(t, selection) })
+	got, err, timedOut := wlPaste()
+	if timedOut {
+		t.Fatalf("unlisted wl-paste timed out: %v", err)
+	}
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatalf("wl-paste: %v", err)
+		}
+		status := exit.Sys().(syscall.WaitStatus)
+		// Older wl-clipboard versions abort on the data-control finished event.
+		if !status.Exited() && status.Signal() != syscall.SIGABRT {
+			t.Fatalf("wl-paste: %v", err)
+		}
+	}
+	if got != "" {
 		t.Errorf("unlisted wl-paste received selection data: %q", got)
 	}
+
 	for _, line := range strings.Split(e.logs.String(), "\n") {
 		var entry struct {
 			Level, Message, Exe, Cap string
