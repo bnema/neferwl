@@ -165,7 +165,7 @@ func TestProtectedCaptureAdmission(t *testing.T) {
 func TestProtectedVirtualKeyboard(t *testing.T) {
 	for _, destroyProtected := range []bool{true, false} {
 		t.Run(map[bool]string{true: "protected-destroy", false: "post-unlock-destroy"}[destroyProtected], func(t *testing.T) {
-			s, events, commands, dir := keyboardServer(t)
+			s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 			state := installSecurity(t, s)
 			target, log := focusedTarget(t, s, events, commands, dir)
 			typer, kb := virtualTyper(t, s, dir)
@@ -391,7 +391,7 @@ func TestProtectedCursorChanges(t *testing.T) {
 }
 
 func TestProtectedVirtualKeyboardQuietEpoch(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	state := installSecurity(t, s)
 	target, log := focusedTarget(t, s, events, commands, dir)
 	typer, kb := virtualTyper(t, s, dir)
@@ -413,7 +413,7 @@ func TestProtectedVirtualKeyboardQuietEpoch(t *testing.T) {
 func TestProtectedVirtualKeymapRequiresResend(t *testing.T) {
 	for _, resend := range []bool{false, true} {
 		t.Run(map[bool]string{false: "old-keymap-rejected", true: "fresh-keymap-accepted"}[resend], func(t *testing.T) {
-			s, events, commands, dir := keyboardServer(t)
+			s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 			state := installSecurity(t, s)
 			target, log := focusedTarget(t, s, events, commands, dir)
 			typer, kb := virtualTyper(t, s, dir)

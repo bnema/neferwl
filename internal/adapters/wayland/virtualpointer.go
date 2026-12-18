@@ -42,8 +42,15 @@ const virtualFrameKeep = 32
 // forwarded are the buttons whose press reached core in this epoch: when
 // the resource dies they are released, and pending (unframed) requests are
 // discarded.
+//
+// The client must hold CapPointer (permission.go): a pointer created
+// without it is inert (server nil), and one whose client loses it is
+// revoked (its held buttons released) and inert from then on. An inert
+// pointer ignores every request, without a protocol error.
 type virtualPointer struct {
 	server     *Server
+	client     server.Client
+	live       virtualPointers // the granted pointers; p leaves it when revoked
 	res        *wlrvirtualpointer.ZwlrVirtualPointerV1
 	device     domain.InputDeviceID
 	output     string // create_virtual_pointer_with_output, "" for the layout
@@ -55,16 +62,34 @@ type virtualPointer struct {
 	warned     bool // a dropped button was logged
 }
 
+// virtualPointers is the set of live pointers whose client held
+// CapPointer; display goroutine only.
+type virtualPointers map[*virtualPointer]struct{}
+
 // registerVirtualPointer exposes the global. Sandboxed clients do not see it
-// (sandboxHidden), and creating a pointer requires a permission
-// (/etc/neferwl/permissions); a sandboxed client is refused anyway.
+// (sandboxHidden) and are refused anyway. Only a client holding CapPointer
+// (/etc/neferwl/permissions) drives the seat; after every policy change, a
+// pointer whose client no longer holds it is revoked.
 func registerVirtualPointer(d *server.Display, s *Server) error {
-	return wlrvirtualpointer.NewZwlrVirtualPointerManagerV1Global(d, 2, func(c server.Client, v, id uint32) {
-		_, _ = wlrvirtualpointer.NewZwlrVirtualPointerManagerV1(c, int32(v), id, virtualPointerManager{s})
+	live := virtualPointers{}
+	err := wlrvirtualpointer.NewZwlrVirtualPointerManagerV1Global(d, 2, func(c server.Client, v, id uint32) {
+		_, _ = wlrvirtualpointer.NewZwlrVirtualPointerManagerV1(c, int32(v), id, virtualPointerManager{s, live})
 	})
+	if err != nil {
+		return err
+	}
+	s.onPermissionWatch(func() {
+		for p := range live {
+			p.allowed()
+		}
+	})
+	return nil
 }
 
-type virtualPointerManager struct{ server *Server }
+type virtualPointerManager struct {
+	server *Server
+	live   virtualPointers
+}
 
 func (virtualPointerManager) Destroy(*wlrvirtualpointer.ZwlrVirtualPointerManagerV1) {}
 
@@ -88,11 +113,21 @@ func (m virtualPointerManager) CreateVirtualPointerWithOutput(r *wlrvirtualpoint
 		s.log.Info().Int("pid", r.Client().PID()).Msg("virtual pointer refused: sandboxed client")
 		return
 	}
-	p.res = res
+	if !s.mayUse(r.Client(), domain.CapPointer) {
+		// Inert, without a protocol error.
+		p.server = nil
+		s.log.Debug().Int("pid", r.Client().PID()).Msg("virtual pointer inert: permission denied")
+		return
+	}
+	p.res, p.client, p.live = res, r.Client(), m.live
 	s.nextVirtualPointer++
 	p.device = virtualPointerDevices + s.nextVirtualPointer
 	p.generation = s.securityState().Generation
-	res.OnDestroy = p.release
+	m.live[p] = struct{}{}
+	res.OnDestroy = func() {
+		delete(m.live, p)
+		p.release()
+	}
 	s.log.Info().Int("pid", r.Client().PID()).Str("output", p.output).Msg("virtual pointer created")
 }
 
@@ -101,6 +136,30 @@ func (s *Server) securityState() domain.SecurityState {
 		return domain.SecurityState{}
 	}
 	return s.security.Snapshot()
+}
+
+// allowed reports whether p may act on a request: it is not inert and its
+// client still holds CapPointer (the cached verdict, no stat). A refusal
+// revokes p, releasing what it forwarded even after a protocol error.
+func (p *virtualPointer) allowed() bool {
+	if p.server == nil {
+		return false
+	}
+	if p.server.mayUseCached(p.client, domain.CapPointer) {
+		return true
+	}
+	p.revoke()
+	return false
+}
+
+// revoke releases what p holds through release, as if it died, and makes it
+// inert for the rest of its life.
+func (p *virtualPointer) revoke() {
+	s := p.server
+	p.release()
+	delete(p.live, p)
+	p.server = nil
+	s.log.Info().Int("pid", p.client.PID()).Msg("virtual pointer revoked")
 }
 
 // admitted drops the pending frame and forwarded buttons when protection
@@ -156,7 +215,7 @@ func (p *virtualPointer) last() *ports.VirtualPointerInput {
 }
 
 func (p *virtualPointer) Motion(_ *wlrvirtualpointer.ZwlrVirtualPointerV1, t uint32, dx, dy server.Fixed) {
-	if !p.admitted() {
+	if !p.allowed() || !p.admitted() {
 		return
 	}
 	if l := p.last(); l != nil {
@@ -174,7 +233,7 @@ func (p *virtualPointer) Motion(_ *wlrvirtualpointer.ZwlrVirtualPointerV1, t uin
 // MotionAbsolute maps x/x_extent into [0, 1]; x may equal the extent.
 // Core clamps the point into the output or layout.
 func (p *virtualPointer) MotionAbsolute(_ *wlrvirtualpointer.ZwlrVirtualPointerV1, t, x, y, xExtent, yExtent uint32) {
-	if !p.admitted() || xExtent == 0 || yExtent == 0 {
+	if !p.allowed() || !p.admitted() || xExtent == 0 || yExtent == 0 {
 		return
 	}
 	v := ports.VirtualPointerInput{
@@ -191,7 +250,7 @@ func (p *virtualPointer) MotionAbsolute(_ *wlrvirtualpointer.ZwlrVirtualPointerV
 }
 
 func (p *virtualPointer) Button(_ *wlrvirtualpointer.ZwlrVirtualPointerV1, t, button, state uint32) {
-	if !p.admitted() {
+	if !p.allowed() || !p.admitted() {
 		return
 	}
 	pressed := state == uint32(wayland.PointerButtonStatePressed)
@@ -204,8 +263,11 @@ func (p *virtualPointer) Button(_ *wlrvirtualpointer.ZwlrVirtualPointerV1, t, bu
 
 // editAxis applies edit to the frame's axis request on axis, appending one
 // unless the newest request is already a scroll. Bad axes are an
-// invalid_axis error.
+// invalid_axis error, except on an inert pointer, which ignores everything.
 func (p *virtualPointer) editAxis(r *wlrvirtualpointer.ZwlrVirtualPointerV1, axis, t uint32, edit func(*domain.ScrollAxis)) {
+	if !p.allowed() {
+		return
+	}
 	vertical := axis == uint32(wayland.PointerAxisVerticalScroll)
 	if !vertical && axis != uint32(wayland.PointerAxisHorizontalScroll) {
 		r.PostError(uint32(wlrvirtualpointer.ZwlrVirtualPointerV1ErrorInvalidAxis), "invalid axis")
@@ -253,6 +315,9 @@ func (p *virtualPointer) AxisStop(r *wlrvirtualpointer.ZwlrVirtualPointerV1, t, 
 }
 
 func (p *virtualPointer) AxisSource(r *wlrvirtualpointer.ZwlrVirtualPointerV1, source uint32) {
+	if !p.allowed() {
+		return
+	}
 	switch source {
 	case uint32(wayland.PointerAxisSourceWheel), uint32(wayland.PointerAxisSourceWheelTilt):
 		p.source = domain.AxisWheel
@@ -274,7 +339,7 @@ func (p *virtualPointer) AxisSource(r *wlrvirtualpointer.ZwlrVirtualPointerV1, s
 // Frame hands the pending requests to core, in order. A release whose press
 // was not forwarded in this epoch is dropped, as is a repeated press.
 func (p *virtualPointer) Frame(*wlrvirtualpointer.ZwlrVirtualPointerV1) {
-	if !p.admitted() {
+	if !p.allowed() || !p.admitted() {
 		return
 	}
 	state := p.server.securityState()
@@ -316,6 +381,9 @@ func (*virtualPointer) Destroy(*wlrvirtualpointer.ZwlrVirtualPointerV1) {}
 // requests are discarded, and every button whose press was forwarded in
 // this epoch is released so no client keeps a stuck drag.
 func (p *virtualPointer) release() {
+	if p.server == nil {
+		return // inert: nothing was forwarded, or it was released at revoke
+	}
 	p.dead = false // a protocol error still releases what was forwarded
 	if !p.admitted() {
 		return

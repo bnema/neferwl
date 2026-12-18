@@ -49,7 +49,7 @@ func virtualEvents(t *testing.T, s *Server, c *wlturbo.Display, events chan port
 // Requests are held until frame and reach core in one batch: motion, then
 // buttons, then scroll, under the virtual device identity.
 func TestVirtualPointerFrameBatch(t *testing.T) {
-	s, events, _, dir := keyboardServer(t)
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 	c, p := virtualMover(t, s, dir, false)
 	requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestMotion, uint32(5), fixed(10), fixed(-4))
 	requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestMotion, uint32(6), fixed(2.5), fixed(1))
@@ -77,7 +77,7 @@ func TestVirtualPointerFrameBatch(t *testing.T) {
 func TestVirtualPointerAbsolute(t *testing.T) {
 	for _, withOutput := range []bool{false, true} {
 		t.Run(map[bool]string{false: "layout", true: "with-output"}[withOutput], func(t *testing.T) {
-			s, events, _, dir := keyboardServer(t)
+			s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 			c, p := virtualMover(t, s, dir, withOutput)
 			requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestMotionAbsolute, uint32(1), uint32(480), uint32(270), uint32(1920), uint32(1080))
 			requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestFrame)
@@ -104,7 +104,7 @@ func TestVirtualPointerAbsolute(t *testing.T) {
 // Losing the pointer mid-click releases its buttons; an unpaired release
 // never goes out.
 func TestVirtualPointerDisconnectReleases(t *testing.T) {
-	s, events, _, dir := keyboardServer(t)
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 	c, p := virtualMover(t, s, dir, false)
 	requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestButton, uint32(1), uint32(0x111), uint32(0))
 	requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestButton, uint32(1), uint32(0x110), uint32(1))
@@ -121,7 +121,7 @@ func TestVirtualPointerDisconnectReleases(t *testing.T) {
 
 // Bad axis values are protocol errors.
 func TestVirtualPointerInvalidAxis(t *testing.T) {
-	s, _, _, dir := keyboardServer(t)
+	s, _, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 	c, p := virtualMover(t, s, dir, false)
 	requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestAxis, uint32(1), uint32(7), fixed(1))
 	expectProtocolError(t, c, p, uint32(wlrvirtualpointer.ZwlrVirtualPointerV1ErrorInvalidAxis))
@@ -130,7 +130,7 @@ func TestVirtualPointerInvalidAxis(t *testing.T) {
 // While protected nothing is injected, the frame in progress is dropped and
 // a press from before the lock is not released into the locked session.
 func TestProtectedVirtualPointer(t *testing.T) {
-	s, events, _, dir := keyboardServer(t)
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 	state := installSecurity(t, s)
 	c, p := virtualMover(t, s, dir, false)
 	requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestButton, uint32(1), uint32(0x110), uint32(1))
@@ -182,7 +182,7 @@ const (
 // An unframed release is discarded on disconnect: the forwarded press is
 // still released exactly once.
 func TestVirtualPointerUnframedReleaseThenDisconnect(t *testing.T) {
-	s, events, _, dir := keyboardServer(t)
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 	c, p := virtualMover(t, s, dir, false)
 	requestProtocol(t, c, p, vpButton, uint32(1), btnLeftCode, uint32(1))
 	requestProtocol(t, c, p, vpFrame)
@@ -202,7 +202,7 @@ func TestVirtualPointerUnframedReleaseThenDisconnect(t *testing.T) {
 // Every forwarded held button is released at destroy; a button pressed
 // only in an unframed request is not.
 func TestVirtualPointerReleasesAllHeld(t *testing.T) {
-	s, events, _, dir := keyboardServer(t)
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 	c, p := virtualMover(t, s, dir, false)
 	for _, b := range []uint32{0x110, 0x111, 0x112} {
 		requestProtocol(t, c, p, vpButton, uint32(1), b, uint32(1))
@@ -227,7 +227,7 @@ func TestVirtualPointerReleasesAllHeld(t *testing.T) {
 // Repeated presses in one frame forward once; a frame over the limit is a
 // wl_display implementation error (object 1, code 3) and forwards nothing.
 func TestVirtualPointerFrameLimit(t *testing.T) {
-	s, events, _, dir := keyboardServer(t)
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 	c, p := virtualMover(t, s, dir, false)
 	for i := 0; i < 10; i++ {
 		requestProtocol(t, c, p, vpButton, uint32(i), btnLeftCode, uint32(1))
@@ -262,7 +262,7 @@ func TestVirtualPointerResetDropsLargeBuffer(t *testing.T) {
 
 // x == extent and an extent of 1 normalize into [0, 1].
 func TestVirtualPointerAbsoluteEdges(t *testing.T) {
-	s, events, _, dir := keyboardServer(t)
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 	c, p := virtualMover(t, s, dir, false)
 	for _, tc := range []struct {
 		x, ext uint32
@@ -281,7 +281,7 @@ func TestVirtualPointerAbsoluteEdges(t *testing.T) {
 func TestVirtualPointerMixedMotionWaitsForFrame(t *testing.T) {
 	for _, absFirst := range []bool{true, false} {
 		t.Run(map[bool]string{true: "abs-rel", false: "rel-abs"}[absFirst], func(t *testing.T) {
-			s, events, _, dir := keyboardServer(t)
+			s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 			c, p := virtualMover(t, s, dir, false)
 			abs := func() { requestProtocol(t, c, p, vpAbsolute, uint32(1), uint32(1), uint32(1), uint32(4), uint32(4)) }
 			rel := func() { requestProtocol(t, c, p, vpMotion, uint32(1), fixed(3), fixed(4)) }
@@ -318,7 +318,7 @@ func TestVirtualPointerMixedMotionWaitsForFrame(t *testing.T) {
 // Held buttons are bounded across valid frames: presses past the limit and
 // codes outside the evdev button range are dropped, the pointer stays usable.
 func TestVirtualPointerHeldLimit(t *testing.T) {
-	s, events, _, dir := keyboardServer(t)
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
 	c, p := virtualMover(t, s, dir, false)
 	for i := uint32(0); i < maxVirtualHeld+4; i++ {
 		requestProtocol(t, c, p, vpButton, i, 0x100+i, uint32(1))
@@ -339,5 +339,102 @@ func TestVirtualPointerHeldLimit(t *testing.T) {
 	got := virtualEvents(t, s, c, events, 2)
 	if b := got[1].Event.(ports.PointerButton); b.Button != 0x151 || !b.Pressed {
 		t.Fatalf("press after release %+v", b)
+	}
+}
+
+// A client without CapPointer gets an inert pointer, on both create
+// requests: nothing reaches core and no request is a protocol error, not
+// even an invalid axis. A listed client drives the seat.
+func TestVirtualPointerPermission(t *testing.T) {
+	for _, withOutput := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			setup []func(*Server)
+			moves bool
+		}{
+			"no store":  {nil, false},
+			"other cap": {[]func(*Server){withCaps(t, domain.CapKeyboard)}, false},
+			"listed":    {[]func(*Server){withCaps(t, domain.CapPointer)}, true},
+		} {
+			t.Run(map[bool]string{false: "layout/", true: "with-output/"}[withOutput]+name, func(t *testing.T) {
+				denials := make(chan domain.PermissionDenial, 4)
+				setup := append(tc.setup, func(s *Server) { s.denials = denials })
+				s, events, _, dir := keyboardServer(t, setup...)
+				c, p := virtualMover(t, s, dir, withOutput)
+				roundtrip(t, c)
+				checkCreateDenial(t, denials, domain.CapPointer, !tc.moves)
+				if !tc.moves {
+					requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestAxis, uint32(1), uint32(7), fixed(1))
+					requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestAxisSource, uint32(99))
+				}
+				requestProtocol(t, c, p, vpMotion, uint32(1), fixed(3), fixed(4))
+				requestProtocol(t, c, p, vpButton, uint32(1), btnLeftCode, uint32(1))
+				requestProtocol(t, c, p, vpFrame)
+				want := 0
+				if tc.moves {
+					want = 2
+				}
+				virtualEvents(t, s, c, events, want)
+				_ = c.Close()
+				if tc.moves {
+					if b := nextEvent[ports.VirtualPointerInput](t, events).Event.(ports.PointerButton); b.Pressed {
+						t.Fatalf("release on disconnect %+v", b)
+					}
+				}
+				if got := eventsThroughBarrier[ports.VirtualPointerInput](t, s, events); len(got) != 0 {
+					t.Fatalf("events after disconnect %+v", got)
+				}
+			})
+		}
+	}
+}
+
+// Revoking CapPointer mid-press releases the held button at once; the
+// pointer is inert from then on, and its destruction releases nothing more.
+func TestVirtualPointerRevokeReleases(t *testing.T) {
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
+	c, p := virtualMover(t, s, dir, false)
+	requestProtocol(t, c, p, vpButton, uint32(1), btnLeftCode, uint32(1))
+	requestProtocol(t, c, p, vpFrame)
+	virtualEvents(t, s, c, events, 1)
+	requestProtocol(t, c, p, vpMotion, uint32(2), fixed(1), fixed(1)) // unframed: discarded
+	roundtrip(t, c)
+
+	swapPolicy(t, s, domain.CapKeyboard)
+	got := eventsThroughBarrier[ports.VirtualPointerInput](t, s, events)
+	if len(got) != 1 {
+		t.Fatalf("revoke events %+v, want one release", got)
+	}
+	if b, ok := got[0].Event.(ports.PointerButton); !ok || b.Button != btnLeftCode || b.Pressed {
+		t.Fatalf("revoke event %+v", got[0])
+	}
+
+	requestProtocol(t, c, p, vpButton, uint32(3), uint32(0x111), uint32(1))
+	requestProtocol(t, c, p, vpFrame)
+	virtualEvents(t, s, c, events, 0)
+	swapPolicy(t, s, domain.CapPointer) // granting again does not revive it
+	requestProtocol(t, c, p, vpButton, uint32(4), uint32(0x111), uint32(1))
+	requestProtocol(t, c, p, vpFrame)
+	requestProtocol(t, c, p, wlrvirtualpointer.ZwlrVirtualPointerV1RequestDestroy)
+	virtualEvents(t, s, c, events, 0)
+}
+
+// A request on a revoked verdict revokes too: a policy swapped in without
+// running the revalidators still stops the pointer at its next request and
+// releases what it held.
+func TestVirtualPointerRequestRechecks(t *testing.T) {
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapPointer))
+	c, p := virtualMover(t, s, dir, false)
+	requestProtocol(t, c, p, vpButton, uint32(1), btnLeftCode, uint32(1))
+	requestProtocol(t, c, p, vpFrame)
+	virtualEvents(t, s, c, events, 1)
+	store := permStore(t, "")
+	if !s.display.Do(func() { s.permissions = store }) {
+		t.Fatal("display stopped")
+	}
+	requestProtocol(t, c, p, vpMotion, uint32(2), fixed(1), fixed(1))
+	requestProtocol(t, c, p, vpFrame)
+	got := virtualEvents(t, s, c, events, 1)
+	if b, ok := got[0].Event.(ports.PointerButton); !ok || b.Pressed {
+		t.Fatalf("event %+v, want only the release", got[0])
 	}
 }

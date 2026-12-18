@@ -20,9 +20,17 @@ const maxVirtualKeymap = 1 << 20
 // Its keys go to the focused client. The focused client's keyboards carry
 // the keymap of whichever keyboard typed last: a virtual key switches them
 // to the virtual keymap, the next real key or focus change switches back.
+//
+// The client must hold CapKeyboard (permission.go): a keyboard created
+// without it is inert, and one whose client loses it is revoked (its held
+// keys released) and inert from then on. An inert keyboard ignores every
+// request, without a protocol error.
 type virtualKeyboard struct {
 	server *Server
-	fd     int // sealed copy of the client keymap, -1 before one
+	client server.Client
+	live   virtualKeyboards // the granted keyboards; k leaves it when revoked
+	inert  bool             // refused or revoked: every request is ignored
+	fd     int              // sealed copy of the client keymap, -1 before one
 	size   uint32
 	text   string          // the keymap, compared with the active one
 	mods   domain.ModState // last modifiers request, zero before one
@@ -33,29 +41,90 @@ type virtualKeyboard struct {
 	dropReleases bool                  // after an epoch change, ignore releases without a new press
 }
 
+// virtualKeyboards is the set of live keyboards whose client held
+// CapKeyboard; display goroutine only.
+type virtualKeyboards map[*virtualKeyboard]struct{}
+
 // registerVirtualKeyboard exposes the global to every client, as wlroots
-// does by default: any local client may type into the focused window.
+// does by default; only a client holding CapKeyboard may type into the
+// focused window. After every policy change, a keyboard whose client no
+// longer holds it is revoked.
 func registerVirtualKeyboard(d *server.Display, s *Server) error {
-	return virtualkeyboard.NewZwpVirtualKeyboardManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
-		_, _ = virtualkeyboard.NewZwpVirtualKeyboardManagerV1(c, int32(v), id, virtualKeyboardManager{s})
+	live := virtualKeyboards{}
+	err := virtualkeyboard.NewZwpVirtualKeyboardManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
+		_, _ = virtualkeyboard.NewZwpVirtualKeyboardManagerV1(c, int32(v), id, virtualKeyboardManager{s, live})
 	})
+	if err != nil {
+		return err
+	}
+	s.onPermissionWatch(func() {
+		for k := range live {
+			k.allowed()
+		}
+	})
+	return nil
 }
 
-type virtualKeyboardManager struct{ server *Server }
+type virtualKeyboardManager struct {
+	server *Server
+	live   virtualKeyboards
+}
 
+// CreateVirtualKeyboard runs the full permission check: a refused client
+// gets an inert keyboard, so it sees no protocol error.
 func (m virtualKeyboardManager) CreateVirtualKeyboard(r *virtualkeyboard.ZwpVirtualKeyboardManagerV1, _ *wayland.Seat, id uint32) {
-	k := &virtualKeyboard{server: m.server, fd: -1, pressed: map[uint32]bool{}}
-	res, err := virtualkeyboard.NewZwpVirtualKeyboardV1(r.Client(), r.Version(), id, k)
+	s, c := m.server, r.Client()
+	k := &virtualKeyboard{server: s, client: c, live: m.live, fd: -1, pressed: map[uint32]bool{}}
+	res, err := virtualkeyboard.NewZwpVirtualKeyboardV1(c, r.Version(), id, k)
 	if err != nil {
 		return
 	}
-	res.OnDestroy = k.release
-	m.server.log.Info().Int("pid", r.Client().PID()).Msg("virtual keyboard created")
+	if !s.mayUse(c, domain.CapKeyboard) {
+		k.inert = true
+		s.log.Debug().Int("pid", c.PID()).Msg("virtual keyboard inert: permission denied")
+		return
+	}
+	m.live[k] = struct{}{}
+	res.OnDestroy = func() {
+		if !k.inert { // a revoked keyboard was released already
+			delete(m.live, k)
+			k.release()
+		}
+	}
+	s.log.Info().Int("pid", c.PID()).Msg("virtual keyboard created")
+}
+
+// allowed reports whether k may act on a request: it is not inert and its
+// client still holds CapKeyboard (the cached verdict, no stat). A refusal
+// revokes k.
+func (k *virtualKeyboard) allowed() bool {
+	if k.inert {
+		return false
+	}
+	if k.server.mayUseCached(k.client, domain.CapKeyboard) {
+		return true
+	}
+	k.revoke()
+	return false
+}
+
+// revoke releases what k holds through release, as if it died, and makes it
+// inert for the rest of its life.
+func (k *virtualKeyboard) revoke() {
+	k.release()
+	clear(k.pressed)
+	k.inert = true
+	delete(k.live, k)
+	k.server.log.Info().Int("pid", k.client.PID()).Msg("virtual keyboard revoked")
 }
 
 // Keymap copies the client keymap into a sealed memfd: other clients never
 // see the client's fd. An unreadable or malformed keymap is ignored.
 func (k *virtualKeyboard) Keymap(_ *virtualkeyboard.ZwpVirtualKeyboardV1, format uint32, fd int, size uint32) {
+	if !k.allowed() {
+		logging.CloseFD(k.server.log, fd, "client keymap")
+		return
+	}
 	if k.server.protected() {
 		logging.CloseFD(k.server.log, fd, "client keymap")
 		k.admitted() // discard held state and ownership without delivery
@@ -139,7 +208,7 @@ func (k *virtualKeyboard) keyboards(r *virtualkeyboard.ZwpVirtualKeyboardV1) []*
 }
 
 func (k *virtualKeyboard) Key(r *virtualkeyboard.ZwpVirtualKeyboardV1, msec, key, state uint32) {
-	if !k.admitted() || state != 1 && k.dropReleases && !k.pressed[key] {
+	if !k.allowed() || !k.admitted() || state != 1 && k.dropReleases && !k.pressed[key] {
 		return
 	}
 	keyboards := k.keyboards(r)
@@ -163,7 +232,7 @@ func (k *virtualKeyboard) Key(r *virtualkeyboard.ZwpVirtualKeyboardV1, msec, key
 }
 
 func (k *virtualKeyboard) Modifiers(r *virtualkeyboard.ZwpVirtualKeyboardV1, depressed, latched, locked, group uint32) {
-	if !k.admitted() {
+	if !k.allowed() || !k.admitted() {
 		return
 	}
 	k.mods = domain.ModState{Depressed: depressed, Latched: latched, Locked: locked, Group: group}

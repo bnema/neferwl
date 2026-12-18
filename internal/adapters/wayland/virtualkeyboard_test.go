@@ -43,7 +43,7 @@ func sendVirtualKeymap(t *testing.T, c *wlturbo.Display, kb uint32, keymap strin
 // Virtual keys reach the focused client under the virtual keymap; the next
 // real key switches it back to the seat keymap.
 func TestVirtualKeyboardTypesIntoFocus(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	target := protocolClient(t, s, dir)
 	seat := bindProtocol(t, target, "wl_seat")
 	registerProtocol(t, target, seat)
@@ -122,7 +122,7 @@ func roundtrip(t *testing.T, cs ...*wlturbo.Display) {
 
 // A typer dying mid-key releases the key and restores the seat keymap.
 func TestVirtualKeyboardDisconnectReleases(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	target, proxy := focusedTarget(t, s, events, commands, dir)
 	typer, kb := virtualTyper(t, s, dir)
 	sendVirtualKeymap(t, typer, kb, strings.Replace(keymapText(t), "xkb_keymap", "xkb_keymap  ", 1))
@@ -147,7 +147,7 @@ func TestVirtualKeyboardDisconnectReleases(t *testing.T) {
 // A keyboard created while a typer owns the keymap starts with it; a
 // malformed keymap is ignored and the last good one stays.
 func TestVirtualKeymapLateKeyboardAndRejected(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	target, _ := focusedTarget(t, s, events, commands, dir)
 	typer, kb := virtualTyper(t, s, dir)
 	virtual := strings.Replace(keymapText(t), "xkb_keymap", "xkb_keymap  ", 1)
@@ -168,7 +168,7 @@ func TestVirtualKeymapLateKeyboardAndRejected(t *testing.T) {
 }
 
 func TestVirtualKeyBeforeKeymap(t *testing.T) {
-	s, _, _, dir := keyboardServer(t)
+	s, _, _, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	typer, kb := virtualTyper(t, s, dir)
 	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), uint32(1))
 	expectProtocolError(t, typer, kb, uint32(virtualkeyboard.ZwpVirtualKeyboardV1ErrorNoKeymap))
@@ -177,7 +177,7 @@ func TestVirtualKeyBeforeKeymap(t *testing.T) {
 // A virtual keyboard with the seat keymap (dictation tools, wtype) sends
 // no keymap to clients: only its keys, then no keymap on the switch back.
 func TestVirtualKeyboardSameKeymapNotResent(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	target, proxy := focusedTarget(t, s, events, commands, dir)
 	for i := range 2 { // one typer per use, like a dictation app
 		typer, kb := virtualTyper(t, s, dir)
@@ -218,7 +218,7 @@ func TestVirtualKeyboardSameKeymapNotResent(t *testing.T) {
 // modifiers: its switch sends its own (none), and the seat's come back
 // with the next real key.
 func TestVirtualKeyboardSameKeymapOwnModifiers(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	target, proxy := focusedTarget(t, s, events, commands, dir)
 	const capsLocked = 2
 	set := make(chan struct{})
@@ -238,7 +238,7 @@ func TestVirtualKeyboardSameKeymapOwnModifiers(t *testing.T) {
 // A virtual keymap that differs from the seat's is sent on switch, on
 // update while it owns the keyboards, and the seat's again on switch back.
 func TestVirtualKeyboardOtherKeymapSent(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	target, proxy := focusedTarget(t, s, events, commands, dir)
 	typer, kb := virtualTyper(t, s, dir)
 	first := strings.Replace(keymapText(t), "xkb_keymap", "xkb_keymap  ", 1)
@@ -314,7 +314,7 @@ func TestWidenKeycodes(t *testing.T) {
 // Xwayland overflows its key maps on a keymap whose maximum keycode is
 // small: clients get the virtual keymap with the full keycode range.
 func TestVirtualKeymapWidenedForClients(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	target, proxy := focusedTarget(t, s, events, commands, dir)
 	typer, kb := virtualTyper(t, s, dir)
 	sendVirtualKeymap(t, typer, kb, smallKeymap)
@@ -328,7 +328,7 @@ func TestVirtualKeymapWidenedForClients(t *testing.T) {
 }
 
 func TestVirtualKeyboardInputSignal(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
 	security := installSecurity(t, s)
 	typer, kb := virtualTyper(t, s, dir)
 	sendVirtualKeymap(t, typer, kb, keymapText(t))
@@ -362,5 +362,162 @@ func TestVirtualKeyboardInputEmitAllocations(t *testing.T) {
 		<-s.eventReady
 	}); got != 0 {
 		t.Fatalf("virtual key input emit: got %g allocations, want 0", got)
+	}
+}
+
+// withCaps is a keyboardServer setup granting caps to the test binary, so
+// every real client of the test holds them.
+func withCaps(t *testing.T, caps domain.Caps) func(*Server) {
+	t.Helper()
+	store := allowAllForTest(t, caps)
+	return func(s *Server) { s.permissions = store }
+}
+
+// swapPolicy swaps in a store granting caps to the test binary (none: an
+// empty file) and runs the revalidators, as a reload of the permissions
+// file does.
+func swapPolicy(t *testing.T, s *Server, caps domain.Caps) {
+	t.Helper()
+	store := permStore(t, "")
+	if caps != 0 {
+		store = allowAllForTest(t, caps)
+	}
+	if !s.display.Do(func() {
+		s.permissions = store
+		s.onPermissionsChanged()
+	}) {
+		t.Fatal("display stopped")
+	}
+}
+
+// A client without CapKeyboard gets an inert keyboard: no key reaches the
+// focused client and no request is a protocol error, not even a key before
+// any keymap. A listed client types.
+func TestVirtualKeyboardPermission(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup []func(*Server)
+		types bool
+	}{
+		"no store":     {nil, false},
+		"other cap":    {[]func(*Server){withCaps(t, domain.CapPointer)}, false},
+		"listed":       {[]func(*Server){withCaps(t, domain.CapKeyboard)}, true},
+		"listed+other": {[]func(*Server){withCaps(t, domain.CapKeyboard|domain.CapPointer)}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			denials := make(chan domain.PermissionDenial, 4)
+			setup := append(tc.setup, func(s *Server) { s.denials = denials })
+			s, events, commands, dir := keyboardServer(t, setup...)
+			target, proxy := focusedTarget(t, s, events, commands, dir)
+			typer, kb := virtualTyper(t, s, dir)
+			roundtrip(t, typer)
+			checkCreateDenial(t, denials, domain.CapKeyboard, !tc.types)
+			if !tc.types {
+				// Inert: no no_keymap error.
+				requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), uint32(1))
+				roundtrip(t, typer)
+			}
+			sendVirtualKeymap(t, typer, kb, strings.Replace(keymapText(t), "xkb_keymap", "xkb_keymap  ", 1))
+			requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestModifiers, uint32(1), uint32(0), uint32(0), uint32(0))
+			requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(2), uint32(30), uint32(1))
+			requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(3), uint32(30), uint32(0))
+			roundtrip(t, typer, target)
+			keys := 0
+			for _, op := range proxy.opcodes {
+				if op == uint16(wayland.KeyboardEventKey) {
+					keys++
+				}
+			}
+			if tc.types && keys != 2 {
+				t.Fatalf("listed client: events %v, want its two keys", proxy.opcodes)
+			}
+			if !tc.types && len(proxy.opcodes) != 0 {
+				t.Fatalf("denied client reached the focus: events %v", proxy.opcodes)
+			}
+			if got := eventsThroughBarrier[ports.VirtualKeyInput](t, s, events); len(got) != keys/2 {
+				t.Fatalf("%d virtual key inputs, want %d", len(got), keys/2)
+			}
+		})
+	}
+}
+
+// checkCreateDenial checks the denials reported once the device was created,
+// before any request on it: the full check runs at create time.
+func checkCreateDenial(t *testing.T, denials chan domain.PermissionDenial, want domain.Caps, denied bool) {
+	t.Helper()
+	got := drainDenials(denials)
+	if denied && (len(got) != 1 || got[0].Cap != want || got[0].Exe != selfExe(t)) {
+		t.Fatalf("denials at create %+v, want one for %v", got, want.Names())
+	}
+	if !denied && len(got) != 0 {
+		t.Fatalf("denials at create %+v, want none", got)
+	}
+}
+
+// Revoking CapKeyboard mid-press releases the held key, restores the seat
+// keymap, and leaves the keyboard inert: later keys and its destruction
+// send nothing.
+func TestVirtualKeyboardRevokeReleases(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
+	target, proxy := focusedTarget(t, s, events, commands, dir)
+	typer, kb := virtualTyper(t, s, dir)
+	virtual := strings.Replace(keymapText(t), "xkb_keymap", "xkb_keymap  ", 1)
+	sendVirtualKeymap(t, typer, kb, virtual)
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), uint32(1))
+	roundtrip(t, typer, target)
+	k, m, key := uint16(wayland.KeyboardEventKeymap), uint16(wayland.KeyboardEventModifiers), uint16(wayland.KeyboardEventKey)
+	if !slices.Equal(proxy.opcodes, []uint16{k, m, key}) {
+		t.Fatalf("press events %v", proxy.opcodes)
+	}
+	proxy.opcodes, proxy.keymaps = nil, nil
+
+	swapPolicy(t, s, domain.CapPointer)
+	roundtrip(t, target)
+	if want := []uint16{key, k, m}; !slices.Equal(proxy.opcodes, want) {
+		t.Fatalf("revoke events %v, want release then seat keymap %v", proxy.opcodes, want)
+	}
+	if len(proxy.keymaps) != 1 || proxy.keymaps[0] != keymapText(t) {
+		t.Fatal("seat keymap not restored on revoke")
+	}
+	proxy.opcodes, proxy.keymaps = nil, nil
+
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(2), uint32(31), uint32(1))
+	sendVirtualKeymap(t, typer, kb, virtual)
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestDestroy)
+	roundtrip(t, typer, target)
+	if len(proxy.opcodes) != 0 {
+		t.Fatalf("revoked keyboard still typed: %v", proxy.opcodes)
+	}
+	// Granting again does not revive it: the client must create a new one.
+	swapPolicy(t, s, domain.CapKeyboard)
+	roundtrip(t, target)
+	if len(proxy.opcodes) != 0 {
+		t.Fatalf("revalidation sent %v", proxy.opcodes)
+	}
+}
+
+// A Key on a cached verdict allocates nothing: the per-request check reuses
+// the client's verdict (mayUseCached). No stat is proven here: that would
+// need a seam over the cached path.
+func TestVirtualKeyboardPermissionAllocations(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
+	target, _ := focusedTarget(t, s, events, commands, dir)
+	typer, kb := virtualTyper(t, s, dir)
+	sendVirtualKeymap(t, typer, kb, keymapText(t))
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), uint32(1))
+	roundtrip(t, typer, target)
+	var n float64
+	if !s.display.Do(func() {
+		k := s.seat.keymapOwner
+		if k == nil {
+			t.Error("virtual keyboard does not own the keymap")
+			return
+		}
+		// Releases: a press would queue a VirtualKeyInput event.
+		n = testing.AllocsPerRun(100, func() { k.Key(nil, 2, 30, 0) })
+	}) {
+		t.Fatal("display stopped")
+	}
+	if n != 0 {
+		t.Fatalf("%v allocations per virtual key", n)
 	}
 }

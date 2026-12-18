@@ -12,13 +12,15 @@ import (
 
 	"bnema.dev/wlturbo"
 	"github.com/bnema/neferwl/internal/adapters/config"
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 // startPointerHeadless runs a headless NeferWL with one w x h output in an
-// isolated runtime and returns its socket path.
+// isolated runtime, under a permissions file with perms, and returns its
+// socket path.
 //
 //testpolicy:realtime real headless compositor startup and teardown
-func startPointerHeadless(t *testing.T, w, h int) string {
+func startPointerHeadless(t *testing.T, w, h int, perms string) string {
 	t.Helper()
 	for _, k := range []string{"NEFERWL_STATE", "NEFERWL_SLOT", "WAYLAND_DISPLAY"} {
 		if v, ok := os.LookupEnv(k); ok {
@@ -31,10 +33,11 @@ func startPointerHeadless(t *testing.T, w, h int) string {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	cfg := config.Defaults()
 	cfg.Animations.On = false
+	permsPath := writePermissions(t, perms)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: cfg, Sizes: [][2]int{{w, h}}})
+		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: cfg, Sizes: [][2]int{{w, h}}, permissionsPath: permsPath, permissionsOwner: uint32(os.Getuid())})
 	}()
 	stopped := false
 	t.Cleanup(func() {
@@ -101,7 +104,8 @@ func pointerCLI(t *testing.T, bin string, args ...string) {
 // headless NeferWL; buttons it leaves pressed are released at exit.
 func TestPointerCLI(t *testing.T) {
 	bin := buildNeferwl(t)
-	socket := startPointerHeadless(t, 320, 240)
+	// The pointer command drives a virtual pointer: list it for CapPointer.
+	socket := startPointerHeadless(t, 320, 240, permissionLine(bin, domain.CapPointer))
 	c, err := wlturbo.Connect(socket)
 	if err != nil {
 		t.Fatal(err)
