@@ -13,6 +13,7 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
+	"github.com/bnema/neferwl/internal/ports"
 )
 
 // getOutputPower asks mgr for a power object of output and returns its
@@ -168,5 +169,47 @@ func TestPermissionOutputManagementExpiry(t *testing.T) {
 	}
 	if n := listedOn(t, s, g); n != 0 {
 		t.Fatalf("expired manager still listed: %d", n)
+	}
+}
+
+func TestPermissionOutputPowerSetMode(t *testing.T) {
+	grant := permStore(t, permLine(selfExe(t), domain.CapOutputs))
+	deny := permStore(t, "")
+	for _, name := range []string{"denied at creation", "revoked by watcher", "policy swap before watcher"} {
+		t.Run(name, func(t *testing.T) {
+			initial := grant
+			if name == "denied at creation" {
+				initial = deny
+			}
+			s, events, _, _, dir := contentServerWith(t, Options{Permissions: initial}, logging.For(context.Background(), "wayland"))
+			c := protocolClient(t, s, dir)
+			output := bindProtocol(t, c, "wl_output")
+			registerProtocol(t, c, output)
+			mgr := bindProtocol(t, c, "zwlr_output_power_manager_v1")
+			registerProtocol(t, c, mgr)
+			p, e := getOutputPower(t, c, mgr, output)
+			want := uint32(power.ZwlrOutputPowerV1EventMode)
+			if initial == deny {
+				want = uint32(power.ZwlrOutputPowerV1EventFailed)
+			}
+			if e[0] != want {
+				t.Fatalf("initial event %v, want opcode %d", e, want)
+			}
+			if initial == grant {
+				notify := name == "revoked by watcher"
+				setPermissions(t, s, deny, notify)
+				if notify && p.next(t, c)[0] != uint32(power.ZwlrOutputPowerV1EventFailed) {
+					t.Fatal("watcher did not fail the power object")
+				}
+			}
+			requestProtocol(t, c, p.ID(), power.ZwlrOutputPowerV1RequestSetMode, uint32(power.ZwlrOutputPowerV1ModeOff))
+			requestProtocol(t, c, p.ID(), power.ZwlrOutputPowerV1RequestSetMode, uint32(99))
+			p.none(t, c)
+			for len(events) > 0 {
+				if ev, ok := (<-events).(ports.OutputPower); ok {
+					t.Fatalf("unauthorized output power request: %v", ev)
+				}
+			}
+		})
 	}
 }
