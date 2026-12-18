@@ -43,7 +43,8 @@ archives:
       - LICENSE
       - README.md
       - examples/config
-      - examples/capture-allow
+      - packaging/permissions
+      - packaging/dev.bnema.neferwl.permission.policy
       - packaging/neferwl-session
       - packaging/neferwl.service
       - packaging/neferwl-server.service
@@ -82,6 +83,8 @@ nfpms:
       - xdg-desktop-portal-gtk
       - xdg-desktop-portal-gnome
       - pipewire
+      - polkitd
+      - libnotify-bin
     scripts:
       postinstall: packaging/deb/postinst
     contents:
@@ -100,8 +103,13 @@ nfpms:
         dst: /usr/share/xdg-desktop-portal/neferwl-portals.conf
       - src: examples/config
         dst: /usr/share/doc/neferwl/config.example
-      - src: examples/capture-allow
-        dst: /usr/share/doc/neferwl/capture-allow.example
+      - src: packaging/permissions
+        dst: /etc/neferwl/permissions
+        type: config|noreplace
+        file_info: {mode: 0644}
+      - src: packaging/dev.bnema.neferwl.permission.policy
+        dst: /usr/share/polkit-1/actions/dev.bnema.neferwl.permission.policy
+        file_info: {mode: 0644}
       - src: README.md
         dst: /usr/share/doc/neferwl/README.md
       - src: LICENSE
@@ -200,6 +208,7 @@ aurs:
     skip_upload: true
     # publish.sh ships the file next to the PKGBUILD.
     install: ./packaging/neferwl.install
+    backup: [etc/neferwl/permissions]
     provides: [neferwl]
     conflicts: [neferwl, neferwl-git]
     # Loaded at runtime (purego, no cgo): not seen by makepkg's library scan.
@@ -222,6 +231,8 @@ aurs:
       - "xdg-desktop-portal-gnome: screen sharing and screenshots through the portal"
       - "pipewire: screen sharing streams"
       - "nefercap: screenshots and screen recording"
+      - "polkit: grant permissions from the denial notification"
+      - "libnotify: denial notifications (notify-send)"
     package: |-
       install -Dm755 ./neferwl "${pkgdir}/usr/bin/neferwl"
       install -Dm755 ./packaging/neferwl-session "${pkgdir}/usr/bin/neferwl-session"
@@ -231,6 +242,7 @@ aurs:
       install -Dm644 ./packaging/neferwl.desktop "${pkgdir}/usr/share/wayland-sessions/neferwl.desktop"
       install -Dm644 ./packaging/neferwl-portals.conf "${pkgdir}/usr/share/xdg-desktop-portal/neferwl-portals.conf"
       install -Dm644 ./examples/config "${pkgdir}/usr/share/doc/neferwl/config.example"
-      install -Dm644 ./examples/capture-allow "${pkgdir}/usr/share/doc/neferwl/capture-allow.example"
+      install -Dm644 ./packaging/permissions "${pkgdir}/etc/neferwl/permissions"
+      install -Dm644 ./packaging/dev.bnema.neferwl.permission.policy "${pkgdir}/usr/share/polkit-1/actions/dev.bnema.neferwl.permission.policy"
       install -Dm644 ./README.md "${pkgdir}/usr/share/doc/neferwl/README.md"
       install -Dm644 ./LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
