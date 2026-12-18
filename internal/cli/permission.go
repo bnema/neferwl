@@ -1,0 +1,491 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/bnema/neferwl/internal/adapters/peerexe"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
+	"github.com/bnema/neferwl/internal/domain"
+	"golang.org/x/sys/unix"
+)
+
+// privilege tells who runs the permission command and who must own the
+// permissions file: root for both in production. Tests use a generated mock
+// that claims root (or not) and names their own uid as the file owner.
+type privilege interface {
+	// Geteuid is the effective uid of this process.
+	Geteuid() int
+	// FileOwner is the uid that owns the permissions file and its directories.
+	FileOwner() uint32
+}
+
+// osPrivilege is the production privilege: the real euid, root-owned file.
+type osPrivilege struct{}
+
+func (osPrivilege) Geteuid() int      { return os.Geteuid() }
+func (osPrivilege) FileOwner() uint32 { return 0 }
+
+var permissionCmd = newPermissionCmd(osPrivilege{})
+
+const permissionSummary = "List, grant, revoke or explain the permissions of executables."
+
+// newPermissionCmd returns the permission command checking privileges with
+// priv.
+func newPermissionCmd(priv privilege) Command {
+	return Command{
+		Name:    "permission",
+		Args:    "list|add|rm|why [flags]",
+		Summary: permissionSummary,
+		Setup: func(*flag.FlagSet) Runner {
+			return func(_ context.Context, env Env, args []string) error {
+				p := permCmd{env: env, priv: priv, now: time.Now()}
+				if len(args) == 0 {
+					return usagef("expected permission list|add|rm|why")
+				}
+				switch args[0] {
+				case "list":
+					return p.list(args[1:])
+				case "add":
+					return p.add(args[1:])
+				case "rm":
+					return p.rm(args[1:])
+				case "why":
+					return p.why(args[1:])
+				}
+				return usagef("unknown permission verb %q, expected list|add|rm|why", args[0])
+			}
+		},
+	}
+}
+
+// permCmd runs one permission verb.
+type permCmd struct {
+	env  Env
+	priv privilege
+	now  time.Time
+}
+
+// flags returns the flag set of verb with its --file flag.
+func (p permCmd) flags(verb string) (*flag.FlagSet, *string) {
+	set := flag.NewFlagSet("neferwl permission "+verb, flag.ContinueOnError)
+	set.SetOutput(io.Discard)
+	file := set.String("file", permissions.DefaultPath, "Permissions file to use.")
+	return set, file
+}
+
+// parse parses the verb's flags. -h/--help prints the verb usage to stdout
+// and reports help=true.
+func (p permCmd) parse(set *flag.FlagSet, synopsis, summary string, argv []string) (help bool, err error) {
+	if err := set.Parse(argv); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			if _, err := fmt.Fprintf(p.env.Stdout, "usage: neferwl permission %s\n\n%s\n\nFlags:\n", synopsis, summary); err != nil {
+				return true, err
+			}
+			set.SetOutput(p.env.Stdout)
+			set.PrintDefaults()
+			return true, nil
+		}
+		return false, usagef("%v", err)
+	}
+	return false, nil
+}
+
+// needRoot refuses unless the process runs as root, echoing the command line.
+func (p permCmd) needRoot(verb string, argv []string) error {
+	if p.priv.Geteuid() == 0 {
+		return nil
+	}
+	cmd := "sudo neferwl permission " + verb
+	if len(argv) > 0 {
+		cmd += " " + shellJoin(argv)
+	}
+	return fmt.Errorf("needs root: %s", cmd)
+}
+
+func (p permCmd) warn(format string, a ...any) {
+	_, _ = fmt.Fprintf(p.env.Stderr, "warning: "+format+"\n", a...)
+}
+
+func (p permCmd) list(argv []string) error {
+	set, file := p.flags("list")
+	if help, err := p.parse(set, "list [--file PATH]", "List the permissions and warn about unsafe entries.", argv); help || err != nil {
+		return err
+	}
+	if set.NArg() != 0 {
+		return usagef("unexpected arguments: %v", set.Args())
+	}
+	path := *file
+	pol, err := permissions.Load(path, p.priv.FileOwner())
+	var pe *permissions.ParseError
+	switch {
+	case err == nil:
+	case errors.As(err, &pe):
+		return fmt.Errorf("%s is invalid, every privileged feature is denied: %w", path, err)
+	case !errors.Is(err, fs.ErrNotExist):
+		p.warn("%v; the compositor ignores the file and denies every privileged feature", err)
+		if pol, err = readUntrusted(path); err == nil {
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		fallthrough
+	default:
+		_, err := fmt.Fprintf(p.env.Stdout, "no permissions file at %s; every privileged feature is denied\n", path)
+		return err
+	}
+	entries := pol.Entries()
+	if len(entries) == 0 {
+		if _, err := fmt.Fprintf(p.env.Stdout, "no entries in %s; every privileged feature is denied\n", path); err != nil {
+			return err
+		}
+	}
+	w := tabwriter.NewWriter(p.env.Stdout, 0, 4, 2, ' ', 0)
+	for _, e := range entries {
+		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", e.Exe, strings.Join(e.Caps.Names(), ","), status(e.Until, p.now)); err != nil {
+			return err
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		for _, msg := range exeWarnings(e.Exe) {
+			p.warn("%s", msg)
+		}
+	}
+	return nil
+}
+
+// status describes the expiry of a grant.
+func status(until, now time.Time) string {
+	switch {
+	case until.IsZero():
+		return "permanent"
+	case now.Before(until):
+		return "until " + until.Format(time.RFC3339)
+	default:
+		return "expired " + until.Format(time.RFC3339)
+	}
+}
+
+// readUntrusted parses path without the trust checks, to show an untrusted
+// file. It does not follow a symlink nor block on a FIFO.
+func readUntrusted(path string) (*permissions.Policy, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", path)
+	}
+	pol, err := permissions.Parse(f)
+	if err != nil {
+		return nil, fmt.Errorf("%s is invalid: %w", path, err)
+	}
+	return pol, nil
+}
+
+// exeWarnings describes why the listed executable exe is unsafe or useless.
+func exeWarnings(exe string) []string {
+	fi, err := os.Lstat(exe)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []string{exe + ": missing, no program holds its permissions"}
+	}
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %v", exe, err)}
+	}
+	var out []string
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		out = append(out, exe+": is a symbolic link, entries must be real paths")
+	}
+	if msg := replaceable(exe); msg != "" {
+		out = append(out, exe+": "+msg)
+	}
+	return out
+}
+
+// replaceable reports whether a non-root user can replace path: path or one
+// of its directories is owned by a non-root user, or writable by group or
+// others (a sticky directory excepted). Empty when safe.
+func replaceable(path string) string {
+	for p := filepath.Clean(path); ; p = filepath.Dir(p) {
+		fi, err := os.Lstat(p)
+		if err == nil && fi.Mode()&fs.ModeSymlink == 0 {
+			st, ok := fi.Sys().(*syscall.Stat_t)
+			switch {
+			case ok && st.Uid != 0:
+				return fmt.Sprintf("%s is owned by uid %d: any program running as that user can replace it", p, st.Uid)
+			case fi.Mode().Perm()&0o022 != 0 && !(fi.IsDir() && fi.Mode()&fs.ModeSticky != 0):
+				return fmt.Sprintf("%s is writable by group or others (mode %04o): any program running as such a user can replace it", p, fi.Mode().Perm())
+			}
+		}
+		if p == "/" || p == "." {
+			return ""
+		}
+	}
+}
+
+// edit applies fn to the permissions file at path, creating its directory
+// when missing.
+func (p permCmd) edit(path string, fn func(*permissions.Rules) error) error {
+	dir := filepath.Dir(filepath.Clean(path))
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return permissions.Edit(path, p.priv.FileOwner(), p.now, fn)
+}
+
+// ruleLine returns the line of exe in rs, or "".
+func ruleLine(rs *permissions.Rules, exe string) string {
+	for _, l := range rs.Lines {
+		if l.IsRule() && l.Exe == exe {
+			return l.String()
+		}
+	}
+	return ""
+}
+
+func (p permCmd) add(argv []string) error {
+	set, file := p.flags("add")
+	dur := set.Duration("for", 0, "Grant for this long (Go duration, e.g. 1h, 24h); 0 grants permanently. Never shortens a grant.")
+	if help, err := p.parse(set, "add [--for DURATION] [--file PATH] -- EXE CAPS", "Grant caps to an executable, or extend its grant.", argv); help || err != nil {
+		return err
+	}
+	if set.NArg() != 2 {
+		return usagef("expected -- EXE CAPS")
+	}
+	if *dur < 0 {
+		return usagef("--for must not be negative")
+	}
+	exe := set.Arg(0)
+	caps, err := parseCapNames(set.Arg(1))
+	if err != nil {
+		return usageError{err}
+	}
+	if err := p.needRoot("add", argv); err != nil {
+		return err
+	}
+	var line string
+	err = p.edit(*file, func(rs *permissions.Rules) error {
+		if err := rs.Add(exe, caps, *dur, p.now); err != nil {
+			return err
+		}
+		line = ruleLine(rs, exe)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(p.env.Stdout, line); err != nil {
+		return err
+	}
+	for _, msg := range exeWarnings(exe) {
+		p.warn("%s", msg)
+	}
+	return nil
+}
+
+func (p permCmd) rm(argv []string) error {
+	set, file := p.flags("rm")
+	if help, err := p.parse(set, "rm [--file PATH] -- EXE [CAPS]", "Revoke caps from an executable, or its whole line without CAPS.", argv); help || err != nil {
+		return err
+	}
+	if set.NArg() != 1 && set.NArg() != 2 {
+		return usagef("expected -- EXE [CAPS]")
+	}
+	exe := set.Arg(0)
+	var caps domain.Caps
+	if set.NArg() == 2 {
+		var err error
+		if caps, err = parseCapNames(set.Arg(1)); err != nil {
+			return usageError{err}
+		}
+	}
+	if err := p.needRoot("rm", argv); err != nil {
+		return err
+	}
+	var line string
+	err := p.edit(*file, func(rs *permissions.Rules) error {
+		if ruleLine(rs, exe) == "" {
+			return fmt.Errorf("%s is not listed in %s", exe, *file)
+		}
+		changed, err := rs.Remove(exe, caps)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return fmt.Errorf("%s holds none of %s", exe, strings.Join(caps.Names(), ","))
+		}
+		line = ruleLine(rs, exe)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if line == "" {
+		line = "removed " + exe
+	}
+	_, err = fmt.Fprintln(p.env.Stdout, line)
+	return err
+}
+
+func (p permCmd) why(argv []string) error {
+	set, file := p.flags("why")
+	pid := set.Int("pid", 0, "Explain for the running process PID, identified as the compositor does.")
+	if help, err := p.parse(set, "why [--file PATH] (--pid PID | EXE) CAP", "Explain whether an executable holds a cap; exit 0 only when allowed.", argv); help || err != nil {
+		return err
+	}
+	var exe, capName string
+	switch {
+	case *pid < 0:
+		return usagef("invalid pid %d", *pid)
+	case *pid > 0 && set.NArg() == 1:
+		capName = set.Arg(0)
+	case *pid == 0 && set.NArg() == 2:
+		exe, capName = set.Arg(0), set.Arg(1)
+	default:
+		return usagef("expected (--pid PID | EXE) CAP")
+	}
+	c, ok := capByName(capName)
+	if !ok {
+		return usagef("unknown cap %q (known: %s)", capName, strings.Join(domain.CapsEvery.Names(), ","))
+	}
+	path := *file
+	pol, err := permissions.Load(path, p.priv.FileOwner())
+	var pe *permissions.ParseError
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return denied("file missing: no permissions file at %s", path)
+	case errors.As(err, &pe):
+		return denied("file invalid: %v", err)
+	case err != nil:
+		return denied("file untrusted: %v", err)
+	}
+	var dev, ino uint64
+	if *pid > 0 {
+		f, err := peerexe.Open(*pid)
+		if err != nil {
+			return denied("cannot identify pid %d: %v", *pid, err)
+		}
+		ef, _, err := peerexe.ExeFileOfPidfd(int(f.Fd()))
+		_ = f.Close()
+		if err != nil {
+			return denied("cannot identify pid %d: %v", *pid, err)
+		}
+		exe, dev, ino = ef.Path, ef.Dev, ef.Ino
+	}
+	if err := explain(pol, exe, dev, ino, c, p.now); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(p.env.Stdout, "allowed: %s holds %s\n", exe, capName)
+	return err
+}
+
+// explain returns nil when the peer running exe with identity (dev, ino)
+// holds c at now under pol, else the reason of the refusal. A zero identity
+// means the file now at exe, as for an EXE argument.
+func explain(pol *permissions.Policy, exe string, dev, ino uint64, c domain.Caps, now time.Time) error {
+	var entry *permissions.Entry
+	if filepath.IsAbs(exe) {
+		entries := pol.Entries()
+		for i := range entries {
+			if entries[i].Exe == filepath.Clean(exe) {
+				entry = &entries[i]
+			}
+		}
+	}
+	switch {
+	case entry == nil:
+		return denied("not listed: %s", exe)
+	case entry.Caps&c == 0:
+		return denied("cap not granted: %s holds %s", entry.Exe, strings.Join(entry.Caps.Names(), ","))
+	case !entry.Until.IsZero() && !now.Before(entry.Until):
+		return denied("expired at %s", entry.Until.Format(time.RFC3339))
+	}
+	listed := "cannot be stat'ed"
+	if d, i, err := fileID(entry.Exe); err == nil {
+		listed = fmt.Sprintf("is %d/%d", d, i)
+		if dev == 0 && ino == 0 {
+			dev, ino = d, i
+		}
+	}
+	if !pol.Allows(exe, dev, ino, c, now) {
+		return denied("identity mismatch (dev/ino): the process runs %d/%d, %s %s", dev, ino, entry.Exe, listed)
+	}
+	return nil
+}
+
+// denied is the verdict of why when the cap is refused: exit code 1.
+func denied(format string, a ...any) error {
+	return fmt.Errorf("denied: "+format, a...)
+}
+
+// fileID returns the device and inode of the file at path, links followed.
+func fileID(path string) (dev, ino uint64, err error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, fmt.Errorf("%s: no file identity", path)
+	}
+	return uint64(st.Dev), st.Ino, nil //nolint:unconvert // Dev is not uint64 on every arch
+}
+
+// capByName returns the single cap named name.
+func capByName(name string) (domain.Caps, bool) {
+	for b := domain.Caps(1); b != 0; b <<= 1 {
+		if b&domain.CapsEvery != 0 && b.Names()[0] == name {
+			return b, true
+		}
+	}
+	return 0, false
+}
+
+// parseCapNames parses a comma-separated list of cap names. Unlike
+// domain.ParseCaps it accepts input alone: the rule checked is that of the
+// resulting line.
+func parseCapNames(s string) (domain.Caps, error) {
+	var caps domain.Caps
+	for name := range strings.SplitSeq(s, ",") {
+		name = strings.TrimSpace(name)
+		c, ok := capByName(name)
+		if !ok {
+			return 0, fmt.Errorf("unknown cap %q (known: %s)", name, strings.Join(domain.CapsEvery.Names(), ","))
+		}
+		caps |= c
+	}
+	return caps, nil
+}
+
+// shellJoin quotes args for a POSIX shell.
+func shellJoin(args []string) string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		if a != "" && strings.Trim(a, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./=,:@%+-") == "" {
+			out[i] = a
+			continue
+		}
+		out[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	return strings.Join(out, " ")
+}

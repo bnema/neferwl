@@ -341,3 +341,19 @@ func writeAtomic(path, dir string, owner uint32, data []byte) (err error) {
 	defer func() { _ = d.Close() }()
 	return d.Sync()
 }
+
+// String returns the line as Bytes writes it, without the newline.
+func (l Line) String() string {
+	if l.IsRule() {
+		return formatRule(l)
+	}
+	return l.Text
+}
+
+// Load reads the permissions file at path with the trust checks of the
+// compositor: owner (0 in production) must own the file, which nobody else
+// may write, and every directory down to it must be safe. A missing file
+// gives an error wrapping fs.ErrNotExist, an invalid one a *ParseError.
+func Load(path string, owner uint32) (*Policy, error) {
+	return load(path, owner)
+}

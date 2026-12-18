@@ -293,6 +293,14 @@ packages:
           pkgname: permissions
           filename: watch_installer_mock_test.go
 
+  github.com/bnema/neferwl/internal/cli:
+    interfaces:
+      privilege:
+        config:
+          dir: internal/cli
+          pkgname: cli
+          filename: privilege_mock_test.go
+
   github.com/bnema/neferwl/internal/adapters/outputkit/cursors:
     interfaces:
       cursor:
