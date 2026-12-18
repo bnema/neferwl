@@ -114,12 +114,13 @@ func (m *exclusionManager) GetExclusion(r *imagecapture.NeferwlCaptureExclusionM
 		return
 	}
 	ex.res = res
-	if c != nil && c.excl != nil {
+	authorized := s.mayCapture(r.Client())
+	if authorized && c != nil && c.excl != nil {
 		r.PostError(uint32(imagecapture.NeferwlCaptureExclusionManagerV1ErrorAlreadyExcluded), "the capture session already has an exclusion")
 		return
 	}
 	switch {
-	case c == nil || c.stopped || c.id == 0:
+	case !authorized || c == nil || c.stopped || c.id == 0:
 		ex.session = nil
 		ex.ended = true
 		res.SendFailed(uint32(imagecapture.NeferwlCaptureExclusionV1FailureSessionStopped))

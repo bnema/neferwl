@@ -62,9 +62,13 @@ func registerImageCopy(d *server.Display, s *Server) error {
 	}); err != nil {
 		return err
 	}
-	return ext.NewExtImageCopyCaptureManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
+	if err := ext.NewExtImageCopyCaptureManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
 		_, _ = ext.NewExtImageCopyCaptureManagerV1(c, int32(v), id, copyCaptureManager{s})
-	})
+	}); err != nil {
+		return err
+	}
+	s.onPermissionWatch(s.revalidateCapture)
+	return nil
 }
 
 type captureSourceHandler struct{}
@@ -461,6 +465,28 @@ func (s *Server) refreshSessions() {
 	}
 	for _, c := range s.castSessions {
 		c.refresh()
+	}
+}
+
+// revalidateCapture stops unauthorized sessions and closes their exclusions.
+// Frames already admitted to the renderer may complete: their buffer has
+// already been handed off. A retry or a new frame must pass admission again.
+func (s *Server) revalidateCapture() {
+	for c := range s.captureSessions {
+		if !s.mayCapture(c.res.Client()) {
+			c.end(true, true)
+		}
+	}
+	if ex := s.excl; ex != nil {
+		// Closing unmaps the layer before captureDetach tells core to stop
+		// excluding it. Iterate backwards because captureDetach removes it.
+		for i := len(ex.attached) - 1; i >= 0; i-- {
+			a := ex.attached[i]
+			if !s.mayCapture(a.layer.resource.Client()) {
+				a.layer.close()
+				a.layer.captureDetach()
+			}
+		}
 	}
 }
 

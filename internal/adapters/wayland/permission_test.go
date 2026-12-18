@@ -24,6 +24,7 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/wayland/imagecapture"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
+	"github.com/bnema/neferwl/internal/ports"
 	"github.com/stretchr/testify/mock"
 	"golang.org/x/sys/unix"
 )
@@ -1003,5 +1004,67 @@ func TestPermissionsChangedWake(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("watcher did not run or PermissionsChanged blocked")
+	}
+}
+
+func TestPermissionCaptureRevocation(t *testing.T) {
+	rec, hudExe := listedExe(t, "recorder"), listedExe(t, "hud")
+	peer := newMockpeerExe(t)
+	p1, p2 := devNull(t), devNull(t)
+	peer.EXPECT().Pidfd(mock.Anything).Return(p1, nil).Once()
+	peer.EXPECT().Pidfd(mock.Anything).Return(p2, nil).Once()
+	peer.EXPECT().Exe(p1).Return(rec, 11, nil)
+	peer.EXPECT().Exe(p2).Return(hudExe, 12, nil)
+	recorderGrant := permLine(rec.Path, domain.CapCapture)
+	store := permStore(t, recorderGrant+permLine(hudExe.Path, domain.CapCapture))
+	h := newCaptureHarnessWith(t, func(o *Options, _ *Channels) { o.Permissions, o.peer = store, peer })
+	_, _, open, _, token := h.exclusionOwner(t)
+	hd := h.hud(t, domain.LayerOverlay, 0)
+	att := hd.attach(t, token)
+	layer := nextEvent[ports.CaptureExclusionLayer](t, h.events)
+	st := active(open.ID)
+	st.Exclusion, st.Revision, st.Layers = true, 2, []domain.WindowID{layer.Layer}
+	h.send(st)
+	expectAttachment(t, hd.c, att, imagecapture.NeferwlCaptureLayerV1EventAttached)
+	mapLayer(t, hd)
+	nextEvent[ports.LayerChanged](t, h.events)
+	setPermissions(t, h.s, permStore(t, recorderGrant), true)
+	expectAttachment(t, hd.c, att, imagecapture.NeferwlCaptureLayerV1EventDetached)
+	if l := nextEvent[ports.LayerChanged](t, h.events); len(l.Layers) != 0 {
+		t.Fatalf("revoked layer remains mapped: %+v", l)
+	}
+	if l := nextEvent[ports.CaptureExclusionLayer](t, h.events); l.Attached || l.Layer != layer.Layer {
+		t.Fatalf("wrong attachment removed: %+v", l)
+	}
+	setPermissions(t, h.s, permStore(t, ""), true)
+	if close := nextEvent[ports.CaptureSessionClose](t, h.events); close.ID != open.ID {
+		t.Fatalf("wrong capture session closed: %+v", close)
+	}
+	if !h.s.display.Do(func() {
+		if h.s.excl != nil || len(h.s.captureSessions) != 0 {
+			t.Error("revoked capture retained its session or exclusion")
+		}
+	}) {
+		t.Fatal("display stopped")
+	}
+}
+
+func TestGetExclusionChecksCurrentPermission(t *testing.T) {
+	h := newCaptureHarness(t)
+	cc := h.client(t)
+	session, ev := cc.session(t, cc.outputSource(t))
+	constraints(t, cc, ev)
+	h.open(t)
+	setPermissions(t, h.s, permStore(t, ""), false)
+	_, msgs := cc.exclusion(t, session)
+	if m := waitMsg(t, cc.c, msgs); uint32(m.op) != imagecapture.NeferwlCaptureExclusionV1EventFailed || m.numbers[0] != int64(imagecapture.NeferwlCaptureExclusionV1FailureSessionStopped) {
+		t.Fatalf("unauthorized exclusion: %+v", m)
+	}
+	if !h.s.display.Do(func() {
+		if h.s.excl != nil {
+			t.Error("unauthorized exclusion occupied the slot")
+		}
+	}) {
+		t.Fatal("display stopped")
 	}
 }
