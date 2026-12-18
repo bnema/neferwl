@@ -132,7 +132,7 @@ func lifecycleServerLog(t *testing.T, log zerowrap.Logger) (*Server, chan ports.
 	dir := t.TempDir()
 	events := make(chan ports.ClientEvent, 16)
 	commands := make(chan ports.ClientCommand, 16)
-	s, err := New(Options{RuntimeDir: dir, Outputs: testOutputs, Permissions: allowAllForTest(t, domain.CapCapture)}, Channels{Events: events, Commands: commands}, log)
+	s, err := New(Options{RuntimeDir: dir, Outputs: testOutputs, Permissions: allowAllForTest(t, domain.CapCapture|domain.CapWindows)}, Channels{Events: events, Commands: commands}, log)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,10 @@ import (
 // and a stable identifier. Screen-sharing portals list the windows they can
 // share with it, and ext_foreign_toplevel_image_capture_source_manager_v1
 // takes its handles (window capture, imagecopy.go). It follows the same
-// window state and session-protection rules as wlr-foreign-toplevel.
+// window state, session-protection and permission (CapWindows) rules as
+// wlr-foreign-toplevel: a refused client gets finished at bind and no
+// toplevel; a client whose grant goes is finished
+// (revalidateExtToplevelLists).
 
 type extToplevelList struct {
 	s       *Server
@@ -43,19 +46,51 @@ func toplevelIdentifier(id domain.WindowID, gen uint32) string {
 }
 
 func registerExtForeignToplevel(d *server.Display, s *Server) error {
-	return ext.NewExtForeignToplevelListV1Global(d, 1, func(c server.Client, v, id uint32) {
+	if err := ext.NewExtForeignToplevelListV1Global(d, 1, func(c server.Client, v, id uint32) {
 		l := &extToplevelList{s: s, handles: map[domain.WindowID]*extToplevelHandle{}}
 		r, err := ext.NewExtForeignToplevelListV1(c, int32(v), id, l)
 		if err != nil {
 			return
 		}
 		l.res = r
+		if !s.mayUse(c, domain.CapWindows) {
+			// Refused: finished at once, never listed, nothing announced.
+			// The client destroys the list.
+			l.Stop(r)
+			return
+		}
 		s.extToplevelLists = append(s.extToplevelLists, l)
 		r.OnDestroy = func() { s.extToplevelLists = removeItem(s.extToplevelLists, l) }
 		for _, id := range s.mappedToplevels() {
 			l.refresh(s.windows[id])
 		}
-	})
+	}); err != nil {
+		return err
+	}
+	s.onPermissionWatch(s.revalidateExtToplevelLists)
+	return nil
+}
+
+// revalidateExtToplevelLists finishes the list of every client that no
+// longer holds CapWindows after a policy change and removes it from
+// Server.extToplevelLists: its handles hear closed and no longer name a
+// window (extHandleWindow), so they make no capture source. Display
+// goroutine only (onPermissionWatch).
+func (s *Server) revalidateExtToplevelLists() {
+	for _, l := range slices.Clone(s.extToplevelLists) {
+		if !l.res.Alive() || s.mayUse(l.res.Client(), domain.CapWindows) {
+			continue
+		}
+		s.extToplevelLists = removeItem(s.extToplevelLists, l)
+		for id, h := range l.handles {
+			h.closed = true
+			delete(l.handles, id)
+			if h.res.Alive() {
+				h.res.SendClosed()
+			}
+		}
+		l.Stop(l.res)
+	}
 }
 
 // Stop ends the list: finished, and no more toplevel events.

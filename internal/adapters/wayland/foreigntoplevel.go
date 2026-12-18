@@ -14,9 +14,12 @@ import (
 )
 
 // wlr-foreign-toplevel-management lists mapped toplevels for taskbars and
-// notification daemons (Dunst reads the fullscreen state). Every client
-// may bind it, as on other compositors: it reveals less than screencopy.
-// Requests reuse the messages of xdg-shell and xdg-activation.
+// notification daemons (Dunst reads the fullscreen state). The global is
+// advertised to every client, but only a client holding CapWindows
+// (mayUse, permission.go) gets a live manager: any other one gets finished
+// at bind and sees nothing. A client whose grant goes is finished too
+// (revalidateToplevelManagers). Requests reuse the messages of xdg-shell
+// and xdg-activation.
 
 type toplevelManager struct {
 	s       *Server
@@ -35,13 +38,18 @@ type toplevelHandle struct {
 }
 
 func registerForeignToplevel(d *server.Display, s *Server) error {
-	return wlr.NewZwlrForeignToplevelManagerV1Global(d, 3, func(c server.Client, v, id uint32) {
+	if err := wlr.NewZwlrForeignToplevelManagerV1Global(d, 3, func(c server.Client, v, id uint32) {
 		m := &toplevelManager{s: s, handles: map[domain.WindowID]*toplevelHandle{}}
 		r, err := wlr.NewZwlrForeignToplevelManagerV1(c, int32(v), id, m)
 		if err != nil {
 			return
 		}
 		m.res = r
+		if !s.mayUse(c, domain.CapWindows) {
+			// Refused: finished at once, never listed, nothing announced.
+			m.finish()
+			return
+		}
 		s.toplevelManagers = append(s.toplevelManagers, m)
 		r.OnDestroy = func() { s.toplevelManagers = removeItem(s.toplevelManagers, m) }
 		ids := make([]domain.WindowID, 0, len(s.windows))
@@ -54,12 +62,42 @@ func registerForeignToplevel(d *server.Display, s *Server) error {
 		for _, id := range ids {
 			m.refresh(s.windows[id])
 		}
-	})
+	}); err != nil {
+		return err
+	}
+	s.onPermissionWatch(s.revalidateToplevelManagers)
+	return nil
 }
 
-func (m *toplevelManager) Stop(*wlr.ZwlrForeignToplevelManagerV1) {
+func (m *toplevelManager) Stop(*wlr.ZwlrForeignToplevelManagerV1) { m.finish() }
+
+// finish ends the manager: finished, then the server destroys it (its
+// OnDestroy, once set, drops it from Server.toplevelManagers).
+func (m *toplevelManager) finish() {
 	m.res.SendFinished()
 	m.res.Destroy()
+}
+
+// revalidateToplevelManagers finishes the manager of every client that no
+// longer holds CapWindows after a policy change, and removes it from the
+// list. Its handles become inert at once and hear closed, so nothing it was
+// sent still activates, closes or fullscreens a window. Display goroutine
+// only (onPermissionWatch).
+func (s *Server) revalidateToplevelManagers() {
+	for _, m := range slices.Clone(s.toplevelManagers) {
+		if !m.res.Alive() || s.mayUse(m.res.Client(), domain.CapWindows) {
+			continue
+		}
+		s.toplevelManagers = removeItem(s.toplevelManagers, m)
+		for id, h := range m.handles {
+			h.req.closed = true
+			delete(m.handles, id)
+			if h.res.Alive() {
+				h.res.SendClosed()
+			}
+		}
+		m.finish()
+	}
 }
 
 // refresh announces w or sends what changed since the last done.

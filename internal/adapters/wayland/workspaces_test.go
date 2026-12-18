@@ -115,7 +115,7 @@ func TestWorkspaceProtocol(t *testing.T) {
 	dir := t.TempDir()
 	events := make(chan ports.ClientEvent, 16)
 	snapshots := make(chan domain.Workspaces, 1)
-	s, err := New(Options{RuntimeDir: dir, Outputs: testOutputs, WorkspaceIDs: workspaceid.WithPrefix("0a1b2c3d")}, Channels{Events: events, Workspaces: snapshots}, logging.For(context.Background(), "wayland"))
+	s, err := New(Options{RuntimeDir: dir, Outputs: testOutputs, WorkspaceIDs: workspaceid.WithPrefix("0a1b2c3d"), Permissions: allowAllForTest(t, domain.CapWindows)}, Channels{Events: events, Workspaces: snapshots}, logging.For(context.Background(), "wayland"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestWorkspaceProtocol(t *testing.T) {
 func TestWorkspaceConfiguredIDAndBatchDone(t *testing.T) {
 	dir := t.TempDir()
 	snapshots := make(chan domain.Workspaces, 1)
-	s, err := New(Options{RuntimeDir: dir, Outputs: testOutputs, WorkspaceIDs: workspaceid.WithPrefix("0a1b2c3d")}, Channels{Workspaces: snapshots}, logging.For(context.Background(), "wayland"))
+	s, err := New(Options{RuntimeDir: dir, Outputs: testOutputs, WorkspaceIDs: workspaceid.WithPrefix("0a1b2c3d"), Permissions: allowAllForTest(t, domain.CapWindows)}, Channels{Workspaces: snapshots}, logging.For(context.Background(), "wayland"))
 	if err != nil {
 		t.Fatal(err)
 	}

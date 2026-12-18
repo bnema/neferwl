@@ -3,6 +3,7 @@ package wayland
 import (
 	"context"
 	"encoding/binary"
+	"slices"
 
 	"github.com/bnema/neferwl/internal/domain"
 
@@ -30,18 +31,52 @@ type workspaceHandle struct {
 	group string
 }
 
+// registerWorkspaces advertises ext-workspace to every client; only a
+// client holding CapWindows (mayUse, permission.go) gets a live manager: any
+// other one gets finished at bind and no group or workspace. A client whose
+// grant goes is finished (revalidateWorkspaceManagers).
 func registerWorkspaces(d *server.Display, s *Server) error {
-	return ext.NewExtWorkspaceManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
+	if err := ext.NewExtWorkspaceManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
 		m := &workspaceManager{s: s, groups: map[string]*workspaceGroup{}, handles: map[uint64]*workspaceHandle{}}
 		r, err := ext.NewExtWorkspaceManagerV1(c, int32(v), id, m)
 		if err != nil {
 			return
 		}
 		m.res = r
+		if !s.mayUse(c, domain.CapWindows) {
+			// Refused: finished at once, never listed, nothing announced.
+			m.finish()
+			return
+		}
 		s.workspaceManagers = append(s.workspaceManagers, m)
 		r.OnDestroy = func() { s.workspaceManagers = removeItem(s.workspaceManagers, m) }
 		m.update(s.workspaceSnapshot)
-	})
+	}); err != nil {
+		return err
+	}
+	s.onPermissionWatch(s.revalidateWorkspaceManagers)
+	return nil
+}
+
+// revalidateWorkspaceManagers finishes the manager of every client that no
+// longer holds CapWindows after a policy change and removes it from
+// Server.workspaceManagers. Its handles then name no workspace
+// (workspaceIDOf): no commit activates one and their workspace frames are
+// dropped. Display goroutine only (onPermissionWatch).
+func (s *Server) revalidateWorkspaceManagers() {
+	revoked := false
+	for _, m := range slices.Clone(s.workspaceManagers) {
+		if !m.res.Alive() || s.mayUse(m.res.Client(), domain.CapWindows) {
+			continue
+		}
+		s.workspaceManagers = removeItem(s.workspaceManagers, m)
+		m.pending = nil
+		m.finish()
+		revoked = true
+	}
+	if revoked {
+		s.updateWorkspaceFrames()
+	}
 }
 func (m *workspaceManager) Commit(*ext.ExtWorkspaceManagerV1) {
 	if m.s.protected() {
@@ -59,7 +94,10 @@ func (m *workspaceManager) Commit(*ext.ExtWorkspaceManagerV1) {
 		m.s.emit(ports.WorkspaceActivate{IDs: ids})
 	}
 }
-func (m *workspaceManager) Stop(*ext.ExtWorkspaceManagerV1) {
+func (m *workspaceManager) Stop(*ext.ExtWorkspaceManagerV1) { m.finish() }
+
+// finish ends the manager: finished, then the server destroys it.
+func (m *workspaceManager) finish() {
 	m.res.SendFinished()
 	m.res.Destroy()
 }

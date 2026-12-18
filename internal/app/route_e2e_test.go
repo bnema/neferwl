@@ -58,8 +58,9 @@ func startRouteApp(t *testing.T) *routeApp {
 	a := &routeApp{runtime: t.TempDir(), scenes: make(chan []domain.Scene, 4096), reports: make(chan outputReport, 1<<16), done: make(chan error, 1)}
 	t.Setenv("XDG_RUNTIME_DIR", a.runtime)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	// The test's own capture client must be granted capture.
-	permsPath := writePermissions(t, permissionLine(selfExe(t), domain.CapCapture))
+	// The test's own capture client must be granted capture, and windows
+	// to list the windows it captures.
+	permsPath := writePermissions(t, permissionLine(selfExe(t), domain.CapCapture|domain.CapWindows))
 	cfg := config.Defaults()
 	cfg.Animations.On = false
 	tap := func(real ports.PresentationSink) ports.PresentationSink {
