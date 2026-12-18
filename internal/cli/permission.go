@@ -9,10 +9,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
 	"github.com/bnema/neferwl/internal/adapters/permissions"
@@ -108,7 +111,7 @@ func (p permCmd) needRoot(verb string, argv []string) error {
 	}
 	cmd := "sudo neferwl permission " + verb
 	if len(argv) > 0 {
-		cmd += " " + shellJoin(argv)
+		cmd += " " + displayPath(shellJoin(argv))
 	}
 	return fmt.Errorf("needs root: %s", cmd)
 }
@@ -123,7 +126,7 @@ func (p permCmd) list(argv []string) error {
 		return err
 	}
 	if set.NArg() != 0 {
-		return usagef("unexpected arguments: %v", set.Args())
+		return usagef("unexpected arguments: %s", displayPath(fmt.Sprint(set.Args())))
 	}
 	path := *file
 	pol, err := permissions.Load(path, p.priv.FileOwner())
@@ -152,7 +155,7 @@ func (p permCmd) list(argv []string) error {
 	}
 	w := tabwriter.NewWriter(p.env.Stdout, 0, 4, 2, ' ', 0)
 	for _, e := range entries {
-		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", e.Exe, strings.Join(e.Caps.Names(), ","), status(e.Until, p.now)); err != nil {
+		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", displayPath(e.Exe), strings.Join(e.Caps.Names(), ","), status(e.Until, p.now)); err != nil {
 			return err
 		}
 	}
@@ -203,42 +206,34 @@ func readUntrusted(path string) (*permissions.Policy, error) {
 
 // exeWarnings describes why the listed executable exe is unsafe or useless.
 func exeWarnings(exe string) []string {
-	fi, err := os.Lstat(exe)
-	if errors.Is(err, fs.ErrNotExist) {
-		return []string{exe + ": missing, no program holds its permissions"}
-	}
-	if err != nil {
-		return []string{fmt.Sprintf("%s: %v", exe, err)}
-	}
 	var out []string
-	if fi.Mode()&fs.ModeSymlink != 0 {
-		out = append(out, exe+": is a symbolic link, entries must be real paths")
+	shown := displayPath(exe)
+	if fi, err := os.Lstat(exe); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		out = append(out, shown+": is a symbolic link, entries must be real paths")
 	}
-	if msg := replaceable(exe); msg != "" {
-		out = append(out, exe+": "+msg)
+	if trust, msg := permissions.ExeTrust(exe); trust != permissions.TrustTrusted {
+		out = append(out, shown+": "+displayPath(msg))
 	}
 	return out
 }
 
-// replaceable reports whether a non-root user can replace path: path or one
-// of its directories is owned by a non-root user, or writable by group or
-// others (a sticky directory excepted). Empty when safe.
-func replaceable(path string) string {
-	for p := filepath.Clean(path); ; p = filepath.Dir(p) {
-		fi, err := os.Lstat(p)
-		if err == nil && fi.Mode()&fs.ModeSymlink == 0 {
-			st, ok := fi.Sys().(*syscall.Stat_t)
-			switch {
-			case ok && st.Uid != 0:
-				return fmt.Sprintf("%s is owned by uid %d: any program running as that user can replace it", p, st.Uid)
-			case fi.Mode().Perm()&0o022 != 0 && (!fi.IsDir() || fi.Mode()&fs.ModeSticky == 0):
-				return fmt.Sprintf("%s is writable by group or others (mode %04o): any program running as such a user can replace it", p, fi.Mode().Perm())
-			}
+// displayPath escapes bytes and runes that can corrupt terminal output.
+func displayPath(path string) string {
+	var out strings.Builder
+	for len(path) != 0 {
+		r, size := utf8.DecodeRuneInString(path)
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&out, `\x%02x`, path[0])
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029':
+			quoted := strconv.QuoteRuneToASCII(r)
+			out.WriteString(quoted[1 : len(quoted)-1])
+		default:
+			out.WriteString(path[:size])
 		}
-		if p == "/" || p == "." {
-			return ""
-		}
+		path = path[size:]
 	}
+	return out.String()
 }
 
 // edit applies fn to the permissions file at path, creating its directory
@@ -251,7 +246,7 @@ func (p permCmd) edit(path string, fn func(*permissions.Rules) error) error {
 func ruleLine(rs *permissions.Rules, exe string) string {
 	for _, l := range rs.Lines {
 		if l.IsRule() && l.Exe == exe {
-			return l.String()
+			return displayPath(l.String())
 		}
 	}
 	return ""
@@ -270,6 +265,9 @@ func (p permCmd) add(argv []string) error {
 		return usagef("--for must not be negative")
 	}
 	exe := set.Arg(0)
+	if err := permissions.ValidExe(exe); err != nil {
+		return err
+	}
 	caps, err := parseCapNames(set.Arg(1))
 	if err != nil {
 		return usageError{err}
@@ -311,6 +309,9 @@ func (p permCmd) rm(argv []string) error {
 		return usagef("expected -- EXE [CAPS]")
 	}
 	exe := set.Arg(0)
+	if err := permissions.ValidExe(exe); err != nil {
+		return err
+	}
 	var caps domain.Caps
 	if set.NArg() == 2 {
 		var err error
@@ -324,14 +325,14 @@ func (p permCmd) rm(argv []string) error {
 	var line string
 	err := p.edit(*file, func(rs *permissions.Rules) error {
 		if ruleLine(rs, exe) == "" {
-			return fmt.Errorf("%s is not listed in %s", exe, *file)
+			return fmt.Errorf("%s is not listed in %s", displayPath(exe), *file)
 		}
 		changed, err := rs.Remove(exe, caps)
 		if err != nil {
 			return err
 		}
 		if !changed {
-			return fmt.Errorf("%s holds none of %s", exe, strings.Join(caps.Names(), ","))
+			return fmt.Errorf("%s holds none of %s", displayPath(exe), strings.Join(caps.Names(), ","))
 		}
 		line = ruleLine(rs, exe)
 		return nil
@@ -345,7 +346,7 @@ func (p permCmd) rm(argv []string) error {
 		return err
 	}
 	if line == "" {
-		line = "removed " + exe
+		line = "removed " + displayPath(exe)
 	}
 	_, err = fmt.Fprintln(p.env.Stdout, line)
 	return err
@@ -357,13 +358,19 @@ func (p permCmd) why(argv []string) error {
 	if help, err := p.parse(set, "why [--file PATH] (--pid PID | EXE) CAP", "Explain whether an executable holds a cap; exit 0 only when allowed.", argv); help || err != nil {
 		return err
 	}
+	pidGiven := false
+	set.Visit(func(f *flag.Flag) {
+		if f.Name == "pid" {
+			pidGiven = true
+		}
+	})
 	var exe, capName string
 	switch {
-	case *pid < 0:
+	case pidGiven && (*pid <= 0 || *pid > 4194304):
 		return usagef("invalid pid %d", *pid)
-	case *pid > 0 && set.NArg() == 1:
+	case pidGiven && set.NArg() == 1:
 		capName = set.Arg(0)
-	case *pid == 0 && set.NArg() == 2:
+	case !pidGiven && set.NArg() == 2:
 		exe, capName = set.Arg(0), set.Arg(1)
 	default:
 		return usagef("expected (--pid PID | EXE) CAP")
@@ -384,23 +391,36 @@ func (p permCmd) why(argv []string) error {
 		return denied("file untrusted: %v", err)
 	}
 	var dev, ino uint64
-	if *pid > 0 {
+	if pidGiven {
 		f, err := peerexe.Open(*pid)
 		if err != nil {
 			return denied("cannot identify pid %d: %v", *pid, err)
 		}
-		ef, _, err := peerexe.ExeFileOfPidfd(int(f.Fd()))
+		ef, resolved, err := peerexe.ExeFileOfPidfd(int(f.Fd()))
 		_ = f.Close()
 		if err != nil {
 			return denied("cannot identify pid %d: %v", *pid, err)
+		}
+		if err := checkPIDIdentity(*pid, resolved, ef); err != nil {
+			return err
 		}
 		exe, dev, ino = ef.Path, ef.Dev, ef.Ino
 	}
 	if err := explain(pol, exe, dev, ino, c, p.now); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(p.env.Stdout, "allowed: %s holds %s\n", exe, capName)
+	_, err = fmt.Fprintf(p.env.Stdout, "allowed: %s holds %s\n", displayPath(exe), capName)
 	return err
+}
+
+func checkPIDIdentity(requested, resolved int, exe peerexe.ExeFile) error {
+	if resolved != requested {
+		return denied("requested pid %d but resolved pid %d", requested, resolved)
+	}
+	if exe.Dev == 0 && exe.Ino == 0 {
+		return denied("no executable identity for pid %d", requested)
+	}
+	return nil
 }
 
 // explain returns nil when the peer running exe with identity (dev, ino)
@@ -418,9 +438,9 @@ func explain(pol *permissions.Policy, exe string, dev, ino uint64, c domain.Caps
 	}
 	switch {
 	case entry == nil:
-		return denied("not listed: %s", exe)
+		return denied("not listed: %s", displayPath(exe))
 	case entry.Caps&c == 0:
-		return denied("cap not granted: %s holds %s", entry.Exe, strings.Join(entry.Caps.Names(), ","))
+		return denied("cap not granted: %s holds %s", displayPath(entry.Exe), strings.Join(entry.Caps.Names(), ","))
 	case !entry.Until.IsZero() && !now.Before(entry.Until):
 		return denied("expired at %s", entry.Until.Format(time.RFC3339))
 	}
@@ -432,7 +452,7 @@ func explain(pol *permissions.Policy, exe string, dev, ino uint64, c domain.Caps
 		}
 	}
 	if !pol.Allows(exe, dev, ino, c, now) {
-		return denied("identity mismatch (dev/ino): the process runs %d/%d, %s %s", dev, ino, entry.Exe, listed)
+		return denied("identity mismatch (dev/ino): the process runs %d/%d, %s %s", dev, ino, displayPath(entry.Exe), listed)
 	}
 	return nil
 }
@@ -450,7 +470,7 @@ func fileID(path string) (dev, ino uint64, err error) {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return 0, 0, fmt.Errorf("%s: no file identity", path)
+		return 0, 0, fmt.Errorf("%s: no file identity", displayPath(path))
 	}
 	return uint64(st.Dev), st.Ino, nil //nolint:unconvert // Dev is not uint64 on every arch
 }

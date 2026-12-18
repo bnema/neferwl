@@ -219,11 +219,11 @@ func parseLine(line string) (path string, r rule, msg string) {
 		}
 	}
 	path = rest
-	if strings.Contains(path, "*") || strings.Contains(last, "*") {
-		return "", rule{}, "wildcard not allowed"
+	if err := ValidExe(path); err != nil {
+		return "", rule{}, err.Error()
 	}
-	if !filepath.IsAbs(path) || strings.HasSuffix(path, "/") || hasControl(path) || filepath.Clean(path) != path {
-		return "", rule{}, "want a clean absolute executable path"
+	if strings.Contains(last, "*") {
+		return "", rule{}, "wildcard not allowed"
 	}
 	caps, err := domain.ParseCaps(last)
 	if err != nil {
@@ -245,10 +245,6 @@ func cutLast(s string) (rest, last string, ok bool) {
 		return "", "", false
 	}
 	return rest, s[i+1:], true
-}
-
-func hasControl(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
 func clip(s string) string {

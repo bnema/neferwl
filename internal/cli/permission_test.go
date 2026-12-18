@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bnema/neferwl/internal/adapters/peerexe"
 	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 )
@@ -342,5 +343,42 @@ func TestPermissionRegistered(t *testing.T) {
 		if code, _, errOut := execute(t, "permission", "add", "--file", path, "--", "/a", "read"); code != 1 || !strings.Contains(errOut, "needs root") {
 			t.Fatalf("add: code %d, stderr %q", code, errOut)
 		}
+	}
+}
+
+func TestPermissionWhyPIDUsage(t *testing.T) {
+	path := permFile(t, "/a read\n", 0o644)
+	for _, args := range [][]string{
+		{"--pid=0", "/a", "read"}, {"--pid=0", "read"}, {"--pid=-1", "read"},
+		{"--pid=4194305", "read"}, {"--pid=4294967297", "read"}, {"--pid=9223372036854775808", "read"},
+		{"--pid=1", "/a", "read"},
+	} {
+		if code, out, errOut := runPermission(t, asUser(t, 1000), append([]string{"why", "--file", path}, args...)...); code != 2 || out != "" {
+			t.Errorf("%q: code %d, stdout %q, stderr %q", args, code, out, errOut)
+		}
+	}
+	if err := checkPIDIdentity(1, 2, peerexe.ExeFile{Dev: 1, Ino: 2}); err == nil || !strings.Contains(err.Error(), "resolved pid 2") {
+		t.Fatalf("PID mismatch: %v", err)
+	}
+	if err := checkPIDIdentity(1, 1, peerexe.ExeFile{Path: "/a"}); err == nil || !strings.Contains(err.Error(), "no executable identity") {
+		t.Fatalf("missing identity: %v", err)
+	}
+}
+
+func TestPermissionDisplayPath(t *testing.T) {
+	const exe = "/a\u202e\u200d\xff"
+	const shown = `/a\u202e\u200d\xff`
+	if got := displayPath(exe + "\n\x1b\u0085"); got != shown+`\n\x1b\u0085` {
+		t.Fatalf("displayPath = %q", got)
+	}
+	path := permFile(t, exe+" read\n", 0o644)
+	if code, out, errOut := runPermission(t, asUser(t, 1000), "list", "--file", path); code != 0 || !strings.Contains(out, shown) || !strings.Contains(errOut, shown) || strings.Contains(out+errOut, exe) {
+		t.Fatalf("list: code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if code, _, errOut := runPermission(t, asUser(t, 1000), "why", "--file", path, "/wrong\n\x1b\u202e\xff", "read"); code != 1 || errOut != "denied: not listed: "+`/wrong\n\x1b\u202e\xff`+"\n" {
+		t.Fatalf("why: code %d, stderr %q", code, errOut)
+	}
+	if code, out, errOut := runPermission(t, asUser(t, 0), "rm", "--file", path, "--", exe); code != 0 || out != "removed "+shown+"\n" {
+		t.Fatalf("rm: code %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }

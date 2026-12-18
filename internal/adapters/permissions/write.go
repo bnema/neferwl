@@ -105,15 +105,6 @@ func (rs *Rules) find(exe string) int {
 	return -1
 }
 
-// checkExe rejects a path the file format would not accept as is.
-func checkExe(exe string) error {
-	if exe == "" || !filepath.IsAbs(exe) || strings.HasSuffix(exe, "/") || hasControl(exe) ||
-		strings.Contains(exe, "*") || filepath.Clean(exe) != exe || strings.TrimSpace(exe) != exe {
-		return fmt.Errorf("permissions: %q is not a clean absolute executable path", exe)
-	}
-	return nil
-}
-
 // checkCaps rejects an empty set or unknown bits.
 func checkCaps(c domain.Caps) error {
 	if c == 0 {
@@ -144,7 +135,7 @@ func validLine(l Line) error {
 // is truncated to the second. The resulting line must be valid (input requires
 // admin); on error rs is unchanged.
 func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.Time) error {
-	if err := checkExe(exe); err != nil {
+	if err := ValidExe(exe); err != nil {
 		return err
 	}
 	if err := checkCaps(caps); err != nil {
@@ -183,7 +174,7 @@ func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.T
 // removing its last cap. Removing admin while input stays is an error. It
 // reports whether rs changed; on error rs is unchanged.
 func (rs *Rules) Remove(exe string, caps domain.Caps) (bool, error) {
-	if err := checkExe(exe); err != nil {
+	if err := ValidExe(exe); err != nil {
 		return false, err
 	}
 	if caps&^domain.CapsEvery != 0 {
