@@ -196,7 +196,7 @@ func TestProtectedVirtualKeyboard(t *testing.T) {
 }
 
 func TestProtectedInputMethod(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	state := installSecurity(t, s)
 	ime := newIMEApp(t, s, dir)
 	app := newTextApp(t, s, events, commands, dir)

@@ -26,7 +26,7 @@ func inputEpochLockServer(t *testing.T) (*Server, *sessionsecurity.Gate, chan do
 	changes := make(chan domain.SecurityState, 16)
 	events := make(chan ports.ClientEvent, 128)
 	dir := t.TempDir()
-	s, err := New(Options{RuntimeDir: dir, Outputs: testOutputs, Security: gate, Keymap: keymapText(t)}, Channels{Events: events, SecurityChanges: changes, SecurityEvents: make(chan ports.SecurityBackendEvent, 16)}, logging.For(context.Background(), "wayland"))
+	s, err := New(Options{RuntimeDir: dir, Outputs: testOutputs, Security: gate, Keymap: keymapText(t), Permissions: allowAllForTest(t, domain.CapInputMethod)}, Channels{Events: events, SecurityChanges: changes, SecurityEvents: make(chan ports.SecurityBackendEvent, 16)}, logging.For(context.Background(), "wayland"))
 	if err != nil {
 		t.Fatal(err)
 	}

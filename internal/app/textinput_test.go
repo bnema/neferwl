@@ -17,6 +17,7 @@ import (
 	clientcore "github.com/bnema/go-wayland-bindings/client/wayland"
 	clientxdg "github.com/bnema/go-wayland-bindings/client/xdgshell"
 	"github.com/bnema/neferwl/internal/adapters/config"
+	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"
 )
 
@@ -69,10 +70,17 @@ func TestHeadlessTextInputIME(t *testing.T) {
 		t.Fatalf("build testime: %v: %s", err, out)
 	}
 
+	// testime is the input method: grant it the cap.
+	exe := ime
+	if real, err := filepath.EvalSymlinks(ime); err == nil {
+		exe = real
+	}
+	permsPath := writePermissions(t, permissionLine(exe, domain.CapInputMethod))
+
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: config.Defaults()})
+		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: config.Defaults(), permissionsPath: permsPath, permissionsOwner: uint32(os.Getuid())})
 	}()
 	stopped := false // Run's result was already received
 	defer func() {

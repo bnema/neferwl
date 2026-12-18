@@ -12,7 +12,10 @@ import (
 	"github.com/bnema/go-wayland-bindings/server/textinput"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/go-wayland-bindings/server/xdgshell"
+	"github.com/bnema/neferwl/internal/adapters/clock"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -154,6 +157,14 @@ func (m *imeApp) grab(t *testing.T) (uint32, *imeLog) {
 	return g, log
 }
 
+// grantForTest is a keyboardServer setup giving every real client of the
+// test caps through the permissions store.
+func grantForTest(t *testing.T, caps domain.Caps) func(*Server) {
+	t.Helper()
+	store := allowAllForTest(t, caps)
+	return func(s *Server) { s.permissions = store }
+}
+
 // settle lets the server handle every connection's requests, in order.
 func settle(t *testing.T, cs ...*wlturbo.Display) {
 	t.Helper()
@@ -195,7 +206,7 @@ func TestTextInputFollowsFocus(t *testing.T) {
 // Enable activates the input method with the client state; its preedit,
 // commit and delete reach the client in order with the commit count.
 func TestTextInputIMERoundTrip(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	ime := newIMEApp(t, s, dir)
 	app := newTextApp(t, s, events, commands, dir)
 	app.log.take()
@@ -240,7 +251,7 @@ func TestTextInputIMERoundTrip(t *testing.T) {
 // Focus loss deactivates; a second text input cannot take over; state
 // past the spec limit is ignored.
 func TestTextInputFocusLossAndLimits(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	ime := newIMEApp(t, s, dir)
 	app := newTextApp(t, s, events, commands, dir)
 	app.enable(t)
@@ -267,7 +278,7 @@ func TestTextInputFocusLossAndLimits(t *testing.T) {
 // Only one input method at a time; the slot frees when it disconnects,
 // and the next one is activated for the enabled text input.
 func TestInputMethodSingleSlot(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	first := newIMEApp(t, s, dir)
 	second := newIMEApp(t, s, dir)
 	expectEvents(t, "second", second.log.take(), "unavailable")
@@ -300,7 +311,7 @@ func until(t *testing.T, what string, ok func() bool, cs ...*wlturbo.Display) {
 // A keyboard grab takes the focused client's keys until released; a key
 // the client saw pressed is released to the client.
 func TestInputMethodKeyboardGrab(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	app := newTextApp(t, s, events, commands, dir)
 	ime := newIMEApp(t, s, dir)
 	app.keys.opcodes = nil
@@ -357,7 +368,7 @@ func TestInputMethodKeyboardGrab(t *testing.T) {
 //
 //testpolicy:realtime real Wayland unix socket between the display loop and a wlturbo client; kernel readiness is not a durably blocked bubble operation
 func TestTextInputTeardown(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	ime := newIMEApp(t, s, dir)
 	app := newTextApp(t, s, events, commands, dir)
 	app.enable(t)
@@ -412,7 +423,7 @@ func TestTextInputTeardown(t *testing.T) {
 // An input popup gets the text cursor rectangle; a surface with a role
 // cannot become one.
 func TestInputPopupSurface(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	ime := newIMEApp(t, s, dir)
 	app := newTextApp(t, s, events, commands, dir)
 	comp := bindProtocol(t, ime.c, "wl_compositor")
@@ -479,7 +490,7 @@ func TestTextInputLeaveBeforeEnter(t *testing.T) {
 // A commit sent for a previous activation does not reach the next text
 // input; one for the current activation does.
 func TestInputMethodCommitBeforeActivationDropped(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	ime := newIMEApp(t, s, dir)
 	first := newTextApp(t, s, events, commands, dir)
 	first.enable(t)
@@ -504,7 +515,7 @@ func TestInputMethodCommitBeforeActivationDropped(t *testing.T) {
 // An unavailable input method's popup request has no effect: the surface
 // keeps no role.
 func TestInertInputMethodPopupIgnored(t *testing.T) {
-	s, _, _, dir := keyboardServer(t)
+	s, _, _, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	newIMEApp(t, s, dir)
 	inert := newIMEApp(t, s, dir)
 	inert.log.take()
@@ -524,7 +535,7 @@ func TestInertInputMethodPopupIgnored(t *testing.T) {
 // A reset releases the keys an input-method grab holds and sends it the kept
 // modifier state, so the grab does not keep a modifier held through it.
 func TestKeyboardResetReleasesInputMethodGrab(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	app := newTextApp(t, s, events, commands, dir)
 	ime := newIMEApp(t, s, dir)
 	_, grab := ime.grab(t)
@@ -553,7 +564,7 @@ func TestKeyboardResetReleasesInputMethodGrab(t *testing.T) {
 // user input; preedit, empty, grabbed, undelivered and protected commits
 // do not.
 func TestInputMethodCommitStringInputSignal(t *testing.T) {
-	s, events, commands, dir := keyboardServer(t)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
 	security := installSecurity(t, s)
 	ime := newIMEApp(t, s, dir)
 	app := newTextApp(t, s, events, commands, dir)
@@ -597,4 +608,118 @@ func TestInputMethodCommitStringInputSignal(t *testing.T) {
 	app.request(t, textinput.ZwpTextInputV3RequestCommit)
 	settle(t, app.c, ime.c)
 	commit("no active text input", 0, commitString)
+}
+
+// again asks for another input method on the same connection.
+func (m *imeApp) again(t *testing.T) *imeApp {
+	t.Helper()
+	seat := bindProtocol(t, m.c, "wl_seat")
+	registerProtocol(t, m.c, seat)
+	manager := bindProtocol(t, m.c, "zwp_input_method_manager_v2")
+	registerProtocol(t, m.c, manager)
+	im := m.c.AllocateID()
+	log := newIMELog(m.c, im, inputMethodEvents...)
+	requestProtocol(t, m.c, manager, inputmethod.ZwpInputMethodManagerV2RequestGetInputMethod, seat, im)
+	roundtrip(t, m.c)
+	return &imeApp{c: m.c, im: im, log: log}
+}
+
+// setPermissions puts store in force and runs the revalidators, as a policy
+// swap does.
+func setPermissions(t *testing.T, s *Server, store *permissions.Store) {
+	t.Helper()
+	if !s.display.Do(func() {
+		s.permissions = store
+		s.onPermissionsChanged()
+	}) {
+		t.Fatal("display stopped")
+	}
+}
+
+// A client without CapInputMethod gets unavailable and never takes the slot;
+// its requests do nothing. A grant given later applies to its next input
+// method, which takes the slot.
+func TestInputMethodDenied(t *testing.T) {
+	denials := make(chan domain.PermissionDenial, 4)
+	s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapCapture), func(s *Server) { s.denials = denials })
+	app := newTextApp(t, s, events, commands, dir)
+	app.enable(t)
+	settle(t, app.c)
+	app.log.take()
+	denied := newIMEApp(t, s, dir)
+	expectEvents(t, "denied", denied.log.take(), "unavailable")
+	if d := drainDenials(denials); len(d) != 1 || d[0] != (domain.PermissionDenial{Exe: selfExe(t), Cap: domain.CapInputMethod}) {
+		t.Fatalf("denials = %+v", d)
+	}
+	denied.request(t, inputmethod.ZwpInputMethodV2RequestCommitString, "x")
+	denied.request(t, inputmethod.ZwpInputMethodV2RequestCommit, uint32(0))
+	settle(t, denied.c, app.c)
+	expectEvents(t, "app", app.log.take())
+	s.display.Do(func() {
+		if s.inputMethod != nil {
+			t.Error("denied input method took the slot")
+		}
+	})
+
+	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod))
+	expectEvents(t, "denied after the grant", denied.log.take())
+	allowed := denied.again(t)
+	expectEvents(t, "allowed", allowed.log.take(), "activate", `surrounding_text "hello" 5 5`, "text_change_cause 0", "content_type 2 0", "done")
+}
+
+// Revoking CapInputMethod, by a policy change or an expired grant, makes the
+// live input method unavailable and frees the slot for an allowed one.
+func TestInputMethodRevocationFreesSlot(t *testing.T) {
+	for name, revoke := range map[string]func(t *testing.T, s *Server){
+		"policy change": func(t *testing.T, s *Server) {
+			setPermissions(t, s, allowAllForTest(t, domain.CapCapture))
+		},
+		"grant expired": func(t *testing.T, s *Server) {
+			until := time.Now().Add(time.Hour)
+			clk := portsmocks.NewMockClock(t)
+			clk.EXPECT().Now().Return(until.Add(time.Minute)).Maybe()
+			s.display.Do(func() {
+				s.permissions = permStore(t, selfExe(t)+" input-method until="+until.UTC().Format(time.RFC3339)+"\n")
+				s.clock = clk
+				s.onPermissionsChanged()
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, events, commands, dir := keyboardServer(t, grantForTest(t, domain.CapInputMethod))
+			ime := newIMEApp(t, s, dir)
+			app := newTextApp(t, s, events, commands, dir)
+			app.enable(t)
+			_, grab := ime.grab(t)
+			settle(t, app.c, ime.c)
+			app.log.take()
+			ime.log.take()
+			grab.take()
+
+			revoke(t, s)
+			settle(t, ime.c, app.c)
+			expectEvents(t, "revoked", ime.log.take(), "unavailable")
+			// The preedit is cleared by an empty done, as when it goes.
+			expectEvents(t, "app", app.log.take(), "done 1")
+			s.display.Do(func() {
+				if s.inputMethod != nil || s.grab() != nil {
+					t.Error("revoked input method kept the slot or its grab")
+				}
+			})
+			// The revoked one's requests do nothing.
+			ime.request(t, inputmethod.ZwpInputMethodV2RequestCommitString, "x")
+			ime.request(t, inputmethod.ZwpInputMethodV2RequestCommit, uint32(1))
+			settle(t, ime.c, app.c)
+			expectEvents(t, "app", app.log.take())
+			// Seat keys go to the client again.
+			app.keys.opcodes = nil
+			commands <- ports.ForwardKey{ID: app.window, Key: ports.KeyEvent{Keycode: 30, Pressed: true}}
+			dispatchUntil(t, app.c, func() bool { return slices.Contains(app.keys.opcodes, uint16(wayland.KeyboardEventKey)) })
+			expectEvents(t, "grab", grab.take())
+
+			s.display.Do(func() { s.clock, s.permissions = clock.System{}, allowAllForTest(t, domain.CapInputMethod) })
+			next := newIMEApp(t, s, dir)
+			expectEvents(t, "next", next.log.take(), "activate", `surrounding_text "hello" 5 5`, "text_change_cause 0", "content_type 2 0", "done")
+		})
+	}
 }

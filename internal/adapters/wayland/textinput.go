@@ -252,7 +252,9 @@ type imState struct {
 type inputMethod struct {
 	server *Server
 	res    *inputmethod.ZwpInputMethodV2
-	// inert: another input method was bound first; requests are ignored.
+	// inert: another input method was bound first, the client may not be
+	// an input method (CapInputMethod), or its grant was revoked; requests
+	// are ignored.
 	inert bool
 	dones uint32
 	// activated is dones when the last activate was sent: a commit with
@@ -263,29 +265,55 @@ type inputMethod struct {
 	popups    []*inputPopup
 }
 
+// registerInputMethod advertises the input method global to every client,
+// sandboxed or not: the gate is CapInputMethod, checked at get_input_method
+// and again after every policy change (revalidateInputMethod).
 func registerInputMethod(d *server.Display, s *Server) error {
-	return inputmethod.NewZwpInputMethodManagerV2Global(d, 1, func(c server.Client, v, id uint32) {
+	err := inputmethod.NewZwpInputMethodManagerV2Global(d, 1, func(c server.Client, v, id uint32) {
 		_, _ = inputmethod.NewZwpInputMethodManagerV2(c, int32(v), id, inputMethodManager{s})
 	})
+	if err == nil {
+		s.onPermissionWatch(s.revalidateInputMethod)
+	}
+	return err
+}
+
+// revalidateInputMethod checks the seat's input method again after a policy
+// change: one whose client lost CapInputMethod gets unavailable, turns inert
+// and frees the slot through the usual teardown. Display goroutine only.
+func (s *Server) revalidateInputMethod() {
+	im := s.inputMethod
+	if im == nil || s.mayUse(im.res.Client(), domain.CapInputMethod) {
+		return
+	}
+	im.inert = true
+	im.res.SendUnavailable()
+	s.log.Info().Int("pid", im.res.Client().PID()).Msg("input method revoked")
+	s.inputMethodGone(im)
 }
 
 type inputMethodManager struct{ server *Server }
 
 func (inputMethodManager) Destroy(*inputmethod.ZwpInputMethodManagerV2) {}
 
-// GetInputMethod makes the first input method the seat's; later ones get
-// unavailable until it is gone.
+// GetInputMethod makes the first input method of a client holding
+// CapInputMethod the seat's; later ones get unavailable until it is gone,
+// and so does one of a client without the cap, which never takes the slot.
 func (m inputMethodManager) GetInputMethod(r *inputmethod.ZwpInputMethodManagerV2, _ *wayland.Seat, id uint32) {
 	s := m.server
-	im := &inputMethod{server: s, inert: s.inputMethod != nil}
+	im := &inputMethod{server: s}
 	res, err := inputmethod.NewZwpInputMethodV2(r.Client(), r.Version(), id, im)
 	if err != nil {
 		return
 	}
 	im.res = res
+	allowed := s.mayUse(r.Client(), domain.CapInputMethod)
+	im.inert = !allowed || s.inputMethod != nil
 	if im.inert {
 		res.SendUnavailable()
-		s.log.Debug().Int("pid", r.Client().PID()).Msg("input method unavailable")
+		if allowed {
+			s.log.Debug().Int("pid", r.Client().PID()).Msg("input method unavailable")
+		}
 		return
 	}
 	s.inputMethod = im

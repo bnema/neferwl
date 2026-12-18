@@ -36,7 +36,7 @@ func lifecycleLockServer(t *testing.T, leaseRequests ...chan ports.LeaseMessage)
 	if len(leaseRequests) != 0 {
 		channels.LeaseRequests = leaseRequests[0]
 	}
-	s, err := New(Options{RuntimeDir: dir, Outputs: testOutputs, Security: gate, Keymap: keymapText(t)}, channels, logging.For(context.Background(), "wayland"))
+	s, err := New(Options{RuntimeDir: dir, Outputs: testOutputs, Security: gate, Keymap: keymapText(t), Permissions: allowAllForTest(t, domain.CapInputMethod)}, channels, logging.For(context.Background(), "wayland"))
 	if err != nil {
 		t.Fatal(err)
 	}
