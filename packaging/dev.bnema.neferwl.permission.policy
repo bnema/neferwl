@@ -15,5 +15,8 @@
       <allow_active>auth_admin</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/neferwl</annotate>
+    <!-- Restricts only the first argument: other permission subcommands and
+         options still share this administrator authorization message. -->
+    <annotate key="org.freedesktop.policykit.exec.argv1">permission</annotate>
   </action>
 </policyconfig>

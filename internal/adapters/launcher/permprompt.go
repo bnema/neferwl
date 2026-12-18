@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/domain"
@@ -25,10 +26,12 @@ const (
 	promptsInFlight = 3
 	// promptTimeout kills a notify-send or pkexec left unanswered.
 	promptTimeout = 2 * time.Minute
-	// promptExeRunes clips the executable path shown in a notification.
+	// promptExeRunes limits which paths can be shown and acted on.
 	promptExeRunes = 200
 	// neferwlBin is the path the polkit action allows pkexec to run.
-	neferwlBin = "/usr/bin/neferwl"
+	neferwlBin    = "/usr/bin/neferwl"
+	promptSummary = "NeferWL blocked a program"
+	longPathHint  = "Path too long to display safely; use `sudo neferwl permission add` in a terminal."
 )
 
 // writableWarning ends a notification whose executable a user can replace.
@@ -79,13 +82,13 @@ var capPrompts = map[domain.Caps]capPrompt{
 	domain.CapRead:        {desc: "read compositor state", grantable: true, grant: "read"},
 	domain.CapAct:         {desc: "control windows", grantable: true, grant: "act"},
 	domain.CapCapture:     {desc: "screen capture", grantable: true, grant: "capture"},
-	domain.CapKeyboard:    {desc: "a virtual keyboard", grantable: true, grant: "keyboard"},
-	domain.CapPointer:     {desc: "a virtual pointer", grantable: true, grant: "pointer"},
-	domain.CapInputMethod: {desc: "an input method", grantable: true, grant: "input-method"},
-	domain.CapClipboard:   {desc: "the clipboard of every app", grantable: true, grant: "clipboard"},
-	domain.CapWindows:     {desc: "the list of windows and workspaces", grantable: true, grant: "windows"},
+	domain.CapKeyboard:    {desc: "type as a virtual keyboard", grantable: true, grant: "keyboard"},
+	domain.CapPointer:     {desc: "move and click as a virtual pointer", grantable: true, grant: "pointer"},
+	domain.CapInputMethod: {desc: "act as an input method (sees text around the cursor)", grantable: true, grant: "input-method"},
+	domain.CapClipboard:   {desc: "read and set the clipboard of every app", grantable: true, grant: "clipboard"},
+	domain.CapWindows:     {desc: "list, focus and close windows and switch workspaces", grantable: true, grant: "windows"},
 	domain.CapOutputs:     {desc: "output configuration and power", grantable: true, grant: "outputs"},
-	domain.CapInput:       {grant: "read,act,input,admin"},
+	domain.CapInput:       {grant: "input,admin"},
 	domain.CapAdmin:       {grant: "admin"},
 }
 
@@ -183,14 +186,17 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 
 // prompt shows one denial and grants the cap the user picks.
 func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, notifySend string, d domain.PermissionDenial, info capPrompt) {
-	summary := clipRunes(filepath.Base(d.Exe), promptExeRunes) + " was blocked"
-	shown := markupEscape(clipRunes(d.Exe, promptExeRunes))
+	if utf8.RuneCountInString(d.Exe) > promptExeRunes {
+		p.notify(ctx, log, notifySend, longPathHint)
+		return
+	}
+	shown := notificationEscape(filepath.Base(d.Exe)) + " (" + notificationEscape(d.Exe) + ")"
 	warning := ""
 	if userWritable(d.Exe) {
 		warning = "\n" + writableWarning
 	}
 	if !info.grantable {
-		p.notify(ctx, log, notifySend, summary, "Run: sudo neferwl permission add -- "+shown+" "+info.grant+warning)
+		p.notify(ctx, log, notifySend, shown+" was blocked.\nRun: "+sudoHint(grantArgs(d.Exe, info.grant, ""))+warning)
 		return
 	}
 	out, code, err := p.run(ctx, notifySend, []string{
@@ -198,7 +204,7 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		"-A", "1h=Allow for 1 hour",
 		"-A", "24h=Allow for 24 hours",
 		"-A", "always=Always allow",
-		"--", summary, shown + " tried to use " + info.desc + "." + warning,
+		"--", promptSummary, shown + " was denied access to: " + info.desc + "." + warning,
 	})
 	if err != nil || code != 0 {
 		if ctx.Err() == nil {
@@ -206,11 +212,9 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		}
 		return
 	}
-	args := []string{neferwlBin, "permission", "add"}
-	switch action := strings.TrimSpace(out); action {
-	case "1h", "24h":
-		args = append(args, "--for", action)
-	case "always":
+	action := strings.TrimSpace(out)
+	switch action {
+	case "1h", "24h", "always":
 	case "":
 		log.Debug().Msg("permission prompt dismissed")
 		return
@@ -218,12 +222,12 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		log.Warn().Str("action", action).Msg("permission prompt returned an unknown action")
 		return
 	}
-	args = append(args, "--", d.Exe, info.grant)
-	fallback := "Could not grant: run sudo neferwl permission add -- " + shown + " " + info.grant + warning
+	args := grantArgs(d.Exe, info.grant, action)
+	fallback := shown + " was blocked.\nCould not grant: run " + sudoHint(args) + warning
 	pkexec, err := p.runner.LookPath("pkexec", p.env)
 	if err != nil {
 		log.Warn().Err(err).Msg("permission grant failed: pkexec not found")
-		p.notify(ctx, log, notifySend, summary, fallback)
+		p.notify(ctx, log, notifySend, fallback)
 		return
 	}
 	_, code, err = p.run(ctx, pkexec, args)
@@ -235,13 +239,13 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		log.Debug().Msg("permission grant not authorized")
 	default:
 		log.Warn().Err(err).Int("exit_code", code).Msg("permission grant failed")
-		p.notify(ctx, log, notifySend, summary, fallback)
+		p.notify(ctx, log, notifySend, fallback)
 	}
 }
 
 // notify shows a notification without actions.
-func (p *PermissionPrompter) notify(ctx context.Context, log zerowrap.Logger, notifySend, summary, body string) {
-	_, code, err := p.run(ctx, notifySend, []string{"--app-name=neferwl", "--", summary, body})
+func (p *PermissionPrompter) notify(ctx context.Context, log zerowrap.Logger, notifySend, body string) {
+	_, code, err := p.run(ctx, notifySend, []string{"--app-name=neferwl", "--", promptSummary, body})
 	if (err != nil || code != 0) && ctx.Err() == nil {
 		log.Warn().Err(err).Int("exit_code", code).Msg("permission notification failed")
 	}
@@ -256,28 +260,38 @@ func (p *PermissionPrompter) run(ctx context.Context, path string, args []string
 	return p.runner.Run(ctx, path, args, p.env)
 }
 
-// promptableExe reports whether exe can be shown and granted: an absolute
-// path without control characters.
+// promptableExe checks whether exe can safely be displayed as notification text.
 func promptableExe(exe string) bool {
-	if exe == "" || !filepath.IsAbs(exe) {
-		return false
-	}
-	return !strings.ContainsFunc(exe, unicode.IsControl)
+	return filepath.IsAbs(exe) && utf8.ValidString(exe) && !strings.ContainsFunc(exe, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Bidi_Control, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+	})
 }
 
-// clipRunes cuts s to at most n runes, the last one an ellipsis marking a cut.
-func clipRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
+var notificationReplacer = strings.NewReplacer(`\`, `\\`, "&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// notificationEscape protects the body from both GLib's g_strcompress and markup interpretation.
+func notificationEscape(s string) string { return notificationReplacer.Replace(s) }
+
+func grantArgs(exe, caps, action string) []string {
+	args := []string{neferwlBin, "permission", "add"}
+	if action == "1h" || action == "24h" {
+		args = append(args, "--for", action)
 	}
-	return string(r[:n-1]) + "…"
+	return append(args, "--", exe, caps)
 }
 
-var markupReplacer = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+func shellQuote(arg string) string { return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'" }
 
-// markupEscape escapes s for the notification body markup.
-func markupEscape(s string) string { return markupReplacer.Replace(s) }
+// sudoHint displays precisely the argument vector the privileged invocation uses.
+func sudoHint(args []string) string {
+	var cmd strings.Builder
+	cmd.WriteString("sudo")
+	for _, arg := range args {
+		cmd.WriteByte(' ')
+		cmd.WriteString(shellQuote(arg))
+	}
+	return notificationEscape(cmd.String())
+}
 
 // userWritable reports whether a non-root user can modify exe: exe or one
 // of its directories is owned by a non-root user, or writable by group or

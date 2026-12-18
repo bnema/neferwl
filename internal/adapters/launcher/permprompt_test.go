@@ -3,6 +3,7 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"os"
 	"path/filepath"
@@ -125,12 +126,12 @@ func answer(action string) func(context.Context, *promptHarness, string, []strin
 	}
 }
 
-func promptArgv(summary, body string) []string {
-	return []string{"--app-name=neferwl", "--wait", "-A", "1h=Allow for 1 hour", "-A", "24h=Allow for 24 hours", "-A", "always=Always allow", "--", summary, body}
+func promptArgv(body string) []string {
+	return []string{"--app-name=neferwl", "--wait", "-A", "1h=Allow for 1 hour", "-A", "24h=Allow for 24 hours", "-A", "always=Always allow", "--", "NeferWL blocked a program", body}
 }
 
-func plainArgv(summary, body string) []string {
-	return []string{"--app-name=neferwl", "--", summary, body}
+func plainArgv(body string) []string {
+	return []string{"--app-name=neferwl", "--", "NeferWL blocked a program", body}
 }
 
 func assertCalls(t *testing.T, got []call, want ...call) {
@@ -162,7 +163,7 @@ func TestPermissionPromptGrants(t *testing.T) {
 				h.deny(testExe, domain.CapCapture)
 				grant := append(append([]string{"/usr/bin/neferwl", "permission", "add"}, tc.flags...), "--", testExe, "capture")
 				assertCalls(t, h.stop(),
-					call{testNotifySend, promptArgv("neferwl-test-app was blocked", testExe+" tried to use screen capture.")},
+					call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: screen capture.")},
 					call{testPkexec, grant},
 				)
 			})
@@ -173,11 +174,11 @@ func TestPermissionPromptGrants(t *testing.T) {
 func TestPermissionPromptCapDescriptions(t *testing.T) {
 	for c, desc := range map[domain.Caps]string{
 		domain.CapCapture:     "screen capture",
-		domain.CapKeyboard:    "a virtual keyboard",
-		domain.CapPointer:     "a virtual pointer",
-		domain.CapInputMethod: "an input method",
-		domain.CapClipboard:   "the clipboard of every app",
-		domain.CapWindows:     "the list of windows and workspaces",
+		domain.CapKeyboard:    "type as a virtual keyboard",
+		domain.CapPointer:     "move and click as a virtual pointer",
+		domain.CapInputMethod: "act as an input method (sees text around the cursor)",
+		domain.CapClipboard:   "read and set the clipboard of every app",
+		domain.CapWindows:     "list, focus and close windows and switch workspaces",
 		domain.CapOutputs:     "output configuration and power",
 		domain.CapRead:        "read compositor state",
 		domain.CapAct:         "control windows",
@@ -187,7 +188,7 @@ func TestPermissionPromptCapDescriptions(t *testing.T) {
 				h := newPromptHarness(t, answer(""))
 				h.lookPath("notify-send", testNotifySend, nil)
 				h.deny(testExe, c)
-				assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app was blocked", testExe+" tried to use "+desc+".")})
+				assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: " + desc + ".")})
 			})
 		})
 	}
@@ -205,11 +206,11 @@ func TestPermissionPromptDedupe(t *testing.T) {
 		h.deny("/usr/bin/other", domain.CapCapture)
 		time.Sleep(time.Minute)
 		h.deny(testExe, domain.CapCapture)
-		prompt := promptArgv("neferwl-test-app was blocked", testExe+" tried to use screen capture.")
+		prompt := promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: screen capture.")
 		assertCalls(t, h.stop(),
 			call{testNotifySend, prompt},
-			call{testNotifySend, promptArgv("neferwl-test-app was blocked", testExe+" tried to use a virtual keyboard.")},
-			call{testNotifySend, promptArgv("other was blocked", "/usr/bin/other tried to use screen capture.")},
+			call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: type as a virtual keyboard.")},
+			call{testNotifySend, promptArgv("other (/usr/bin/other) was denied access to: screen capture.")},
 			call{testNotifySend, prompt},
 		)
 	})
@@ -269,9 +270,9 @@ func TestPermissionPromptTimeout(t *testing.T) {
 }
 
 func TestPermissionPromptGrantFailures(t *testing.T) {
-	prompt := call{testNotifySend, promptArgv("neferwl-test-app was blocked", testExe+" tried to use screen capture.")}
+	prompt := call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: screen capture.")}
 	grant := call{testPkexec, []string{"/usr/bin/neferwl", "permission", "add", "--", testExe, "capture"}}
-	fallback := call{testNotifySend, plainArgv("neferwl-test-app was blocked", "Could not grant: run sudo neferwl permission add -- "+testExe+" capture")}
+	fallback := call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + testExe + "' 'capture'")}
 	for _, tc := range []struct {
 		name    string
 		code    int
@@ -323,12 +324,12 @@ func TestPermissionPromptGrantFailures(t *testing.T) {
 func TestPermissionPromptBadExe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newPromptHarness(t, answer(""))
-		for _, exe := range []string{"", "relative/app", "/usr/bin/a\nb", "/usr/bin/a\x1bb", "/usr/bin/a\x7f"} {
+		for _, exe := range []string{"", "relative/app", "/usr/bin/a\nb", "/usr/bin/a\x1bb", "/usr/bin/a\x7f", "/usr/bin/a\xff", "/usr/bin/a\u202eb", "/usr/bin/a\u200bb"} {
 			h.deny(exe, domain.CapCapture)
 		}
 		assertCalls(t, h.stop())
-		if n := strings.Count(h.log.String(), "no prompt for this executable path"); n != 5 {
-			t.Fatalf("%d skips logged, want 5:\n%s", n, h.log)
+		if n := strings.Count(h.log.String(), "no prompt for this executable path"); n != 8 {
+			t.Fatalf("%d skips logged, want 8:\n%s", n, h.log)
 		}
 	})
 }
@@ -340,8 +341,8 @@ func TestPermissionPromptNotGrantable(t *testing.T) {
 		h.deny(testExe, domain.CapInput)
 		h.deny(testExe, domain.CapAdmin)
 		assertCalls(t, h.stop(),
-			call{testNotifySend, plainArgv("neferwl-test-app was blocked", "Run: sudo neferwl permission add -- "+testExe+" read,act,input,admin")},
-			call{testNotifySend, plainArgv("neferwl-test-app was blocked", "Run: sudo neferwl permission add -- "+testExe+" admin")},
+			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + testExe + "' 'input,admin'")},
+			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + testExe + "' 'admin'")},
 		)
 	})
 }
@@ -351,11 +352,11 @@ func TestPermissionPromptMarkup(t *testing.T) {
 		h := newPromptHarness(t, answer(""))
 		h.lookPath("notify-send", testNotifySend, nil)
 		long := "/usr/bin/" + strings.Repeat("é", 300)
-		h.deny("/usr/bin/a&<b>", domain.CapCapture)
+		h.deny(`/usr/bin/a\074&<b>`, domain.CapCapture)
 		h.deny(long, domain.CapCapture)
 		assertCalls(t, h.stop(),
-			call{testNotifySend, promptArgv("a&<b> was blocked", "/usr/bin/a&amp;&lt;b&gt; tried to use screen capture.")},
-			call{testNotifySend, promptArgv(strings.Repeat("é", 199)+"… was blocked", string([]rune(long)[:199])+"… tried to use screen capture.")},
+			call{testNotifySend, promptArgv(`a\\074&amp;&lt;b&gt; (/usr/bin/a\\074&amp;&lt;b&gt;) was denied access to: screen capture.`)},
+			call{testNotifySend, plainArgv("Path too long to display safely; use `sudo neferwl permission add` in a terminal.")},
 		)
 	})
 }
@@ -384,10 +385,10 @@ func TestPermissionPromptWritableExe(t *testing.T) {
 		h.deny(exe, domain.CapAdmin)
 		warning := "\nWarning: your user can modify this file; any program you run could take this permission."
 		assertCalls(t, h.stop(),
-			call{testNotifySend, promptArgv("app was blocked", exe+" tried to use screen capture."+warning)},
+			call{testNotifySend, promptArgv("app (" + exe + ")" + " was denied access to: screen capture." + warning)},
 			call{testPkexec, []string{"/usr/bin/neferwl", "permission", "add", "--for", "1h", "--", exe, "capture"}},
-			call{testNotifySend, plainArgv("app was blocked", "Could not grant: run sudo neferwl permission add -- "+exe+" capture"+warning)},
-			call{testNotifySend, plainArgv("app was blocked", "Run: sudo neferwl permission add -- "+exe+" admin"+warning)},
+			call{testNotifySend, plainArgv("app (" + exe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--' '" + exe + "' 'capture'" + warning)},
+			call{testNotifySend, plainArgv("app (" + exe + ") was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + exe + "' 'admin'" + warning)},
 		)
 	})
 }
@@ -420,4 +421,49 @@ func TestPermissionPromptNotifySendMissing(t *testing.T) {
 			t.Fatalf("%d disabled denials logged, want 2:\n%s", n, logs)
 		}
 	})
+}
+
+func TestPermissionPromptTimedFallbackQuotesArgv(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer("24h"))
+		h.lookPath("notify-send", testNotifySend, nil)
+		h.lookPath("pkexec", "", errors.New("not found"))
+		h.deny(`/usr/bin/a '$(not-a-command);\074<&`, domain.CapCapture)
+		assertCalls(t, h.stop(),
+			call{testNotifySend, promptArgv(`a '$(not-a-command);\\074&lt;&amp; (/usr/bin/a '$(not-a-command);\\074&lt;&amp;) was denied access to: screen capture.`)},
+			call{testNotifySend, plainArgv(`a '$(not-a-command);\\074&lt;&amp; (/usr/bin/a '$(not-a-command);\\074&lt;&amp;) was blocked.` + "\n" +
+				`Could not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '24h' '--' '/usr/bin/a '\\''$(not-a-command);\\074&lt;&amp;' 'capture'`)},
+		)
+	})
+}
+
+func TestPermissionPromptPolkitPolicy(t *testing.T) {
+	data, err := os.ReadFile("../../../packaging/dev.bnema.neferwl.permission.policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy struct {
+		Action struct {
+			ID          string `xml:"id,attr"`
+			Active      string `xml:"defaults>allow_active"`
+			Annotations []struct {
+				Key   string `xml:"key,attr"`
+				Value string `xml:",chardata"`
+			} `xml:"annotate"`
+		} `xml:"action"`
+	}
+	if err := xml.Unmarshal(data, &policy); err != nil {
+		t.Fatal(err)
+	}
+	a := policy.Action
+	if a.ID != "dev.bnema.neferwl.permission" || a.Active != "auth_admin" {
+		t.Fatalf("unexpected polkit action: %+v", a)
+	}
+	values := make(map[string]string)
+	for _, annotation := range a.Annotations {
+		values[annotation.Key] = annotation.Value
+	}
+	if values["org.freedesktop.policykit.exec.argv1"] != "permission" || values["org.freedesktop.policykit.exec.path"] != "/usr/bin/neferwl" {
+		t.Fatalf("unexpected polkit annotations: %v", values)
+	}
 }
