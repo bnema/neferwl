@@ -408,7 +408,7 @@ func TestDataControlDeniedDevice(t *testing.T) {
 	if m.dev.finished != 1 {
 		t.Fatalf("denied device finished %d times", m.dev.finished)
 	}
-	if d := drainDenials(denials); len(d) != 1 || d[0] != (domain.PermissionDenial{Exe: selfExe(t), Cap: domain.CapClipboard}) {
+	if d := drainDenials(denials); len(d) != 1 || d[0] != selfDenial(t, domain.CapClipboard) {
 		t.Fatalf("denials = %+v", d)
 	}
 	s.display.Do(func() {

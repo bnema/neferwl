@@ -151,8 +151,41 @@ func TestPermissionRealPeerRefused(t *testing.T) {
 			t.Fatalf("log lacks %s: %s", want, log)
 		}
 	}
-	if got := drainDenials(denials); len(got) != 1 || got[0] != (domain.PermissionDenial{Exe: self, Cap: domain.CapCapture}) {
+	if got := drainDenials(denials); len(got) != 1 || got[0] != selfDenial(t, domain.CapCapture) {
 		t.Fatalf("denials = %+v, want one for %s", got, self)
+	}
+}
+
+func selfDenial(t *testing.T, cap domain.Caps) domain.PermissionDenial {
+	t.Helper()
+	path := selfExe(t)
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	return domain.PermissionDenial{Exe: path, Dev: uint64(st.Dev), Ino: st.Ino, Cap: cap}
+}
+
+func TestPermissionDenialResetsWithPolicy(t *testing.T) {
+	denials := make(chan domain.PermissionDenial, 8)
+	first, next := permStore(t, ""), permStore(t, "")
+	h, out := authHarnessWith(t, Options{Permissions: first, Denials: denials})
+	a := h.client(t)
+	for _, store := range []*permissions.Store{first, next} {
+		if !h.s.display.Do(func() { h.s.permissions = store }) {
+			t.Fatal("display stopped")
+		}
+		for range 2 {
+			if _, ok := h.accepted(t, a.captureWlr(t)); ok {
+				t.Fatal("unlisted executable captured")
+			}
+		}
+		if d := drainDenials(denials); len(d) != 1 || d[0] != selfDenial(t, domain.CapCapture) {
+			t.Fatalf("denials = %+v, want one for this policy", d)
+		}
+	}
+	if n := strings.Count(out.String(), `"message":"permission denied"`); n != 1 {
+		t.Fatalf("logged %d refusals, want one", n)
 	}
 }
 
@@ -287,7 +320,7 @@ func TestPermissionMayUseEveryCap(t *testing.T) {
 				}
 				d := drainDenials(denials)
 				switch {
-				case tc.denied && (len(d) != 1 || d[0] != (domain.PermissionDenial{Exe: self, Cap: want})):
+				case tc.denied && (len(d) != 1 || d[0] != selfDenial(t, want)):
 					t.Errorf("%s: denials = %+v, want one", want.Names(), d)
 				case !tc.denied && len(d) != 0:
 					t.Errorf("%s: denials = %+v, want none", want.Names(), d)
@@ -640,10 +673,14 @@ func TestPermissionListedPathOtherFileRefused(t *testing.T) {
 			pidfd := devNull(t)
 			peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
 			peer.EXPECT().Exe(pidfd).Return(mod(grim, other), 4242, nil)
-			h, out := authHarness(t, permStore(t, permLine(grim.Path, domain.CapCapture)), peer)
+			denials := make(chan domain.PermissionDenial, 1)
+			h, out := authHarnessWith(t, Options{Permissions: permStore(t, permLine(grim.Path, domain.CapCapture)), peer: peer, Denials: denials})
 			a := h.client(t)
 			if _, ok := h.accepted(t, a.captureWlr(t)); ok {
 				t.Fatal("listed path, other file: captured")
+			}
+			if d := drainDenials(denials); len(d) != 0 {
+				t.Fatalf("identity mismatch prompted: %+v", d)
 			}
 			if !strings.Contains(out.String(), "executable is not the listed file") {
 				t.Fatalf("log = %s", out.String())

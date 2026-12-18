@@ -635,7 +635,7 @@ func TestInputMethodDenied(t *testing.T) {
 	app.log.take()
 	denied := newIMEApp(t, s, dir)
 	expectEvents(t, "denied", denied.log.take(), "unavailable")
-	if d := drainDenials(denials); len(d) != 1 || d[0] != (domain.PermissionDenial{Exe: selfExe(t), Cap: domain.CapInputMethod}) {
+	if d := drainDenials(denials); len(d) != 1 || d[0] != selfDenial(t, domain.CapInputMethod) {
 		t.Fatalf("denials = %+v", d)
 	}
 	denied.request(t, inputmethod.ZwpInputMethodV2RequestCommitString, "x")

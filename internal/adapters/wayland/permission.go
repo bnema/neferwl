@@ -92,7 +92,7 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 		return false
 	}
 	if s.sandboxed[c] != nil {
-		s.refuseOnce(c, want, "sandboxed client", "", 0, false)
+		s.refuseOnce(c, want, "sandboxed client", "", 0)
 		return false
 	}
 	var pol *permissions.Policy
@@ -103,7 +103,10 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 		// No store, or no valid file: fail closed, never allow everyone.
 		// Resolved only to name the executable in the log and the denial.
 		id := s.resolve(c, cached)
-		s.refuseOnce(c, want, "permissions unavailable", id.exe.Path, id.pid, id.err == nil && !id.changed)
+		s.refuseOnce(c, want, "permissions unavailable", id.exe.Path, id.pid)
+		if id.err == nil && !id.changed {
+			s.reportDenial(id, want, pol)
+		}
 		return false
 	}
 	now := s.clock.Now()
@@ -116,11 +119,11 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 	}
 	id := s.resolve(c, cached)
 	if id.err != nil {
-		s.refuseOnce(c, want, "executable unknown: "+id.err.Error(), "", id.pid, false)
+		s.refuseOnce(c, want, "executable unknown: "+id.err.Error(), "", id.pid)
 		return false
 	}
 	if id.changed {
-		s.refuseOnce(c, want, "executable changed", id.exe.Path, id.pid, false)
+		s.refuseOnce(c, want, "executable changed", id.exe.Path, id.pid)
 		return false
 	}
 	caps := pol.Caps(id.exe.Path, id.exe.Dev, id.exe.Ino, now)
@@ -136,7 +139,12 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 	case pol.Listed(id.exe.Path):
 		reason = "executable is not the listed file, or its grant expired"
 	}
-	s.refuseOnce(c, want, reason, id.exe.Path, id.pid, true)
+	s.refuseOnce(c, want, reason, id.exe.Path, id.pid)
+	// Caps cannot distinguish an expired grant from an identity mismatch
+	// for a listed path. Neither is safe to report as an actionable denial.
+	if caps != 0 || !pol.Listed(id.exe.Path) {
+		s.reportDenial(id, want, pol)
+	}
 	return false
 }
 
@@ -165,7 +173,10 @@ type peerID struct {
 	verified verdict
 	// refused holds the refusals already logged (cap, reason and
 	// executable), so a client is logged once per distinct one; bounded.
-	refused map[string]struct{}
+	refused map[refusalKey]struct{}
+	// Prompts are independent of log deduplication and reset on policy changes.
+	denialPolicy *permissions.Policy
+	denied       map[domain.Caps]struct{}
 }
 
 // maxRefusalsLogged bounds peerID.refused.
@@ -228,22 +239,26 @@ func (s *Server) peerIdentity(c server.Client) *peerID {
 	return id
 }
 
-// refuseOnce logs a refused cap, once per client, cap, reason and
-// executable: component, pid, executable path and cap name, never a token or
-// anything a client sent. With notify, the first refusal of an executable
-// that is known is also reported on the denials channel, never blocking: a
-// full or missing channel drops it.
-func (s *Server) refuseOnce(c server.Client, want domain.Caps, reason, exe string, pid int, notify bool) {
+type refusalKey struct {
+	cap         domain.Caps
+	reason, exe string
+}
+
+// refuseOnce logs a refused cap once per client, cap, reason and executable.
+func (s *Server) refuseOnce(c server.Client, want domain.Caps, reason, exe string, pid int) {
 	id := s.peerEntry(c)
-	name := strings.Join(want.Names(), ",")
-	key := name + "\x00" + reason + "\x00" + exe
-	if _, done := id.refused[key]; done || len(id.refused) >= maxRefusalsLogged {
+	if len(id.refused) >= maxRefusalsLogged {
+		return
+	}
+	key := refusalKey{cap: want, reason: reason, exe: exe}
+	if _, done := id.refused[key]; done {
 		return
 	}
 	if id.refused == nil {
-		id.refused = map[string]struct{}{}
+		id.refused = make(map[refusalKey]struct{})
 	}
 	id.refused[key] = struct{}{}
+	name := strings.Join(want.Names(), ",")
 	if pid == 0 {
 		if cred, err := c.Credentials(); err == nil {
 			pid = cred.PID
@@ -254,11 +269,28 @@ func (s *Server) refuseOnce(c server.Client, want domain.Caps, reason, exe strin
 		e = e.Str("exe", exe)
 	}
 	e.Str("cap", name).Str("reason", reason).Msg("permission denied")
-	if notify && exe != "" && s.denials != nil {
-		select {
-		case s.denials <- domain.PermissionDenial{Exe: exe, Cap: want}:
-		default:
-		}
+}
+
+// reportDenial offers one notification per cap under the current policy,
+// independently of log deduplication. A full channel drops the notification.
+func (s *Server) reportDenial(id *peerID, want domain.Caps, pol *permissions.Policy) {
+	if s.denials == nil || id.exe.Path == "" || (id.exe.Dev == 0 && id.exe.Ino == 0) {
+		return
+	}
+	if id.denialPolicy != pol {
+		clear(id.denied)
+		id.denialPolicy = pol
+	}
+	if _, done := id.denied[want]; done {
+		return
+	}
+	if id.denied == nil {
+		id.denied = make(map[domain.Caps]struct{})
+	}
+	id.denied[want] = struct{}{}
+	select {
+	case s.denials <- domain.PermissionDenial{Exe: id.exe.Path, Dev: id.exe.Dev, Ino: id.exe.Ino, Cap: want}:
+	default:
 	}
 }
 
