@@ -244,12 +244,6 @@ func replaceable(path string) string {
 // edit applies fn to the permissions file at path, creating its directory
 // when missing.
 func (p permCmd) edit(path string, fn func(*permissions.Rules) error) error {
-	dir := filepath.Dir(filepath.Clean(path))
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			return err
-		}
-	}
 	return permissions.Edit(path, p.priv.FileOwner(), p.now, fn)
 }
 
@@ -291,6 +285,11 @@ func (p permCmd) add(argv []string) error {
 		line = ruleLine(rs, exe)
 		return nil
 	})
+	var committed *permissions.ErrCommittedNotDurable
+	if errors.As(err, &committed) {
+		p.warn("granted, but the directory sync failed: %v", committed.Err)
+		err = nil
+	}
 	if err != nil {
 		return err
 	}
@@ -337,6 +336,11 @@ func (p permCmd) rm(argv []string) error {
 		line = ruleLine(rs, exe)
 		return nil
 	})
+	var committed *permissions.ErrCommittedNotDurable
+	if errors.As(err, &committed) {
+		p.warn("revoked, but the directory sync failed: %v", committed.Err)
+		err = nil
+	}
 	if err != nil {
 		return err
 	}

@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bnema/neferwl/internal/domain"
+	"golang.org/x/sys/unix"
 )
 
 func mustRules(t *testing.T, s string) *Rules {
@@ -349,4 +351,112 @@ func assertOnlyFile(t *testing.T, dir string) {
 			t.Fatalf("temporary file left: %s", e.Name())
 		}
 	}
+}
+
+func TestEditRejectsUntrustedPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "permissions")
+	const original = "/a admin\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o662); err != nil {
+		t.Fatal(err)
+	}
+	err := Edit(path, uid, t0, func(*Rules) error { t.Error("mutator called for an untrusted file"); return nil })
+	if err == nil || !strings.Contains(err.Error(), "writable by group or others") || !strings.Contains(err.Error(), "fix its ownership/mode or move the file away") {
+		t.Fatalf("Edit: %v", err)
+	}
+	assertUnchanged(t, path, original, 0o662)
+}
+
+func TestEditRejectsUntrustedAncestorBeforeCreatingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(dir, "missing")
+	err := Edit(filepath.Join(child, "permissions"), uid, t0, func(*Rules) error { t.Error("mutator called"); return nil })
+	if err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+		t.Fatalf("Edit: %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("untrusted ancestor modified: %v, %v", entries, err)
+	}
+}
+
+func TestEditPinsDirectory(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "policy")
+	moved := filepath.Join(parent, "moved")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const filename = "permissions"
+	if err := Edit(filepath.Join(dir, filename), uid, t0, func(rs *Rules) error {
+		if err := os.Rename(dir, moved); err != nil {
+			return err
+		}
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return err
+		}
+		return rs.Add("/a", domain.CapRead, 0, t0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertUnchanged(t, filepath.Join(moved, filename), "/a read\n", 0o644)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("replacement directory modified: %v, %v", entries, err)
+	}
+}
+
+func TestEditStableLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "permissions")
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan error, 2)
+		for _, exe := range []string{"/a", "/b"} {
+			go func() {
+				done <- Edit(path, uid, t0, func(rs *Rules) error {
+					fd, err := unix.Open(filepath.Join(dir, lockName), unix.O_RDONLY|unix.O_CLOEXEC, 0)
+					if err != nil {
+						return err
+					}
+					defer func() { _ = unix.Close(fd) }()
+					if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+						t.Errorf("stable lock not held by editor: %v", err)
+					}
+					return rs.Add(exe, domain.CapRead, 0, t0)
+				})
+			}()
+		}
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	p, err := Load(path, uid)
+	if err != nil || !p.Listed("/a") || !p.Listed("/b") {
+		t.Fatalf("lost update: %v, %v", p, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, lockName)); err != nil || fi.Mode() != 0o600 {
+		t.Fatalf("lock stat: %v, %v", fi, err)
+	}
+}
+
+func TestWriteAtomicCommittedNotDurable(t *testing.T) {
+	dir := t.TempDir()
+	// O_PATH permits openat and renameat but cannot itself be fsynced.
+	fd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	const content = "/a read\n"
+	err = writeAtomic(fd, "permissions", uid, []byte(content))
+	var committed *ErrCommittedNotDurable
+	if !errors.As(err, &committed) || !errors.Is(err, unix.EBADF) {
+		t.Fatalf("writeAtomic: %v", err)
+	}
+	assertUnchanged(t, filepath.Join(dir, "permissions"), content, 0o644)
 }

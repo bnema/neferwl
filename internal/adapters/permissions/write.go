@@ -3,6 +3,7 @@ package permissions
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -227,24 +228,44 @@ func (rs *Rules) PruneExpired(now time.Time) int {
 	return n
 }
 
-// Edit reads the permissions file at path (a missing file is empty), applies
-// fn, prunes the lines expired at now and atomically replaces the file: a
-// new temporary file in the same directory, mode 0644, owned by
-// owner:owner, synced, renamed over path, then the directory is synced.
-// Production passes owner 0; tests pass their own uid. path and its
-// directory must not be symbolic links, and an existing file must be a
-// regular, valid permissions file. On any error the original file is left
-// untouched and the temporary file removed.
+const lockName = ".permissions.lock"
+
+// ErrCommittedNotDurable reports that the replacement is visible, but its
+// persistence across a crash could not be confirmed.
+type ErrCommittedNotDurable struct{ Err error }
+
+func (e *ErrCommittedNotDurable) Error() string {
+	return "permissions replaced, but the directory sync failed: " + e.Err.Error()
+}
+func (e *ErrCommittedNotDurable) Unwrap() error { return e.Err }
+
+// Edit checks the whole directory chain, creates a missing final directory,
+// and serializes the read–modify–replace transaction using a stable lock.
+// A missing policy is empty. The replacement is mode 0644. A failure before
+// rename leaves the original policy intact.
 func Edit(path string, owner uint32, now time.Time, fn func(*Rules) error) error {
 	path = filepath.Clean(path)
-	if !filepath.IsAbs(path) {
-		return fmt.Errorf("%s: path is not absolute", path)
+	name := filepath.Base(path)
+	if !filepath.IsAbs(path) || path == "/" || name == lockName {
+		return fmt.Errorf("%q: invalid permissions file path", path)
 	}
-	dir := filepath.Dir(path)
-	if err := notSymlink(dir, true); err != nil {
+	pinned, err := openPolicyDir(path, owner, true)
+	if err != nil {
+		return fmt.Errorf("cannot trust permissions directory: %w; fix its ownership/mode or move the file away", err)
+	}
+	defer func() { _ = unix.Close(pinned) }()
+	dir, err := openAt(pinned, ".", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
 		return err
 	}
-	rs, err := readRules(path)
+	defer func() { _ = unix.Close(dir) }()
+	lock, err := lockPolicyDir(dir, owner)
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", lockName, err)
+	}
+	defer func() { _ = unix.Close(lock) }()
+
+	rs, err := readRules(dir, path, owner)
 	if err != nil {
 		return err
 	}
@@ -252,94 +273,99 @@ func Edit(path string, owner uint32, now time.Time, fn func(*Rules) error) error
 		return err
 	}
 	rs.PruneExpired(now)
-	return writeAtomic(path, dir, owner, rs.Bytes())
+	return writeAtomic(dir, name, owner, rs.Bytes())
 }
 
-// notSymlink checks that p is not a symbolic link and, when wantDir, that it
-// is a directory.
-func notSymlink(p string, wantDir bool) error {
-	fi, err := os.Lstat(p)
-	if err != nil {
-		return err
+func lockPolicyDir(dir int, owner uint32) (int, error) {
+	const flags = unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
+	fd, err := openAt(dir, lockName, flags|unix.O_CREAT|unix.O_EXCL, 0o600)
+	if err == nil {
+		// With a restrictive umask the new inode might need owner access restored.
+		err = unix.Fchmod(fd, 0o600)
+	} else if errors.Is(err, unix.EEXIST) {
+		fd, err = openAt(dir, lockName, flags, 0)
 	}
-	if fi.Mode()&fs.ModeSymlink != 0 {
-		return fmt.Errorf("%s: is a symbolic link", p)
+	if err == nil {
+		var st unix.Stat_t
+		if err = unix.Fstat(fd, &st); err == nil && (st.Uid != owner || st.Mode != unix.S_IFREG|0o600) {
+			err = errors.New("expected a regular owner-owned file with mode 0600")
+		}
 	}
-	if wantDir && !fi.IsDir() {
-		return fmt.Errorf("%s: not a directory", p)
+	if err == nil {
+		for {
+			err = unix.Flock(fd, unix.LOCK_EX)
+			if err != unix.EINTR {
+				break
+			}
+		}
 	}
-	return nil
+	if err != nil && fd >= 0 {
+		_ = unix.Close(fd)
+	}
+	return fd, err
 }
 
-// readRules reads path without following a symlink; a missing file gives
-// empty rules.
-func readRules(path string) (*Rules, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+func readRules(dir int, path string, owner uint32) (*Rules, error) {
+	f, err := openPolicyFile(dir, path, owner)
 	if errors.Is(err, fs.ErrNotExist) {
 		return &Rules{}, nil
 	}
-	if errors.Is(err, unix.ELOOP) {
-		return nil, fmt.Errorf("%s: is a symbolic link", path)
-	}
 	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: not a regular file", path)
+		return nil, fmt.Errorf("refusing to edit untrusted permissions file: %w; fix its ownership/mode or move the file away", err)
 	}
 	rs, err := ParseRules(f)
-	if err != nil {
+	if err = errors.Join(err, f.Close()); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return rs, nil
 }
 
-// writeAtomic replaces path with data through a temporary file in dir.
-func writeAtomic(path, dir string, owner uint32, data []byte) (err error) {
-	// CreateTemp opens with O_CREATE|O_EXCL under a fresh random name.
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
+func writeAtomic(dir int, name string, owner uint32, data []byte) error {
+	var fd int
+	var tmp string
+	for {
+		tmp = ".permissions.tmp-" + rand.Text()
+		var err error
+		fd, err = openAt(dir, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if errors.Is(err, unix.EEXIST) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		break
 	}
-	tmp := f.Name()
+	f := os.NewFile(uintptr(fd), tmp)
+	defer func() { _ = f.Close() }()
 	renamed := false
 	defer func() {
-		if err != nil && !renamed {
-			_ = f.Close()
-			_ = os.Remove(tmp)
+		if !renamed {
+			_ = unix.Unlinkat(dir, tmp, 0)
 		}
 	}()
-	if err = f.Chmod(fileMode); err != nil {
+	if err := f.Chown(int(owner), int(owner)); err != nil {
 		return err
 	}
-	if err = f.Chown(int(owner), int(owner)); err != nil {
+	if err := f.Chmod(fileMode); err != nil {
 		return err
 	}
-	if _, err = f.Write(data); err != nil {
+	if _, err := f.Write(data); err != nil {
 		return err
 	}
-	if err = f.Sync(); err != nil {
+	if err := f.Sync(); err != nil {
 		return err
 	}
-	if err = f.Close(); err != nil {
+	if err := f.Close(); err != nil {
 		return err
 	}
-	if err = os.Rename(tmp, path); err != nil {
+	if err := unix.Renameat(dir, tmp, dir, name); err != nil {
 		return err
 	}
 	renamed = true
-	// The file is replaced; a failed directory sync only weakens durability.
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
+	if err := unix.Fsync(dir); err != nil {
+		return &ErrCommittedNotDurable{Err: err}
 	}
-	defer func() { _ = d.Close() }()
-	return d.Sync()
+	return nil
 }
 
 // String returns the line as Bytes writes it, without the newline.

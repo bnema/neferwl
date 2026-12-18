@@ -85,6 +85,10 @@ omit `--for` for a permanent grant. `rm` revokes the named caps or removes the
 whole entry if you omit them. `why` explains the verdict for one cap and exits
 with status 0 only when allowed. Only `add` and `rm` require root.
 
+Edits write the policy with mode `0644` so the compositor and unprivileged
+`list` can read it. Executable paths and grants are visible to other local
+users after an edit, even if the previous policy had a more restrictive mode.
+
 ## Denial notifications
 
 When NeferWL can identify a blocked executable, it can show a desktop

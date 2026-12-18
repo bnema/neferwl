@@ -11,7 +11,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -49,86 +48,22 @@ func load(path string, owner uint32) (p *Policy, err error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("%s: path is not absolute", path)
 	}
-	missing, err := checkDirs(path, owner)
+	dir, err := openPolicyDir(path, owner, false)
 	if err != nil {
 		return nil, err
 	}
-	if missing {
-		return nil, &fs.PathError{Op: "open", Path: path, Err: unix.ENOENT}
-	}
-	var fd int
-	for {
-		fd, err = unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-		if err != unix.EINTR {
-			break
-		}
-	}
+	defer func() { _ = unix.Close(dir) }()
+	f, err := openPolicyFile(dir, path, owner)
 	if err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return nil, &fs.PathError{Op: "open", Path: path, Err: unix.ENOENT}
-		}
-		if errors.Is(err, unix.ELOOP) {
-			return nil, fmt.Errorf("%s: is a symbolic link", path)
-		}
-		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+		return nil, err
 	}
-	f := os.NewFile(uintptr(fd), path)
 	defer func() {
 		// A failed close of the policy file fails closed.
 		if cerr := f.Close(); cerr != nil {
-			p, err = nil, errors.Join(err, &fs.PathError{Op: "close", Path: path, Err: cerr})
+			p, err = nil, errors.Join(err, cerr)
 		}
 	}()
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return nil, &fs.PathError{Op: "stat", Path: path, Err: err}
-	}
-	switch {
-	case st.Mode&unix.S_IFMT != unix.S_IFREG:
-		return nil, fmt.Errorf("%s: not a regular file", path)
-	case st.Uid != owner:
-		return nil, fmt.Errorf("%s: owned by uid %d, want %d", path, st.Uid, owner)
-	case st.Mode&0o022 != 0:
-		return nil, fmt.Errorf("%s: writable by group or others (mode %04o)", path, st.Mode&0o7777)
-	}
-	// Reads of a regular file do not block; leave non-blocking mode off so the
-	// os.File does not go through the poller.
-	_ = unix.SetNonblock(fd, false)
 	return Parse(f)
-}
-
-// checkDirs checks every directory from / to the one holding path. It reports
-// missing when that last directory does not exist.
-func checkDirs(path string, owner uint32) (missing bool, err error) {
-	var chain []string
-	for d := filepath.Dir(path); ; d = filepath.Dir(d) {
-		chain = append(chain, d)
-		if d == "/" {
-			break
-		}
-	}
-	slices.Reverse(chain)
-	for i, d := range chain {
-		fi, err := os.Lstat(d)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) && i == len(chain)-1 {
-				return true, nil
-			}
-			return false, err
-		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		switch {
-		case !fi.IsDir():
-			return false, fmt.Errorf("%s: not a real directory (symbolic link?)", d)
-		case !ok:
-			return false, fmt.Errorf("%s: owner unknown", d)
-		case st.Uid != 0 && st.Uid != owner:
-			return false, fmt.Errorf("%s: owned by uid %d, want root", d, st.Uid)
-		case fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSticky == 0:
-			return false, fmt.Errorf("%s: writable by group or others (mode %04o)", d, fi.Mode().Perm())
-		}
-	}
-	return false, nil
 }
 
 // clone returns a new *Policy with the same rules. Policies are immutable, so
