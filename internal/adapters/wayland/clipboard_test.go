@@ -457,10 +457,21 @@ func TestDataControlDeniedSource(t *testing.T) {
 	s.display.Do(func() { s.permissions = allowAllForTest(t, domain.CapInputMethod) })
 	src := m.source(t)
 	roundtrip(t, m.c)
+	if !s.display.Do(func() {
+		for _, source := range s.controlSources {
+			if !source.denied || len(source.mimes) != 0 {
+				t.Errorf("denied source recorded MIME types: %v", source.mimes)
+			}
+		}
+	}) {
+		t.Fatal("display stopped")
+	}
 	s.display.Do(func() { s.permissions = allowAllForTest(t, domain.CapClipboard) })
 	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetSelection, src.ID())
 	roundtrip(t, m.c)
 	dispatchUntil(t, m.c, func() bool { return src.cancelled > 0 })
+	requestProtocol(t, m.c, src.ID(), extdatacontrol.ExtDataControlSourceV1RequestOffer, "text/plain")
+	roundtrip(t, m.c)
 	if id, ok := a.selection(t); ok {
 		t.Fatalf("denied source announced as %d", id)
 	}

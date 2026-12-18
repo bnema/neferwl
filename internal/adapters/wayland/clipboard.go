@@ -536,6 +536,9 @@ func (controlManager) Destroy(*extdatacontrol.ExtDataControlManagerV1) {}
 type controlSource struct{ src *clipSource }
 
 func (c controlSource) Offer(r *extdatacontrol.ExtDataControlSourceV1, mime string) {
+	if c.src.denied {
+		return
+	}
 	if !c.src.addMime(mime) {
 		r.PostError(uint32(extdatacontrol.ExtDataControlSourceV1ErrorInvalidOffer), "offer after the source was used")
 	}
