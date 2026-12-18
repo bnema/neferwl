@@ -75,6 +75,11 @@ packages:
           dir: internal/adapters/launcher
           pkgname: launcher
           filename: command_runner_mock_test.go
+      promptExecutables:
+        config:
+          dir: internal/adapters/launcher
+          pkgname: launcher
+          filename: permprompt_executables_mock_test.go
   github.com/bnema/neferwl/internal/adapters/libinput:
     interfaces:
       deviceConfig:

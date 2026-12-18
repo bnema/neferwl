@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"bnema.dev/zerowrap"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )
@@ -196,11 +198,12 @@ var capPrompts = map[domain.Caps]capPrompt{
 // PermissionPrompter turns permission denials into desktop notifications
 // offering to grant the denied capabilities through pkexec.
 type PermissionPrompter struct {
-	log      zerowrap.Logger
-	clock    ports.Clock
-	runner   commandRunner
-	env      []string
-	security ports.SessionSecurity
+	log         zerowrap.Logger
+	clock       ports.Clock
+	runner      commandRunner
+	env         []string
+	security    ports.SessionSecurity
+	executables promptExecutables
 }
 
 type promptKey struct {
@@ -255,7 +258,7 @@ func NewPermissionPrompter(log zerowrap.Logger, clock ports.Clock, runner comman
 	if runner == nil {
 		runner = execRunner{}
 	}
-	return &PermissionPrompter{log: log, clock: clock, runner: runner, env: append([]string(nil), env...), security: security}
+	return &PermissionPrompter{log: log, clock: clock, runner: runner, env: append([]string(nil), env...), security: security, executables: diskPromptExecutables{}}
 }
 
 func (p *PermissionPrompter) securityState() domain.SecurityState {
@@ -300,7 +303,7 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 	disabled := false
 	var pkexecMissing sync.Once
 	show := func(group promptGroup, now time.Time) {
-		log := p.log.WithFields(map[string]any{"exe": group.key.exe, "cap": strings.Join(group.caps.Names(), ",")})
+		log := p.log.WithFields(map[string]any{"exe": escapedPromptPath(filepath.Base(group.key.exe)), "cap": strings.Join(group.caps.Names(), ",")})
 		if disabled || ctx.Err() != nil || !p.admitted(group.security) {
 			return
 		}
@@ -359,7 +362,8 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 			if security.Protected {
 				continue
 			}
-			log := p.log.WithFields(map[string]any{"exe": d.Exe, "cap": strings.Join(d.Cap.Names(), ",")})
+			log := p.log.WithFields(map[string]any{"exe": escapedPromptPath(filepath.Base(d.Exe)), "cap": strings.Join(d.Cap.Names(), ",")})
+			log.Debug().Str("path", escapedPromptPath(d.Exe)).Msg("permission denied")
 			switch {
 			case d.Dev == 0 || d.Ino == 0:
 				log.Info().Msg("permission denied; no prompt without executable identity")
@@ -367,7 +371,7 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 			case disabled:
 				log.Info().Msg("permission denied; prompts are disabled")
 				continue
-			case !promptableExe(d.Exe):
+			case !promptableExe(d.Exe) || permissions.ValidExe(d.Exe) != nil:
 				log.Info().Msg("permission denied; no prompt for this executable path")
 				continue
 			}
@@ -412,8 +416,13 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 	}
 	shown := notificationEscape(filepath.Base(exe)) + " (" + notificationEscape(exe) + ")"
 	warning := ""
-	if userWritable(exe) {
+	switch trust, _ := p.executables.Trust(exe); trust {
+	case permissions.TrustReplaceable:
 		warning = "\n" + writableWarning
+	case permissions.TrustTrusted:
+	default:
+		p.notify(ctx, log, security, notifySend, shown+" was blocked. The executable could not be verified; no grant was offered.")
+		return
 	}
 	var grantable domain.Caps
 	var descriptions []string
@@ -468,12 +477,20 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		log.Debug().Msg("permission prompt dismissed")
 		return
 	default:
-		log.Warn().Str("action", action).Msg("permission prompt returned an unknown action")
+		log.Warn().Msg("permission prompt returned an unknown action")
 		return
 	}
 	args := grantArgs(exe, strings.Join(grantable.Names(), ","), action)
 	fallback := shown + " was blocked.\nCould not grant: run " + sudoHint(args) + warning
 	pkexec, err := p.runner.Resolve("pkexec")
+	if !p.admitted(security) || ctx.Err() != nil {
+		return
+	}
+	dev, ino, ok := p.executables.Identity(exe)
+	if !ok || dev != group.key.dev || ino != group.key.ino {
+		log.Warn().Msg("permission grant dropped: executable identity changed or could not be verified")
+		return
+	}
 	if err != nil {
 		pkexecMissing.Do(func() { log.Warn().Err(err).Msg("permission grant failed: pkexec not found") })
 		p.notify(ctx, log, security, notifySend, fallback)
@@ -547,20 +564,32 @@ func sudoHint(args []string) string {
 	return notificationEscape(cmd.String())
 }
 
-// userWritable reports whether a non-root user can modify exe: exe or one
-// of its directories is owned by a non-root user, or writable by group or
-// others (a sticky directory excepted). Missing paths are skipped.
-func userWritable(exe string) bool {
-	for p := filepath.Clean(exe); ; p = filepath.Dir(p) {
-		if fi, err := os.Stat(p); err == nil {
-			st, ok := fi.Sys().(*syscall.Stat_t)
-			sticky := fi.IsDir() && fi.Mode()&fs.ModeSticky != 0
-			if ok && st.Uid != 0 || fi.Mode().Perm()&0o022 != 0 && !sticky {
-				return true
-			}
-		}
-		if p == "/" {
-			return false
-		}
+// escapedPromptPath preserves printable text and visibly escapes controls,
+// formatting characters and malformed UTF-8 before logging.
+func escapedPromptPath(path string) string {
+	quoted := strconv.QuoteToGraphic(path)
+	return quoted[1 : len(quoted)-1]
+}
+
+type promptExecutables interface {
+	Trust(path string) (permissions.Trust, string)
+	Identity(path string) (dev, ino uint64, ok bool)
+}
+
+type diskPromptExecutables struct{}
+
+func (diskPromptExecutables) Trust(path string) (permissions.Trust, string) {
+	return permissions.ExeTrust(path)
+}
+
+func (diskPromptExecutables) Identity(path string) (uint64, uint64, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return 0, 0, false
 	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, false
+	}
+	return uint64(st.Dev), st.Ino, true
 }

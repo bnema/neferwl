@@ -20,15 +20,15 @@ import (
 	"github.com/stretchr/testify/mock"
 
 	"github.com/bnema/neferwl/internal/adapters/clock"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
-	"github.com/bnema/neferwl/internal/ports"
 )
 
 const (
 	testNotifySend = "/usr/bin/notify-send"
 	testPkexec     = "/usr/bin/pkexec"
-	// testExe sits in root-owned directories, so no writable warning.
+	// testExe is the synthetic executable used in prompt scenarios.
 	testExe = "/usr/bin/neferwl-test-app"
 )
 
@@ -72,7 +72,7 @@ type promptHarness struct {
 }
 
 // newPromptHarness starts Run; reply answers each runner call.
-func newPromptHarness(t *testing.T, reply func(ctx context.Context, h *promptHarness, path string, args []string) (string, int, error), security ...ports.SessionSecurity) *promptHarness {
+func newPromptHarness(t *testing.T, reply func(ctx context.Context, h *promptHarness, path string, args []string) (string, int, error), options ...func(*PermissionPrompter)) *promptHarness {
 	t.Helper()
 	h := &promptHarness{
 		t:       t,
@@ -101,11 +101,14 @@ func newPromptHarness(t *testing.T, reply func(ctx context.Context, h *promptHar
 			return code, err
 		}).Maybe()
 	log := zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: h.log}).WithField("component", "launcher")
-	var gate ports.SessionSecurity
-	if len(security) > 0 {
-		gate = security[0]
+	p := NewPermissionPrompter(log, clock.System{}, h.runner, testEnv, nil)
+	exe := newMockpromptExecutables(t)
+	exe.EXPECT().Trust(mock.Anything).Return(permissions.TrustTrusted, "").Maybe()
+	exe.EXPECT().Identity(mock.Anything).Return(1, 2, true).Maybe()
+	p.executables = exe
+	for _, option := range options {
+		option(p)
 	}
-	p := NewPermissionPrompter(log, clock.System{}, h.runner, testEnv, gate)
 	ctx, cancel := context.WithCancel(t.Context())
 	h.cancel = cancel
 	go func() { h.done <- p.Run(ctx, h.denials) }()
@@ -352,14 +355,14 @@ func TestPermissionPromptGrantFailures(t *testing.T) {
 func TestPermissionPromptBadExe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newPromptHarness(t, answer(""))
-		for _, exe := range []string{"", "relative/app", "/usr/bin/a\nb", "/usr/bin/a\x1bb", "/usr/bin/a\x7f", "/usr/bin/a\xff", "/usr/bin/a\u202eb", "/usr/bin/a\u200bb"} {
+		for _, exe := range []string{"", "relative/app", "/usr/bin/a\nb", "/usr/bin/a\x1bb", "/usr/bin/a\x7f", "/usr/bin/a\xff", "/usr/bin/a\u202eb", "/usr/bin/a\u200bb", "/usr/bin/a*", "/usr/bin/a "} {
 			h.deny(exe, domain.CapCapture)
 		}
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
 		assertCalls(t, h.stop())
-		if n := strings.Count(h.log.String(), "no prompt for this executable path"); n != 8 {
-			t.Fatalf("%d skips logged, want 8:\n%s", n, h.log)
+		if n := strings.Count(h.log.String(), "no prompt for this executable path"); n != 10 {
+			t.Fatalf("%d skips logged, want 10:\n%s", n, h.log)
 		}
 	})
 }
@@ -399,47 +402,38 @@ func TestPermissionPromptMarkup(t *testing.T) {
 	})
 }
 
-func TestPermissionPromptWritableExe(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root owns the temporary directory")
-	}
-	exe := filepath.Join(t.TempDir(), "app")
-	if err := os.WriteFile(exe, nil, 0o755); err != nil {
+func TestPermissionPromptExecutableTrust(t *testing.T) {
+	root := t.TempDir()
+	replaceable := filepath.Join(root, "app")
+	if err := os.WriteFile(replaceable, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	synctest.Test(t, func(t *testing.T) {
-		h := newPromptHarness(t, func(_ context.Context, _ *promptHarness, path string, args []string) (string, int, error) {
-			if path == testPkexec {
-				return "", 1, nil
-			}
-			if args[1] == "--wait" {
-				return "1h", 0, nil
-			}
-			return "", 0, nil
+	if err := os.Chmod(replaceable, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path       string
+		actionable bool
+	}{
+		{replaceable, true},
+		{filepath.Join(root, "missing"), false},
+		{root, false}, // a directory is unverifiable as an executable
+	} {
+		t.Run(filepath.Base(tc.path), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newPromptHarness(t, answer(""), func(p *PermissionPrompter) { p.executables = diskPromptExecutables{} })
+				h.lookPath("notify-send", testNotifySend, nil)
+				h.deny(tc.path, domain.CapCapture)
+				<-time.After(promptGroupWindow)
+				synctest.Wait()
+				shown := filepath.Base(tc.path) + " (" + tc.path + ")"
+				if tc.actionable {
+					assertCalls(t, h.stop(), call{testNotifySend, promptArgv(shown + " was denied access to: screen capture.\n" + writableWarning)})
+				} else {
+					assertCalls(t, h.stop(), call{testNotifySend, plainArgv(shown + " was blocked. The executable could not be verified; no grant was offered.")})
+				}
+			})
 		})
-		h.lookPath("notify-send", testNotifySend, nil)
-		h.lookPath("pkexec", testPkexec, nil)
-		h.deny(exe, domain.CapCapture)
-		<-time.After(promptGroupWindow)
-		synctest.Wait()
-		warning := "\nWarning: your user can modify this file; any program you run could take this permission."
-		assertCalls(t, h.stop(),
-			call{testNotifySend, promptArgv("app (" + exe + ")" + " was denied access to: screen capture." + warning)},
-			call{testPkexec, []string{"/usr/bin/neferwl", "permission", "add", "--for", "1h", "--", exe, "capture"}},
-			call{testNotifySend, plainArgv("app (" + exe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--' '" + exe + "' 'capture'" + warning)},
-		)
-	})
-}
-
-func TestUserWritable(t *testing.T) {
-	if userWritable("/usr/bin/sh") || userWritable("/usr/bin/does-not-exist") {
-		t.Fatal("root-owned path reported writable")
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root owns the temporary directory")
-	}
-	if !userWritable(filepath.Join(t.TempDir(), "missing")) {
-		t.Fatal("user-owned directory not reported writable")
 	}
 }
 
@@ -648,7 +642,7 @@ func TestPermissionPromptSuppressesProtectedAndStaleGroups(t *testing.T) {
 		var state atomic.Value
 		state.Store(domain.SecurityState{Protected: true, Generation: 1})
 		gate.EXPECT().Snapshot().RunAndReturn(func() domain.SecurityState { return state.Load().(domain.SecurityState) })
-		h := newPromptHarness(t, answer("always"), gate)
+		h := newPromptHarness(t, answer("always"), func(p *PermissionPrompter) { p.security = gate })
 		h.deny(testExe, domain.CapCapture)
 		state.Store(domain.SecurityState{Generation: 1})
 		h.deny("/usr/bin/other", domain.CapCapture)
@@ -665,7 +659,7 @@ func TestPermissionPromptRejectsActionAfterLockEpoch(t *testing.T) {
 		var state atomic.Value
 		state.Store(domain.SecurityState{})
 		gate.EXPECT().Snapshot().RunAndReturn(func() domain.SecurityState { return state.Load().(domain.SecurityState) })
-		h := newPromptHarness(t, answer("1h"), gate)
+		h := newPromptHarness(t, answer("1h"), func(p *PermissionPrompter) { p.security = gate })
 		h.lookPath("notify-send", testNotifySend, nil)
 		h.runner.EXPECT().Resolve("pkexec").RunAndReturn(func(string) (string, error) {
 			// Lock and unlock while resolving pkexec. The last check must be
@@ -679,6 +673,60 @@ func TestPermissionPromptRejectsActionAfterLockEpoch(t *testing.T) {
 		synctest.Wait()
 		if calls := h.stop(); len(calls) != 1 || calls[0].path != testNotifySend {
 			t.Fatalf("stale action reached a helper: %v", calls)
+		}
+	})
+}
+
+func TestPermissionPromptRestatsBeforeGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		dev, ino uint64
+		ok       bool
+	}{
+		{"device changed", 3, 2, true},
+		{"inode changed", 1, 3, true},
+		{"stat failed", 0, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				exe := newMockpromptExecutables(t)
+				exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted, "").Once()
+				h := newPromptHarness(t, answer("1h"), func(p *PermissionPrompter) { p.executables = exe })
+				h.lookPath("notify-send", testNotifySend, nil)
+				resolve := h.runner.EXPECT().Resolve("pkexec").Return(testPkexec, nil).Once()
+				exe.EXPECT().Identity(testExe).Return(tc.dev, tc.ino, tc.ok).NotBefore(resolve).Once()
+				h.deny(testExe, domain.CapCapture)
+				<-time.After(promptGroupWindow)
+				synctest.Wait()
+				assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")})
+				if !strings.Contains(h.log.String(), `"level":"warn"`) || !strings.Contains(h.log.String(), "executable identity changed") {
+					t.Fatalf("missing identity warning: %s", h.log)
+				}
+			})
+		})
+	}
+}
+
+func TestPermissionPromptPathOnlyAtDebug(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer(""))
+		exe := "/private/project\u202e/app"
+		h.deny(exe, domain.CapCapture)
+		assertCalls(t, h.stop())
+		var sawDebug, sawInfo bool
+		for _, line := range strings.Split(h.log.String(), "\n") {
+			if strings.Contains(line, `"level":"debug"`) && strings.Contains(line, `/private/project\\u202e/app`) {
+				sawDebug = true
+			}
+			if strings.Contains(line, `"level":"info"`) && strings.Contains(line, `"exe":"app"`) {
+				sawInfo = true
+			}
+			if strings.Contains(line, "/private/") && !strings.Contains(line, `"level":"debug"`) {
+				t.Fatalf("path leaked to routine log: %s", line)
+			}
+		}
+		if !sawDebug || !sawInfo {
+			t.Fatalf("missing escaped debug path or routine basename: %s", h.log)
 		}
 	})
 }
