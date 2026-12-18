@@ -125,6 +125,13 @@ func (h *promptHarness) deny(exe string, c domain.Caps) {
 	synctest.Wait()
 }
 
+// recorded returns a copy of the calls made so far.
+func (h *promptHarness) recorded() []call {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]call(nil), h.calls...)
+}
+
 // stop ends Run and returns the recorded calls.
 func (h *promptHarness) stop() []call {
 	h.t.Helper()
@@ -253,10 +260,7 @@ func TestPermissionPromptInFlightLimit(t *testing.T) {
 			<-time.After(promptGroupWindow)
 			synctest.Wait()
 		}
-		h.mu.Lock()
-		n := len(h.calls)
-		h.mu.Unlock()
-		if n != 3 {
+		if n := len(h.recorded()); n != 3 {
 			t.Fatalf("%d prompts in flight, want 3", n)
 		}
 		if !strings.Contains(h.log.String(), "too many prompts shown") {
@@ -526,7 +530,7 @@ func TestPermissionPromptGroupsDenials(t *testing.T) {
 		h.deny(testExe, domain.CapCapture)
 		h.deny(testExe, domain.CapKeyboard)
 		h.deny(testExe, domain.CapInput)
-		assertCalls(t, h.calls)
+		assertCalls(t, h.recorded())
 		<-time.After(time.Second)
 		synctest.Wait()
 		assertCalls(t, h.stop(),
@@ -571,7 +575,7 @@ func TestPermissionPromptRateLimit(t *testing.T) {
 			<-time.After(promptGroupWindow)
 			synctest.Wait()
 		}
-		if n := len(h.calls); n != 6 {
+		if n := len(h.recorded()); n != 6 {
 			t.Fatalf("got %d prompts, want 6", n)
 		}
 		// Retry the dropped key exactly one minute after the first prompt.
