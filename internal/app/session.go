@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"bnema.dev/zerowrap"
-	"github.com/bnema/neferwl/internal/adapters/captureallow"
 	"github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/adapters/config"
 	"github.com/bnema/neferwl/internal/adapters/control"
@@ -52,10 +51,10 @@ type session struct {
 	controlDone chan domain.CaptureDone
 	registry    *sessiondir.Dir
 	// permissions is the session's permissions store: the desktop control
-	// socket and the D-Bus cast callers read it.
+	// socket, the D-Bus cast callers and the gated Wayland protocols read it.
 	permissions *permissions.Store
-	// denials carries the refusals the control server reports. Until a
-	// prompter consumes them, a worker only logs them.
+	// denials carries the refusals the control server and the Wayland
+	// server report. Until a prompter consumes them, a worker only logs them.
 	denials chan domain.PermissionDenial
 	opts    Options
 	plan    core.BackendPlan
@@ -75,7 +74,6 @@ type session struct {
 	dmabuf       domain.DMABufSupport
 	hintOpts     hints.Options
 	wsIDs        *workspaceid.IDs
-	captureAllow *captureallow.Store
 	cast         *screencast.Service // nil without the D-Bus services
 	control      *control.Server
 	server       *wayland.Server
@@ -195,16 +193,6 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	}
 	// One launch prefix for ext-workspace ids and the state file.
 	s.wsIDs = workspaceid.New()
-	// The path is fixed: a config key would let a program of the same user
-	// widen who may capture.
-	// Production: the fixed path, a root-owned file. Only tests set a path,
-	// and an owner for it.
-	captureAllowLog := logging.For(ctx, "captureallow")
-	if opts.captureAllowPath != "" {
-		s.captureAllow = captureallow.NewStoreOwnedBy(opts.captureAllowPath, opts.captureAllowOwner, captureAllowLog)
-	} else {
-		s.captureAllow = captureallow.NewStore(captureallow.DefaultPath, captureAllowLog)
-	}
 	// Only a real session (or a test that asks) serves the session bus:
 	// headless runs would take the names from the desktop they run in.
 	var casts ports.CastSink
@@ -225,7 +213,9 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	if s.server, err = wayland.New(wayland.Options{
 		// Assembly opens the Display below, before any server/client runs.
 		X11Clients:    lateX11{&s.xdisplay},
-		CaptureAllow:  s.captureAllow,
+		Permissions:   s.permissions,
+		Denials:       s.denials,
+		Clock:         s.clock,
 		Casts:         casts,
 		WorkspaceIDs:  s.wsIDs,
 		Security:      s.security,
@@ -342,7 +332,7 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 	defer cancel()
 	opts, plan, log, p, hw, km, security := s.opts, s.plan, s.log, s.p, s.hw, s.km, s.security
 	childEnv, curs, xdisplay, statePath := s.childEnv, s.curs, s.xdisplay, s.statePath
-	server, captureAllow, c, child, wsIDs, sizes, path := s.server, s.captureAllow, s.core, s.child, s.wsIDs, s.sizes, s.path
+	server, c, child, wsIDs, sizes, path := s.server, s.core, s.child, s.wsIDs, s.sizes, s.path
 	// The startup font is in place before core and the renderer draw text.
 	fonts := fontLoader{log: logging.For(ctx, "config")}
 	fonts.load(opts.Config.Font)
@@ -355,7 +345,7 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 		inject(p.input)
 	}
 	var workers sync.WaitGroup
-	workers.Add(8)
+	workers.Add(7)
 	done := make(chan error, 9)
 	if s.control != nil {
 		workers.Add(1)
@@ -468,13 +458,6 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 			}, watchdog.Options{Dir: dir, Every: watchdogEvery, Timeout: watchdogTimeout, Log: logging.For(ctx, "app")})
 		}()
 	}
-	go func() {
-		defer workers.Done()
-		// Without a watch the allowlist stays as loaded: restart to apply.
-		if err := captureAllow.Run(ctx); err != nil {
-			log.Warn().Err(err).Msg("capture allowlist not watched, restart to apply changes")
-		}
-	}()
 	workers.Add(2)
 	go func() {
 		defer workers.Done()

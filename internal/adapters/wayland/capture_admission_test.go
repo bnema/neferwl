@@ -47,7 +47,7 @@ type pendingCapture struct {
 
 func newAdmissionHarness(t *testing.T, queue int) *admissionHarness {
 	t.Helper()
-	return newAdmissionHarnessWith(t, queue, Options{CaptureAllow: allowStore(t, "*\n")}, logging.For(context.Background(), "wayland"))
+	return newAdmissionHarnessWith(t, queue, Options{Permissions: allowAllForTest(t, domain.CapCapture)}, logging.For(context.Background(), "wayland"))
 }
 
 // newAdmissionHarnessWith runs the server with extra options (RuntimeDir and

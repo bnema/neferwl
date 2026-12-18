@@ -1,0 +1,281 @@
+package wayland
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"time"
+
+	"bnema.dev/purego-libwayland/server"
+	"github.com/bnema/neferwl/internal/adapters/peerexe"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
+	"github.com/bnema/neferwl/internal/domain"
+)
+
+// mayUse is the one place that decides whether a client may use a privileged
+// protocol gated by a cap (domain.Caps). Every gated path asks it; a refused
+// client gets the failure its protocol defines. For CapCapture that is every
+// capture path: wlr-screencopy frames, ext-image-copy-capture sessions and
+// frames, whatever their source, and the attach of a layer surface to a
+// capture exclusion. The same permissions file also gates the D-Bus
+// screencast callers (adapters/screencast) and the control socket. In order:
+//
+//  1. CapCapture only: while the session is protected (ext-session-lock) no
+//     client may capture, so nothing of the locked session reaches a buffer.
+//     Refused silently.
+//  2. A sandboxed client (one that connected through a
+//     wp_security_context_v1 listener, securitycontext.go) holds no cap,
+//     whatever the file says: it goes through the desktop portal. The display
+//     cannot hide globals per client, so the gated globals stay visible to
+//     it and its requests are refused here. No denial is reported: granting
+//     would not help.
+//  3. Without a store, or while the permissions file is missing, invalid or
+//     untrusted (Policy is nil), nobody holds anything: fail closed.
+//  4. The executable actually running behind the client's connection must
+//     be listed in the permissions file (/etc/neferwl/permissions) with the
+//     cap, for that very file (same device and inode) and with an unexpired
+//     grant. peerIdentity resolves it afresh at every full check, from a
+//     pidfd kept per client. The executable is pinned at the client's first
+//     resolution: a client that later runs another one (an exec after
+//     connecting) holds no cap for the rest of its life. Without
+//     SO_PEERPIDFD nobody is identified, so nobody holds any cap.
+//
+// A refusal is logged once per client, cap, reason and executable, and, when
+// the executable is known and listing it could help, reported on
+// Options.Denials (never blocking). Display goroutine only.
+func (s *Server) mayUse(c server.Client, want domain.Caps) bool {
+	return s.mayUseWith(c, want, false)
+}
+
+// mayUseCached is mayUse for hot paths (the frames of an ext-image-copy-
+// capture session): it does not read /proc again but uses the executable
+// resolved at the client's latest check. The lock, the sandbox and the policy
+// in force are still checked each time. The verdict is reused:
+// peerID.verified holds the policy for which the latest full check computed
+// the client's caps, and the earliest grant expiry of that policy. While the
+// store still serves that very pointer, the cached caps hold want and that
+// expiry has not passed, the call returns true without a stat and without
+// allocating. Every reload or expiry swaps in a new pointer, which makes the
+// next call run the full check. Display goroutine only.
+func (s *Server) mayUseCached(c server.Client, want domain.Caps) bool {
+	return s.mayUseWith(c, want, true)
+}
+
+// resolve is peerIdentity, or with cached the client's latest resolution,
+// resolving only when it was never resolved.
+func (s *Server) resolve(c server.Client, cached bool) *peerID {
+	if !cached {
+		return s.peerIdentity(c)
+	}
+	id := s.peerEntry(c)
+	if id.exe.Path == "" && id.err == nil {
+		// Never resolved: no check ran on this client yet.
+		id = s.peerIdentity(c)
+	}
+	return id
+}
+
+// mayCapture is mayUse for CapCapture.
+func (s *Server) mayCapture(c server.Client) bool { return s.mayUse(c, domain.CapCapture) }
+
+// mayCaptureFrame is mayUseCached for CapCapture: the frames of an ext
+// session. Frames are the hot path: no stat, no allocation.
+func (s *Server) mayCaptureFrame(c server.Client) bool {
+	return s.mayUseCached(c, domain.CapCapture)
+}
+
+// mayUseWith is the rule chain of mayUse. With cached, a verdict of the
+// policy in force answers without a full check, and the executable is the
+// latest resolution rather than a fresh one.
+func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool {
+	if want == domain.CapCapture && s.protected() {
+		return false
+	}
+	if s.sandboxed[c] != nil {
+		s.refuseOnce(c, want, "sandboxed client", "", 0, false)
+		return false
+	}
+	var pol *permissions.Policy
+	if s.permissions != nil {
+		pol = s.permissions.Policy()
+	}
+	if pol == nil {
+		// No store, or no valid file: fail closed, never allow everyone.
+		// Resolved only to name the executable in the log and the denial.
+		id := s.resolve(c, cached)
+		s.refuseOnce(c, want, "permissions unavailable", id.exe.Path, id.pid, id.err == nil && !id.changed)
+		return false
+	}
+	now := s.clock.Now()
+	if cached {
+		id := s.peerEntry(c)
+		v := &id.verified
+		if !id.changed && v.pol == pol && v.caps&want == want && (v.until.IsZero() || now.Before(v.until)) {
+			return true
+		}
+	}
+	id := s.resolve(c, cached)
+	if id.err != nil {
+		s.refuseOnce(c, want, "executable unknown: "+id.err.Error(), "", id.pid, false)
+		return false
+	}
+	if id.changed {
+		s.refuseOnce(c, want, "executable changed", id.exe.Path, id.pid, false)
+		return false
+	}
+	caps := pol.Caps(id.exe.Path, id.exe.Dev, id.exe.Ino, now)
+	until, _ := pol.NextExpiry(now)
+	id.verified = verdict{pol: pol, caps: caps, until: until}
+	if caps&want == want {
+		return true
+	}
+	reason := "executable not in permissions"
+	switch {
+	case caps != 0:
+		reason = "permission not granted"
+	case pol.Listed(id.exe.Path):
+		reason = "executable is not the listed file, or its grant expired"
+	}
+	s.refuseOnce(c, want, reason, id.exe.Path, id.pid, true)
+	return false
+}
+
+// verdict is the outcome of a client's latest full check: the caps it held
+// under pol, valid until the policy's earliest grant expiry (zero: none).
+// The zero verdict matches no policy.
+type verdict struct {
+	pol   *permissions.Policy
+	caps  domain.Caps
+	until time.Time
+}
+
+// peerID is what is known of a client, dropped when it is destroyed. Only the
+// pidfd and the pinned executable are kept across decisions: the executable is
+// read again at each full check, so an exec after connecting is seen.
+type peerID struct {
+	pidfd *os.File        // pins the peer process; closed with the client
+	exe   peerexe.ExeFile // the last resolution, for mayUseCached
+	pid   int
+	err   error
+	// pinned is the executable of the client's first successful resolution;
+	// changed is set for good once a later one differs.
+	pinned  peerexe.ExeFile
+	changed bool
+	// verified is the latest full check's verdict; zero when unknown.
+	verified verdict
+	// refused holds the refusals already logged (cap, reason and
+	// executable), so a client is logged once per distinct one; bounded.
+	refused map[string]struct{}
+}
+
+// maxRefusalsLogged bounds peerID.refused.
+const maxRefusalsLogged = 8
+
+// peerEntry is the entry of c, dropped when the client is destroyed.
+func (s *Server) peerEntry(c server.Client) *peerID {
+	if id := s.peers[c]; id != nil {
+		return id
+	}
+	id := &peerID{}
+	s.peers[c] = id
+	c.OnDestroy(func() {
+		if id.pidfd != nil {
+			_ = id.pidfd.Close()
+		}
+		delete(s.peers, c)
+	})
+	return id
+}
+
+// peerIdentity resolves the executable behind c now: the pidfd is opened on
+// the first call and kept, /proc/<pid>/exe and the pidfd's liveness are read
+// on every call. Failures are not cached. The first successful resolution
+// pins the executable; a later different one marks the client changed.
+func (s *Server) peerIdentity(c server.Client) *peerID {
+	id := s.peerEntry(c)
+	id.exe, id.err, id.verified = peerexe.ExeFile{}, nil, verdict{}
+	cred, _ := c.Credentials()
+	id.pid = cred.PID
+	if id.pidfd == nil {
+		fd, err := c.FD()
+		if err != nil {
+			id.err = err
+			return id
+		}
+		id.pidfd, err = s.peer.Pidfd(fd)
+		if err != nil {
+			id.pidfd, id.err = nil, err
+			if errors.Is(err, peerexe.ErrNoPidfd) && !s.noPidfdWarned {
+				s.noPidfdWarned = true
+				s.log.Warn().Msg("kernel has no SO_PEERPIDFD: clients cannot be identified, so every gated feature (capture, virtual input, clipboard, ...) is denied; Linux 6.5+ is needed")
+			}
+			return id
+		}
+	}
+	exe, pid, err := s.peer.Exe(id.pidfd)
+	id.exe, id.err = exe, err
+	if pid > 0 {
+		id.pid = pid
+	}
+	if err == nil {
+		switch {
+		case id.pinned == (peerexe.ExeFile{}):
+			id.pinned = exe
+		case id.pinned != exe:
+			id.changed = true
+		}
+	}
+	return id
+}
+
+// refuseOnce logs a refused cap, once per client, cap, reason and
+// executable: component, pid, executable path and cap name, never a token or
+// anything a client sent. With notify, the first refusal of an executable
+// that is known is also reported on the denials channel, never blocking: a
+// full or missing channel drops it.
+func (s *Server) refuseOnce(c server.Client, want domain.Caps, reason, exe string, pid int, notify bool) {
+	id := s.peerEntry(c)
+	name := strings.Join(want.Names(), ",")
+	key := name + "\x00" + reason + "\x00" + exe
+	if _, done := id.refused[key]; done || len(id.refused) >= maxRefusalsLogged {
+		return
+	}
+	if id.refused == nil {
+		id.refused = map[string]struct{}{}
+	}
+	id.refused[key] = struct{}{}
+	if pid == 0 {
+		if cred, err := c.Credentials(); err == nil {
+			pid = cred.PID
+		}
+	}
+	e := s.log.Info().Int("pid", pid)
+	if exe != "" {
+		e = e.Str("exe", exe)
+	}
+	e.Str("cap", name).Str("reason", reason).Msg("permission denied")
+	if notify && exe != "" && s.denials != nil {
+		select {
+		case s.denials <- domain.PermissionDenial{Exe: exe, Cap: want}:
+		default:
+		}
+	}
+}
+
+// onPermissionWatch registers f, a revalidator run on the display goroutine
+// after every change of the policy in force (onPermissionsChanged): a gate
+// that granted a long-lived object re-checks its holder there. Display
+// goroutine only.
+func (s *Server) onPermissionWatch(f func()) {
+	s.permissionWatchers = append(s.permissionWatchers, f)
+}
+
+// onPermissionsChanged runs every registered revalidator. It runs on the
+// display goroutine; it will be woken by the store's change callback
+// (PermissionsChanged) through the display's eventfd, wired in a later
+// change.
+func (s *Server) onPermissionsChanged() {
+	for _, f := range s.permissionWatchers {
+		f()
+	}
+}

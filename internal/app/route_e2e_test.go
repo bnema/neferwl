@@ -58,10 +58,8 @@ func startRouteApp(t *testing.T) *routeApp {
 	a := &routeApp{runtime: t.TempDir(), scenes: make(chan []domain.Scene, 4096), reports: make(chan outputReport, 1<<16), done: make(chan error, 1)}
 	t.Setenv("XDG_RUNTIME_DIR", a.runtime)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	allowPath := filepath.Join(t.TempDir(), "capture-allow")
-	if err := os.WriteFile(allowPath, []byte("*\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// The test's own capture client must be granted capture.
+	permsPath := writePermissions(t, permissionLine(selfExe(t), domain.CapCapture))
 	cfg := config.Defaults()
 	cfg.Animations.On = false
 	tap := func(real ports.PresentationSink) ports.PresentationSink {
@@ -88,7 +86,7 @@ func startRouteApp(t *testing.T) *routeApp {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		a.done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: cfg, Sizes: [][2]int{{640, 480}, {320, 240}}, testScenes: a.scenes, presentedTap: tap, captureAllowPath: allowPath, captureAllowOwner: uint32(os.Getuid())})
+		a.done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: cfg, Sizes: [][2]int{{640, 480}, {320, 240}}, testScenes: a.scenes, presentedTap: tap, permissionsPath: permsPath, permissionsOwner: uint32(os.Getuid())})
 	}()
 	t.Cleanup(func() {
 		cancel()

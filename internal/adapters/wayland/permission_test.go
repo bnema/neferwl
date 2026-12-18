@@ -1,6 +1,7 @@
 package wayland
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,27 +12,61 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/neferwl/internal/domain"
-
-	source "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
-
 	"bnema.dev/purego-libwayland/server"
 	"bnema.dev/zerowrap"
+	source "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
 	ext "github.com/bnema/go-wayland-bindings/server/extimagecopycapture"
-	"github.com/bnema/neferwl/internal/adapters/captureallow"
+	"github.com/bnema/neferwl/internal/adapters/clock"
+	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/adapters/wayland/imagecapture"
+	"github.com/bnema/neferwl/internal/domain"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/stretchr/testify/mock"
 	"golang.org/x/sys/unix"
 )
 
-func allowStore(t *testing.T, content string) *captureallow.Store {
+// permFile writes content as a permissions file and returns its path.
+func permFile(t *testing.T, content string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "capture-allow")
+	path := filepath.Join(t.TempDir(), "permissions")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return captureallow.NewStoreOwnedBy(path, uint32(os.Getuid()), zerowrap.Default())
+	return path
+}
+
+// permStore is a permissions store over content, owned by the test's uid.
+func permStore(t *testing.T, content string) *permissions.Store {
+	t.Helper()
+	return permissions.NewStoreOwnedBy(permFile(t, content), uint32(os.Getuid()), clock.System{}, logging.For(context.Background(), "permissions"))
+}
+
+// selfExe is the real path of the test binary: the executable behind a real
+// client connection from this very process.
+func selfExe(t *testing.T) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if real, err := filepath.EvalSymlinks(self); err == nil {
+		self = real
+	}
+	return self
+}
+
+// permLine lists exe with caps in the permissions file format.
+func permLine(exe string, caps domain.Caps) string {
+	return exe + " " + strings.Join(caps.Names(), ",") + "\n"
+}
+
+// allowAllForTest is a permissions store granting caps to the test binary,
+// so every real client of the test holds them.
+func allowAllForTest(t *testing.T, caps domain.Caps) *permissions.Store {
+	t.Helper()
+	return permStore(t, permLine(selfExe(t), caps))
 }
 
 // listedExe makes a regular file and returns it as the executable of a peer.
@@ -49,59 +84,95 @@ func listedExe(t *testing.T, name string) peerexe.ExeFile {
 	return peerexe.ExeFile{Path: path, Dev: uint64(st.Dev), Ino: st.Ino}
 }
 
-func authHarness(t *testing.T, store *captureallow.Store, peer peerExe) (*admissionHarness, *lockedBuffer) {
+func authHarness(t *testing.T, store *permissions.Store, peer peerExe) (*admissionHarness, *lockedBuffer) {
+	t.Helper()
+	return authHarnessWith(t, Options{Permissions: store, peer: peer})
+}
+
+func authHarnessWith(t *testing.T, opts Options) (*admissionHarness, *lockedBuffer) {
 	t.Helper()
 	var out lockedBuffer
 	log := zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &out}).WithField("component", "wayland")
-	return newAdmissionHarnessWith(t, maxCaptureInflight+2, Options{CaptureAllow: store, peer: peer}, log), &out
+	return newAdmissionHarnessWith(t, maxCaptureInflight+2, opts, log), &out
+}
+
+// lastClient is the server side of the client that bound the output last
+// (admissionHarness.clientOn binds it).
+func (h *admissionHarness) lastClient(t *testing.T) server.Client {
+	t.Helper()
+	var c server.Client
+	if !h.s.display.Do(func() {
+		rs := h.s.outputs[0].resources
+		c = rs[len(rs)-1].Client()
+	}) {
+		t.Fatal("display stopped")
+	}
+	return c
+}
+
+// onlyPeer is the one client with a peer entry.
+func (h *admissionHarness) onlyPeer() server.Client {
+	var c server.Client
+	for c = range h.s.peers {
+	}
+	return c
 }
 
 // The executable behind a real client connection from this very process is
-// the test binary: a list naming it lets the client capture, one naming
-// something else does not. No test double for the peer lookup.
-func TestCaptureAllowlistRealPeer(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, out := authHarness(t, allowStore(t, "# mine\n"+self+"\n"), nil)
+// the test binary: a file granting it capture lets the client capture. No
+// test double for the peer lookup.
+func TestPermissionRealPeer(t *testing.T) {
+	h, out := authHarness(t, permStore(t, "# mine\n"+permLine(selfExe(t), domain.CapCapture)), nil)
 	a := h.client(t)
 	if _, ok := h.accepted(t, a.captureWlr(t)); !ok {
 		t.Fatal("listed executable refused")
 	}
-	if strings.Contains(out.String(), `"message":"capture refused"`) {
+	if strings.Contains(out.String(), `"message":"permission denied"`) {
 		t.Fatalf("log = %s", out.String())
 	}
-
 }
 
-func TestCaptureAllowlistRealPeerRefused(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	h2, out2 := authHarness(t, allowStore(t, "/usr/bin/grim\n"), nil)
-	b := h2.client(t)
+func TestPermissionRealPeerRefused(t *testing.T) {
+	self := selfExe(t)
+	denials := make(chan domain.PermissionDenial, 8)
+	h, out := authHarnessWith(t, Options{Permissions: permStore(t, permLine("/usr/bin/grim", domain.CapCapture)), Denials: denials})
+	b := h.client(t)
 	for i := 0; i < 3; i++ {
-		if _, ok := h2.accepted(t, b.captureWlr(t)); ok {
+		if _, ok := h.accepted(t, b.captureWlr(t)); ok {
 			t.Fatal("unlisted executable captured")
 		}
 	}
-	log := out2.String()
-	if n := strings.Count(log, `"message":"capture refused"`); n != 1 {
+	log := out.String()
+	if n := strings.Count(log, `"message":"permission denied"`); n != 1 {
 		t.Fatalf("refusal logged %d times, want once per client: %s", n, log)
 	}
-	for _, want := range []string{`"component":"wayland"`, `"exe":"` + self + `"`, `"pid":` + strconv.Itoa(os.Getpid())} {
+	for _, want := range []string{`"component":"wayland"`, `"exe":"` + self + `"`, `"pid":` + strconv.Itoa(os.Getpid()), `"cap":"capture"`, `"level":"info"`} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("log lacks %s: %s", want, log)
+		}
+	}
+	if got := drainDenials(denials); len(got) != 1 || got[0] != (domain.PermissionDenial{Exe: self, Cap: domain.CapCapture}) {
+		t.Fatalf("denials = %+v, want one for %s", got, self)
+	}
+}
+
+// drainDenials returns the denials queued so far.
+func drainDenials(ch <-chan domain.PermissionDenial) []domain.PermissionDenial {
+	var out []domain.PermissionDenial
+	for {
+		select {
+		case d := <-ch:
+			out = append(out, d)
+		default:
+			return out
 		}
 	}
 }
 
 // Every capture path asks: wlr-screencopy frames and ext sessions. A refused
 // ext session is stopped at once, before any constraint.
-func TestCaptureAllowlistEveryPath(t *testing.T) {
-	h, _ := authHarness(t, allowStore(t, "/usr/bin/grim\n"), nil)
+func TestPermissionCaptureEveryPath(t *testing.T) {
+	h, _ := authHarness(t, permStore(t, permLine("/usr/bin/grim", domain.CapCapture)), nil)
 	a := h.client(t)
 	if _, ok := h.accepted(t, a.captureWlr(t)); ok {
 		t.Fatal("wlr capture allowed")
@@ -131,21 +202,24 @@ func (a *admissionClient) extSessionStopped(t *testing.T) bool {
 	return <-events.events == uint16(ext.ExtImageCopyCaptureSessionV1EventStopped)
 }
 
-func TestCaptureAllowlistModes(t *testing.T) {
-	self, _ := os.Executable()
+func TestPermissionCaptureFiles(t *testing.T) {
+	self := selfExe(t)
 	tests := []struct {
 		name, content string
 		want          bool
 	}{
-		{"star", "*\n", true},
-		{"listed", self + "\n", true},
-		{"other", "/usr/bin/grim\n", false},
+		{"listed", permLine(self, domain.CapCapture), true},
+		{"listed with more", permLine(self, domain.CapCapture|domain.CapKeyboard), true},
+		{"listed without capture", permLine(self, domain.CapKeyboard), false},
+		{"other", permLine("/usr/bin/grim", domain.CapCapture), false},
 		{"empty", "", false},
-		{"invalid", self + "\nnot-absolute\n", false},
+		{"expired", self + " capture until=2000-01-01T00:00:00Z\n", false},
+		{"wildcard", "* capture\n", false},
+		{"invalid", permLine(self, domain.CapCapture) + "not-absolute capture\n", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _ := authHarness(t, allowStore(t, tc.content), nil)
+			h, _ := authHarness(t, permStore(t, tc.content), nil)
 			a := h.client(t)
 			_, ok := h.accepted(t, a.captureWlr(t))
 			if ok != tc.want {
@@ -154,18 +228,85 @@ func TestCaptureAllowlistModes(t *testing.T) {
 		})
 	}
 	t.Run("missing file", func(t *testing.T) {
-		store := captureallow.NewStoreOwnedBy(filepath.Join(t.TempDir(), "absent"), uint32(os.Getuid()), zerowrap.Default())
+		store := permissions.NewStoreOwnedBy(filepath.Join(t.TempDir(), "absent"), uint32(os.Getuid()), clock.System{}, logging.For(context.Background(), "permissions"))
 		h, _ := authHarness(t, store, nil)
 		if _, ok := h.accepted(t, h.client(t).captureWlr(t)); ok {
-			t.Fatal("missing file: the built-in list must refuse a client it does not list")
+			t.Fatal("missing file: nobody may capture")
 		}
 	})
-	t.Run("no allowlist", func(t *testing.T) {
+	t.Run("no store", func(t *testing.T) {
 		h, _ := authHarness(t, nil, nil)
 		if _, ok := h.accepted(t, h.client(t).captureWlr(t)); ok {
-			t.Fatal("capture allowed without an allowlist: it must fail closed")
+			t.Fatal("capture allowed without a store: it must fail closed")
 		}
 	})
+}
+
+// gatedCaps are the caps a Wayland protocol is gated by.
+var gatedCaps = []domain.Caps{domain.CapCapture, domain.CapKeyboard, domain.CapPointer, domain.CapInputMethod, domain.CapClipboard, domain.CapWindows, domain.CapOutputs}
+
+// mayUse decides every gated cap the same way: listed with the cap, listed
+// without it, unlisted, sandboxed, and without a store.
+func TestPermissionMayUseEveryCap(t *testing.T) {
+	self := selfExe(t)
+	tests := []struct {
+		name    string
+		content func(domain.Caps) string // nil: no store
+		sandbox bool
+		want    bool
+		denied  bool // one denial per cap on the channel
+	}{
+		{name: "listed with cap", content: func(c domain.Caps) string { return permLine(self, c) }, want: true},
+		{name: "listed without cap", content: func(c domain.Caps) string { return permLine(self, domain.CapsEvery&^c&^domain.CapInput) }, denied: true},
+		{name: "unlisted", content: func(c domain.Caps) string { return permLine("/usr/bin/grim", c) }, denied: true},
+		{name: "sandboxed", content: func(c domain.Caps) string { return permLine(self, c) }, sandbox: true},
+		{name: "no store", denied: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			denials := make(chan domain.PermissionDenial, 16)
+			h, _ := authHarnessWith(t, Options{Denials: denials})
+			h.client(t)
+			c := h.lastClient(t)
+			for _, want := range gatedCaps {
+				var store *permissions.Store
+				if tc.content != nil {
+					store = permStore(t, tc.content(want))
+				}
+				var got [2]bool
+				h.s.display.Do(func() {
+					h.s.permissions = store
+					if tc.sandbox {
+						h.s.sandboxed[c] = &sandbox{engine: "org.flatpak"}
+						defer delete(h.s.sandboxed, c)
+					}
+					got[0], got[1] = h.s.mayUse(c, want), h.s.mayUse(c, want)
+				})
+				if got[0] != tc.want || got[1] != tc.want {
+					t.Errorf("%s: mayUse = %v, want %v", want.Names(), got, tc.want)
+				}
+				d := drainDenials(denials)
+				switch {
+				case tc.denied && (len(d) != 1 || d[0] != (domain.PermissionDenial{Exe: self, Cap: want})):
+					t.Errorf("%s: denials = %+v, want one", want.Names(), d)
+				case !tc.denied && len(d) != 0:
+					t.Errorf("%s: denials = %+v, want none", want.Names(), d)
+				}
+			}
+		})
+	}
+}
+
+// A full or missing denials channel never blocks a refusal.
+func TestPermissionDenialsNeverBlock(t *testing.T) {
+	for name, ch := range map[string]chan domain.PermissionDenial{"nil": nil, "full": make(chan domain.PermissionDenial)} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := authHarnessWith(t, Options{Permissions: permStore(t, ""), Denials: ch})
+			if _, ok := h.accepted(t, h.client(t).captureWlr(t)); ok {
+				t.Fatal("unlisted executable captured")
+			}
+		})
+	}
 }
 
 // devNull is a stand-in pidfd the test can see closed.
@@ -184,7 +325,7 @@ func devNull(t *testing.T) *os.File {
 // session creation, but not at the frames of an ext session.
 //
 //testpolicy:realtime real Wayland unix socket between the display loop and a wlturbo client; kernel readiness is not a durably blocked bubble operation
-func TestCaptureAllowlistResolvesEachRequest(t *testing.T) {
+func TestPermissionResolvesEachRequest(t *testing.T) {
 	peer := newMockpeerExe(t)
 	pidfd := devNull(t)
 	peer.EXPECT().Pidfd(mock.Anything).RunAndReturn(func(fd int) (*os.File, error) {
@@ -199,7 +340,7 @@ func TestCaptureAllowlistResolvesEachRequest(t *testing.T) {
 		exes.Add(1)
 		return grim, 4242, nil
 	})
-	h, out := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
+	h, out := authHarness(t, permStore(t, permLine(grim.Path, domain.CapCapture)), peer)
 	a := h.client(t)
 	for i := 0; i < 3; i++ {
 		req, ok := h.accepted(t, a.captureWlr(t))
@@ -230,7 +371,7 @@ func TestCaptureAllowlistResolvesEachRequest(t *testing.T) {
 	if n := exes.Load(); n != 4 {
 		t.Fatalf("resolved %d times, ext frames must reuse the session's", n)
 	}
-	if strings.Contains(out.String(), `"message":"capture refused"`) {
+	if strings.Contains(out.String(), `"message":"permission denied"`) {
 		t.Fatalf("log = %s", out.String())
 	}
 	peers := func() int {
@@ -261,9 +402,10 @@ func TestCaptureAllowlistResolvesEachRequest(t *testing.T) {
 	}
 }
 
-// A program that execs another binary after connecting is judged by the new
-// one at its next request; the refusal is logged once per distinct executable.
-func TestCaptureAllowlistExecAfterConnect(t *testing.T) {
+// A client is pinned to the executable of its first resolution: once it runs
+// another one (an exec after connecting), it holds no cap for the rest of its
+// life, even back on the first one. Each distinct executable is logged once.
+func TestPermissionIdentityPinned(t *testing.T) {
 	peer := newMockpeerExe(t)
 	pidfd := devNull(t)
 	peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
@@ -276,9 +418,10 @@ func TestCaptureAllowlistExecAfterConnect(t *testing.T) {
 		i++
 		return e, 4242, nil
 	})
-	h, out := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
+	denials := make(chan domain.PermissionDenial, 8)
+	h, out := authHarnessWith(t, Options{Permissions: permStore(t, permLine(grim.Path, domain.CapCapture)), peer: peer, Denials: denials})
 	a := h.client(t)
-	for n, want := range []bool{true, false, false, true, false, false} {
+	for n, want := range []bool{true, false, false, false, false, false} {
 		req, ok := h.accepted(t, a.captureWlr(t))
 		if ok != want {
 			t.Fatalf("request %d (%s): accepted = %v", n, seq[n].Path, ok)
@@ -288,14 +431,22 @@ func TestCaptureAllowlistExecAfterConnect(t *testing.T) {
 		}
 	}
 	log := out.String()
-	if c := strings.Count(log, `"message":"capture refused"`); c != 2 || !strings.Contains(log, `"exe":"/usr/bin/evil"`) || !strings.Contains(log, `"exe":"/usr/bin/evil2"`) {
-		t.Fatalf("want one refusal per distinct executable: %s", log)
+	if c := strings.Count(log, `"message":"permission denied"`); c != 3 || strings.Count(log, `"reason":"executable changed"`) != 3 {
+		t.Fatalf("want one refusal per distinct executable, as changed: %s", log)
+	}
+	for _, exe := range []string{evil.Path, evil2.Path, grim.Path} {
+		if !strings.Contains(log, `"exe":"`+exe+`"`) {
+			t.Fatalf("log lacks %s: %s", exe, log)
+		}
+	}
+	if d := drainDenials(denials); len(d) != 0 {
+		t.Fatalf("a changed executable is no grant to ask for: %+v", d)
 	}
 }
 
-// Without SO_PEERPIDFD a list policy identifies nobody: fail closed, one Warn.
-func TestCaptureAllowlistNoPidfdFailsClosed(t *testing.T) {
-	h, out := authHarness(t, allowStore(t, "/usr/bin/grim\n"), linuxPeerExe{noPidfd: true})
+// Without SO_PEERPIDFD nobody is identified: fail closed, one Warn.
+func TestPermissionNoPidfdFailsClosed(t *testing.T) {
+	h, out := authHarness(t, permStore(t, permLine(selfExe(t), domain.CapCapture)), linuxPeerExe{noPidfd: true})
 	a := h.client(t)
 	for i := 0; i < 3; i++ {
 		if _, ok := h.accepted(t, a.captureWlr(t)); ok {
@@ -303,27 +454,19 @@ func TestCaptureAllowlistNoPidfdFailsClosed(t *testing.T) {
 		}
 	}
 	log := out.String()
-	if n := strings.Count(log, `"message":"kernel has no SO_PEERPIDFD`); n != 1 || !strings.Contains(log, `"level":"warn"`) {
+	if n := strings.Count(log, `"message":"kernel has no SO_PEERPIDFD`); n != 1 || !strings.Contains(log, `"level":"warn"`) || !strings.Contains(log, "every gated feature") || !strings.Contains(log, "Linux 6.5+") || strings.Contains(log, "`*`") {
 		t.Fatalf("want one warning: %s", log)
 	}
 }
 
-func TestCaptureAllowlistNoPidfdDisabled(t *testing.T) {
-	// `*` needs no identity.
-	h2, _ := authHarness(t, allowStore(t, "*\n"), linuxPeerExe{noPidfd: true})
-	if _, ok := h2.accepted(t, h2.client(t).captureWlr(t)); !ok {
-		t.Fatal("`*` must not need a pidfd")
-	}
-}
-
-func TestCaptureAllowlistUnresolvedExecutableRefused(t *testing.T) {
+func TestPermissionUnresolvedExecutableRefused(t *testing.T) {
 	for name, err := range map[string]error{"deleted": peerexe.ErrExeDeleted, "unknown": errors.New("no such process")} {
 		t.Run(name, func(t *testing.T) {
 			peer := newMockpeerExe(t)
 			pidfd := devNull(t)
 			peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
 			peer.EXPECT().Exe(pidfd).Return(peerexe.ExeFile{}, 77, err).Times(2)
-			h, out := authHarness(t, allowStore(t, "/usr/bin/grim\n"), peer)
+			h, out := authHarness(t, permStore(t, permLine("/usr/bin/grim", domain.CapCapture)), peer)
 			a := h.client(t)
 			for i := 0; i < 2; i++ {
 				if _, ok := h.accepted(t, a.captureWlr(t)); ok {
@@ -331,45 +474,52 @@ func TestCaptureAllowlistUnresolvedExecutableRefused(t *testing.T) {
 				}
 			}
 			log := out.String()
-			if strings.Count(log, `"message":"capture refused"`) != 1 || !strings.Contains(log, `"pid":77`) || !strings.Contains(log, err.Error()) {
+			if strings.Count(log, `"message":"permission denied"`) != 1 || !strings.Contains(log, `"pid":77`) || !strings.Contains(log, err.Error()) {
 				t.Fatalf("log = %s", log)
 			}
 		})
 	}
 }
 
-// The check is off for `*`: the executable is never looked up.
-func TestCaptureAllowlistDisabledSkipsLookup(t *testing.T) {
+// A protected (locked) session refuses capture without looking anything up
+// and without logging.
+func TestPermissionProtectedSkipsLookup(t *testing.T) {
 	peer := newMockpeerExe(t) // any call fails the test
-	h, _ := authHarness(t, allowStore(t, "*\n"), peer)
-	if _, ok := h.accepted(t, h.client(t).captureWlr(t)); !ok {
-		t.Fatal("refused")
+	security := portsmocks.NewMockSessionSecurity(t)
+	security.EXPECT().Snapshot().Return(domain.SecurityState{Protected: true}).Maybe()
+	h, out := authHarness(t, permStore(t, permLine(selfExe(t), domain.CapCapture)), peer)
+	h.client(t)
+	c := h.lastClient(t)
+	h.s.display.Do(func() {
+		h.s.security = security
+		defer func() { h.s.security = nil }()
+		if h.s.mayCapture(c) || h.s.mayCaptureFrame(c) {
+			t.Error("captured while protected")
+		}
+	})
+	if strings.Contains(out.String(), "permission denied") {
+		t.Fatalf("log = %s", out.String())
 	}
 }
 
 //testpolicy:realtime Server.Run waits on its libwayland epoll fd through the netpoller and Do/Post wake it with an eventfd; that wait is not durably blocked, so synctest.Wait hangs even with no client socket (verified)
-func TestCaptureAllowlistReloadApplies(t *testing.T) {
-	self, _ := os.Executable()
-	path := filepath.Join(t.TempDir(), "capture-allow")
-	if err := os.WriteFile(path, []byte("/usr/bin/grim\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+func TestPermissionReloadApplies(t *testing.T) {
+	path := permFile(t, permLine("/usr/bin/grim", domain.CapCapture))
 	out := &lockedBuffer{wrote: make(chan struct{}, 16)}
-	log := zerowrap.New(zerowrap.Config{Level: "info", Format: "json", Output: out}).WithField("component", "captureallow")
-	store := captureallow.NewStoreOwnedBy(path, uint32(os.Getuid()), log)
+	log := zerowrap.New(zerowrap.Config{Level: "info", Format: "json", Output: out}).WithField("component", "permissions")
+	store := permissions.NewStoreOwnedBy(path, uint32(os.Getuid()), clock.System{}, log)
 	h, _ := authHarness(t, store, nil)
 	a := h.client(t)
 	if _, ok := h.accepted(t, a.captureWlr(t)); ok {
 		t.Fatal("captured before listing")
 	}
-	// Store.Run is exercised in its own package; here the swap is direct.
-	if err := os.WriteFile(path, []byte(self+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	ctx := t.Context()
 	go func() { _ = store.Run(ctx) }()
+	if err := os.WriteFile(path, []byte(permLine(selfExe(t), domain.CapCapture)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	deadline := waylandDeadline(5 * time.Second)
-	for !strings.Contains(out.String(), "capture allowlist reloaded") {
+	for !strings.Contains(out.String(), "permissions reloaded") {
 		select {
 		case <-out.wrote:
 		case <-deadline:
@@ -419,7 +569,7 @@ func TestLinuxPeerExeSelf(t *testing.T) {
 // The exclusion attach asks too: a HUD whose executable is not listed gets
 // `unauthorized` even with the right token, while the recorder that owns the
 // exclusion (listed) is unaffected.
-func TestCaptureAllowlistExclusionAttach(t *testing.T) {
+func TestPermissionExclusionAttach(t *testing.T) {
 	peer := newMockpeerExe(t)
 	// The recorder connects first, the HUD second.
 	p1, p2 := devNull(t), devNull(t)
@@ -428,8 +578,9 @@ func TestCaptureAllowlistExclusionAttach(t *testing.T) {
 	rec := listedExe(t, "nefercap")
 	peer.EXPECT().Exe(p1).Return(rec, 11, nil)
 	peer.EXPECT().Exe(p2).Return(peerexe.ExeFile{Path: "/usr/bin/other", Dev: 1, Ino: 9}, 12, nil)
+	store := permStore(t, permLine(rec.Path, domain.CapCapture))
 	h := newCaptureHarnessWith(t, func(o *Options, _ *Channels) {
-		o.CaptureAllow, o.peer = allowStore(t, rec.Path+"\n"), peer
+		o.Permissions, o.peer = store, peer
 	})
 	_, _, _, _, token := h.exclusionOwner(t)
 	hd := h.hud(t, domain.LayerOverlay, 2)
@@ -439,8 +590,8 @@ func TestCaptureAllowlistExclusionAttach(t *testing.T) {
 
 // An ext frame uses the client's latest resolution: after a later wlr request
 // failed to resolve the executable, the frame is refused as unknown, not as
-// "not in allowlist" with an empty path.
-func TestCaptureAllowlistFrameUnknownExecutable(t *testing.T) {
+// "not in permissions" with an empty path.
+func TestPermissionFrameUnknownExecutable(t *testing.T) {
 	peer := newMockpeerExe(t)
 	pidfd := devNull(t)
 	peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
@@ -452,7 +603,7 @@ func TestCaptureAllowlistFrameUnknownExecutable(t *testing.T) {
 		}
 		return grim, 55, nil
 	})
-	h, out := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
+	h, out := authHarness(t, permStore(t, permLine(grim.Path, domain.CapCapture)), peer)
 	a := h.client(t)
 	a.extMgr, a.session, _ = captureTestExt(t, a.c, a.output) // resolution 1: listed
 	if _, ok := h.accepted(t, a.captureWlr(t)); ok {          // resolution 2: fails
@@ -476,7 +627,7 @@ func TestCaptureAllowlistFrameUnknownExecutable(t *testing.T) {
 // A peer whose path is listed but whose file is another one (a bind mount
 // over the listed path in its own namespace), or has no identity, is refused
 // and logged as not the listed file.
-func TestCaptureAllowlistListedPathOtherFileRefused(t *testing.T) {
+func TestPermissionListedPathOtherFileRefused(t *testing.T) {
 	for name, mod := range map[string]func(grim, other peerexe.ExeFile) peerexe.ExeFile{
 		"other inode": func(grim, other peerexe.ExeFile) peerexe.ExeFile {
 			return peerexe.ExeFile{Path: grim.Path, Dev: other.Dev, Ino: other.Ino}
@@ -489,7 +640,7 @@ func TestCaptureAllowlistListedPathOtherFileRefused(t *testing.T) {
 			pidfd := devNull(t)
 			peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
 			peer.EXPECT().Exe(pidfd).Return(mod(grim, other), 4242, nil)
-			h, out := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
+			h, out := authHarness(t, permStore(t, permLine(grim.Path, domain.CapCapture)), peer)
 			a := h.client(t)
 			if _, ok := h.accepted(t, a.captureWlr(t)); ok {
 				t.Fatal("listed path, other file: captured")
@@ -510,19 +661,27 @@ func TestCaptureFrameReusesVerdict(t *testing.T) {
 	}
 }
 
-func frameVerdict(t *testing.T, reload bool) {
-	grim := listedExe(t, "grim")
+// listedClient runs a harness whose one client runs grim, listed with
+// content, and completes one capture so the client is verified.
+func listedClient(t *testing.T, grim peerexe.ExeFile, content string) *admissionHarness {
+	t.Helper()
 	peer := newMockpeerExe(t)
 	pidfd := devNull(t)
 	peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
 	peer.EXPECT().Exe(pidfd).Return(grim, 4242, nil)
-	h, _ := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
+	h, _ := authHarness(t, permStore(t, content), peer)
 	a := h.client(t)
 	req, ok := h.accepted(t, a.captureWlr(t))
 	if !ok {
 		t.Fatal("listed executable refused")
 	}
 	h.complete(t, req, 0)
+	return h
+}
+
+func frameVerdict(t *testing.T, reload bool) {
+	grim := listedExe(t, "grim")
+	h := listedClient(t, grim, permLine(grim.Path, domain.CapCapture))
 	// The file is replaced by another inode at the listed path.
 	other := grim.Path + ".new"
 	if err := os.WriteFile(other, []byte("new"), 0o755); err != nil {
@@ -531,17 +690,16 @@ func frameVerdict(t *testing.T, reload bool) {
 	if err := os.Rename(other, grim.Path); err != nil {
 		t.Fatal(err)
 	}
+	reloaded := permStore(t, permLine(grim.Path, domain.CapCapture))
 	h.s.display.Do(func() {
-		var c server.Client
-		for c = range h.s.peers {
-		}
+		c := h.onlyPeer()
 		for range 5 {
 			if !h.s.mayCaptureFrame(c) {
 				t.Error("frame refused: the session's verdict must be reused")
 			}
 		}
 		if reload {
-			h.s.captureAllow = allowStore(t, grim.Path+"\n")
+			h.s.permissions = reloaded
 			if h.s.mayCaptureFrame(c) {
 				t.Error("frame allowed after a policy change: must be checked again")
 			}
@@ -556,26 +714,52 @@ func frameVerdict(t *testing.T, reload bool) {
 	})
 }
 
+// A cached verdict lasts until the policy's next expiry: past it, the frame
+// is checked again, and the expired grant refuses.
+func TestCaptureFrameVerdictExpires(t *testing.T) {
+	grim := listedExe(t, "grim")
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	h := listedClient(t, grim, grim.Path+" capture until="+until.Format(time.RFC3339)+"\n")
+	var now atomic.Pointer[time.Time]
+	clk := portsmocks.NewMockClock(t)
+	clk.EXPECT().Now().RunAndReturn(func() time.Time { return *now.Load() }).Maybe()
+	h.s.display.Do(func() {
+		c := h.onlyPeer()
+		saved := h.s.clock
+		h.s.clock = clk
+		defer func() { h.s.clock = saved }()
+		before, after := until.Add(-time.Minute), until.Add(time.Minute)
+		now.Store(&before)
+		if !h.s.mayCaptureFrame(c) {
+			t.Error("frame refused before the grant expired")
+		}
+		now.Store(&after)
+		if h.s.mayCaptureFrame(c) {
+			t.Error("frame allowed past the grant's expiry")
+		}
+	})
+}
+
 // A frame decision allocates nothing.
 func TestCaptureFrameAllocations(t *testing.T) {
 	grim := listedExe(t, "grim")
-	peer := newMockpeerExe(t)
-	pidfd := devNull(t)
-	peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
-	peer.EXPECT().Exe(pidfd).Return(grim, 4242, nil)
-	h, _ := authHarness(t, allowStore(t, grim.Path+"\n"), peer)
-	a := h.client(t)
-	req, ok := h.accepted(t, a.captureWlr(t))
-	if !ok {
-		t.Fatal("listed executable refused")
-	}
-	h.complete(t, req, 0)
+	h := listedClient(t, grim, permLine(grim.Path, domain.CapCapture))
 	h.s.display.Do(func() {
-		var c server.Client
-		for c = range h.s.peers {
-		}
+		c := h.onlyPeer()
 		if n := testing.AllocsPerRun(100, func() { _ = h.s.mayCaptureFrame(c) }); n != 0 {
 			t.Errorf("%v allocs per frame decision", n)
 		}
 	})
+}
+
+// onPermissionsChanged runs every registered revalidator, in order.
+func TestPermissionWatchers(t *testing.T) {
+	s := &Server{}
+	var got []int
+	s.onPermissionWatch(func() { got = append(got, 1) })
+	s.onPermissionWatch(func() { got = append(got, 2) })
+	s.onPermissionsChanged()
+	if len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("watchers ran %v", got)
+	}
 }

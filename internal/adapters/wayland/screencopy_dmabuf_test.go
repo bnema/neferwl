@@ -25,7 +25,7 @@ func screencopyDMABufServer(t *testing.T, capture []domain.DMABufFormat) (*Serve
 	requests := make(chan domain.CaptureRequest, 1)
 	replies := make(chan domain.CaptureDone, 1)
 	sup := domain.DMABufSupport{Formats: []domain.DMABufFormat{linearXRGB, linearARGB}}
-	s, err := New(Options{RuntimeDir: dir, CaptureAllow: allowStore(t, "*\n"), DMABuf: sup, CaptureDMABuf: capture, Outputs: domain.Layout{{Info: domain.OutputInfo{Name: "HEADLESS-1", Width: 4, Height: 4}, Width: 4, Height: 4, Scale: 1}}}, Channels{Captures: requests, Captured: replies}, logging.For(context.Background(), "wayland"))
+	s, err := New(Options{RuntimeDir: dir, Permissions: allowAllForTest(t, domain.CapCapture), DMABuf: sup, CaptureDMABuf: capture, Outputs: domain.Layout{{Info: domain.OutputInfo{Name: "HEADLESS-1", Width: 4, Height: 4}, Width: 4, Height: 4, Scale: 1}}}, Channels{Captures: requests, Captured: replies}, logging.For(context.Background(), "wayland"))
 	if err != nil {
 		t.Fatal(err)
 	}

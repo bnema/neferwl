@@ -42,11 +42,6 @@ type Options struct {
 	// means one 1920x1080 output.
 	Sizes      [][2]int
 	testScenes chan<- []domain.Scene
-	// captureAllowPath replaces the fixed allowlist path (tests).
-	captureAllowPath string
-	// captureAllowOwner is the uid that must own that file (tests use their
-	// own; root, 0, otherwise).
-	captureAllowOwner uint32
 	// permissionsPath replaces the fixed permissions path (tests).
 	permissionsPath string
 	// permissionsOwner is the uid that must own that file (tests use their

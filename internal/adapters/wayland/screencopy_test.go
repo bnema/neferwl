@@ -64,7 +64,7 @@ func TestScreencopyProtocol(t *testing.T) {
 	dir := t.TempDir()
 	requests := make(chan domain.CaptureRequest, 1)
 	replies := make(chan domain.CaptureDone, 1)
-	s, err := New(Options{RuntimeDir: dir, CaptureAllow: allowStore(t, "*\n"), Outputs: domain.Layout{{Info: domain.OutputInfo{Name: "HEADLESS-1", Width: 4, Height: 4}, Width: 4, Height: 4, Scale: 1}}}, Channels{Captures: requests, Captured: replies}, logging.For(context.Background(), "wayland"))
+	s, err := New(Options{RuntimeDir: dir, Permissions: allowAllForTest(t, domain.CapCapture), Outputs: domain.Layout{{Info: domain.OutputInfo{Name: "HEADLESS-1", Width: 4, Height: 4}, Width: 4, Height: 4, Scale: 1}}}, Channels{Captures: requests, Captured: replies}, logging.For(context.Background(), "wayland"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +428,7 @@ func TestExtCaptureLifecycle(t *testing.T) {
 	replies := make(chan domain.CaptureDone, 1)
 	commands := make(chan ports.ClientCommand, 4)
 	initial := domain.OutputPlacement{Info: domain.OutputInfo{Name: "HEADLESS-1", Width: 4, Height: 4}, Width: 4, Height: 4, Scale: 1}
-	s, err := New(Options{RuntimeDir: dir, CaptureAllow: allowStore(t, "*\n"), Outputs: domain.Layout{initial}}, Channels{Captures: requests, Captured: replies, Commands: commands}, logging.For(context.Background(), "wayland"))
+	s, err := New(Options{RuntimeDir: dir, Permissions: allowAllForTest(t, domain.CapCapture), Outputs: domain.Layout{initial}}, Channels{Captures: requests, Captured: replies, Commands: commands}, logging.For(context.Background(), "wayland"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func TestExtCaptureStoppedOnOutputRemoval(t *testing.T) {
 	dir := t.TempDir()
 	commands := make(chan ports.ClientCommand, 4)
 	initial := domain.OutputPlacement{Info: domain.OutputInfo{Name: "HEADLESS-1", Width: 4, Height: 4}, Width: 4, Height: 4, Scale: 1}
-	s, err := New(Options{RuntimeDir: dir, CaptureAllow: allowStore(t, "*\n"), Outputs: domain.Layout{initial}}, Channels{Captures: make(chan domain.CaptureRequest, 1), Captured: make(chan domain.CaptureDone, 1), Commands: commands}, logging.For(context.Background(), "wayland"))
+	s, err := New(Options{RuntimeDir: dir, Permissions: allowAllForTest(t, domain.CapCapture), Outputs: domain.Layout{initial}}, Channels{Captures: make(chan domain.CaptureRequest, 1), Captured: make(chan domain.CaptureDone, 1), Commands: commands}, logging.For(context.Background(), "wayland"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,7 +642,7 @@ func TestWlrOutputGoneAndDestroyedBeforeReply(t *testing.T) {
 			replies := make(chan domain.CaptureDone, 1)
 			commands := make(chan ports.ClientCommand, 2)
 			initial := domain.OutputPlacement{Info: domain.OutputInfo{Name: "HEADLESS-1", Width: 2, Height: 2}, Width: 2, Height: 2, Scale: 1}
-			s, err := New(Options{RuntimeDir: dir, CaptureAllow: allowStore(t, "*\n"), Outputs: domain.Layout{initial}}, Channels{Captures: requests, Captured: replies, Commands: commands}, logging.For(context.Background(), "wayland"))
+			s, err := New(Options{RuntimeDir: dir, Permissions: allowAllForTest(t, domain.CapCapture), Outputs: domain.Layout{initial}}, Channels{Captures: requests, Captured: replies, Commands: commands}, logging.For(context.Background(), "wayland"))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -100,7 +100,7 @@ func newCaptureHarnessWith(t *testing.T, tune func(*Options, *Channels)) *captur
 		captures:   make(chan domain.CaptureRequest, 8),
 		captured:   make(chan domain.CaptureDone, 8),
 	}
-	opts := Options{RuntimeDir: h.dir, Outputs: domain.Layout{captureOutput}, CaptureAllow: allowStore(t, "*\n")}
+	opts := Options{RuntimeDir: h.dir, Outputs: domain.Layout{captureOutput}, Permissions: allowAllForTest(t, domain.CapCapture)}
 	ch := Channels{Events: h.events, Commands: h.commands, Workspaces: h.workspaces, Captures: h.captures, Captured: h.captured}
 	if tune != nil {
 		tune(&opts, &ch)

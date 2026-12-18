@@ -58,8 +58,7 @@ func TestVirtualRendererExportsHDRTargets(t *testing.T) {
 // directory wayland.New, the last fallible step, fails.
 func TestAssembleSessionFailure(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", "")
-	allowPath := filepath.Join(t.TempDir(), "capture-allow")
-	s, err := assembleSession(t.Context(), Options{Backend: "headless", Config: config.Defaults(), NoXwayland: true, captureAllowPath: allowPath, captureAllowOwner: uint32(os.Getuid()), permissionsPath: filepath.Join(t.TempDir(), "permissions"), permissionsOwner: uint32(os.Getuid())})
+	s, err := assembleSession(t.Context(), Options{Backend: "headless", Config: config.Defaults(), NoXwayland: true, permissionsPath: filepath.Join(t.TempDir(), "permissions"), permissionsOwner: uint32(os.Getuid())})
 	if err == nil || !strings.Contains(err.Error(), "XDG_RUNTIME_DIR") {
 		t.Fatalf("expected runtime directory failure, got %v", err)
 	}

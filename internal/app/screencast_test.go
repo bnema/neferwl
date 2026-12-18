@@ -7,7 +7,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -62,17 +61,17 @@ func startCastApp(t *testing.T, allow string) *castApp {
 	return startCastAppConfig(t, allow, config.Defaults())
 }
 
-// startCastAppConfig runs the compositor with cfg and the capture allowlist
-// content. The PipeWire socket stays where it is: only the Wayland socket
+// startCastAppConfig runs the compositor with cfg, granting capture to the
+// executables of allow (castPermissions). The PipeWire socket stays where it is: only the Wayland socket
 // and the state move to temporary directories.
 func startCastAppConfig(t *testing.T, allow string, cfg domain.Config) *castApp {
 	t.Helper()
 	return startCastAppProfile(t, allow, cfg, domain.ProfileEphemeral)
 }
 
-// castPermissions turns capture allowlist content into permissions file
-// content granting capture to the same executables. The D-Bus client of these
-// tests is the test binary itself, so `*` grants capture to it.
+// castPermissions turns allow, one executable per line, into permissions
+// file content granting capture to them. The Wayland and D-Bus clients of
+// these tests are the test binary itself, which `*` stands for.
 func castPermissions(t *testing.T, allow string) string {
 	t.Helper()
 	var b strings.Builder
@@ -82,13 +81,9 @@ func castPermissions(t *testing.T, allow string) string {
 			continue
 		}
 		if exe == "*" {
-			self, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			exe = self
+			exe = selfExe(t)
 		}
-		b.WriteString(exe + " capture\n")
+		b.WriteString(permissionLine(exe, domain.CapCapture))
 	}
 	return b.String()
 }
@@ -119,20 +114,13 @@ func startCastAppProfile(t *testing.T, allow string, cfg domain.Config, profile 
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	allowPath := filepath.Join(t.TempDir(), "capture-allow")
-	if err := os.WriteFile(allowPath, []byte(allow), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	permsPath := filepath.Join(t.TempDir(), "permissions")
-	if err := os.WriteFile(permsPath, []byte(castPermissions(t, allow)), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	permsPath := writePermissions(t, castPermissions(t, allow))
 	ctx, cancel := context.WithCancel(context.Background())
 	inventory := make(chan struct{}, 16)
 	inputReady := make(chan chan<- ports.InputEvent, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, Options{Backend: domain.BackendHeadless, Profile: profile, NoXwayland: true, PlanOverrides: castOverrides(!server), Config: cfg, Sizes: sizes, noLibinput: server, captureAllowPath: allowPath, captureAllowOwner: uint32(os.Getuid()), permissionsPath: permsPath, permissionsOwner: uint32(os.Getuid()), castInventoryApplied: inventory},
+		done <- run(ctx, Options{Backend: domain.BackendHeadless, Profile: profile, NoXwayland: true, PlanOverrides: castOverrides(!server), Config: cfg, Sizes: sizes, noLibinput: server, permissionsPath: permsPath, permissionsOwner: uint32(os.Getuid()), castInventoryApplied: inventory},
 			func(in chan<- ports.InputEvent) { inputReady <- in })
 	}()
 	a := &castApp{inventory: inventory}

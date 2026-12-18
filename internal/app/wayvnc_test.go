@@ -24,6 +24,7 @@ import (
 
 	"bnema.dev/wlturbo"
 	"github.com/bnema/neferwl/internal/adapters/config"
+	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"
 )
 
@@ -199,16 +200,14 @@ func TestWayVNC(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // no user wayvnc config (auth)
-	allowPath := filepath.Join(t.TempDir(), "capture-allow")
-	if err := os.WriteFile(allowPath, []byte(wayvnc+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// wayvnc captures the output and drives the virtual pointer and keyboard.
+	permsPath := writePermissions(t, permissionLine(wayvnc, domain.CapCapture|domain.CapKeyboard|domain.CapPointer))
 	cfg := config.Defaults()
 	cfg.Animations.On = false
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: cfg, Sizes: [][2]int{{vncW, vncH}}, captureAllowPath: allowPath, captureAllowOwner: uint32(os.Getuid())})
+		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: cfg, Sizes: [][2]int{{vncW, vncH}}, permissionsPath: permsPath, permissionsOwner: uint32(os.Getuid())})
 	}()
 	stopped := false
 	defer func() {

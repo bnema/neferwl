@@ -36,16 +36,13 @@ func TestHeadlessSessionLockEndToEnd(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	shots := t.TempDir()
-	// The test's own capture client is not on the built-in list: disable the check.
-	allowPath := filepath.Join(t.TempDir(), "capture-allow")
-	if err := os.WriteFile(allowPath, []byte("*\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// The test's own capture client must be granted capture.
+	permsPath := writePermissions(t, permissionLine(selfExe(t), domain.CapCapture))
 	scenes := make(chan []domain.Scene, 128)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: config.Defaults(), Sizes: [][2]int{{160, 120}, {128, 96}}, testScenes: scenes, captureAllowPath: allowPath, captureAllowOwner: uint32(os.Getuid())})
+		done <- Run(ctx, Options{Backend: "headless", NoXwayland: true, PlanOverrides: noTerminal(), Config: config.Defaults(), Sizes: [][2]int{{160, 120}, {128, 96}}, testScenes: scenes, permissionsPath: permsPath, permissionsOwner: uint32(os.Getuid())})
 	}()
 	// Cancellation closes clients' sockets too, bounding blocked Roundtrip.
 	watchdog := time.AfterFunc(20*time.Second, cancel)

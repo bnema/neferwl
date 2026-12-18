@@ -13,6 +13,7 @@ import (
 	"bnema.dev/wlturbo"
 	"github.com/bnema/go-wayland-bindings/server/securitycontext"
 	"github.com/bnema/neferwl/internal/adapters/logging"
+	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"
 )
 
@@ -187,9 +188,9 @@ func (h *admissionHarness) sandboxedCount() int {
 }
 
 // A client that connects through a committed context is sandboxed: it cannot
-// capture, while a client of the main socket still can (the allowlist is `*` here).
+// capture, while a client of the main socket still can (the test binary is listed here).
 func TestSecurityContextSandboxedClientCannotCapture(t *testing.T) {
-	h := newAdmissionHarnessWith(t, maxCaptureInflight+2, Options{CaptureAllow: allowStore(t, "*\n")}, logging.For(context.Background(), "wayland"))
+	h := newAdmissionHarnessWith(t, maxCaptureInflight+2, Options{Permissions: allowAllForTest(t, domain.CapCapture)}, logging.For(context.Background(), "wayland"))
 	plain := h.client(t)
 	if w := toplevelMapper(t, plain.c, h.events)(); w.Sandbox != "" {
 		t.Fatalf("plain sandbox = %q", w.Sandbox)
@@ -232,25 +233,25 @@ func TestSecurityContextSandboxedClientCannotCapture(t *testing.T) {
 	}
 }
 
-// Sandboxed clients refuse even when the allowlist is off or lists them.
-func TestSecurityContextOverridesAllowlist(t *testing.T) {
-	self, _ := os.Executable()
-	for _, content := range []string{"*\n", self + "\n"} {
-		t.Run(content, func(t *testing.T) {
-			h, out := authHarness(t, allowStore(t, content), nil)
-			l := newSandboxListener(t)
-			newContextClient(t, h).commit(t, l, "org.flatpak", "")
-			c := h.clientOn(t, l.connect(t))
-			if w := toplevelMapper(t, c.c, h.events)(); w.Sandbox != "org.flatpak" {
-				t.Fatalf("sandbox engine fallback = %q", w.Sandbox)
-			}
-			if _, ok := h.accepted(t, c.captureWlr(t)); ok {
-				t.Fatalf("sandboxed client captured with allowlist %q", content)
-			}
-			if !strings.Contains(out.String(), `"reason":"sandboxed client"`) {
-				t.Fatalf("log = %s", out.String())
-			}
-		})
+// Sandboxed clients refuse even when the permissions file lists them, and
+// report no denial: granting would not help.
+func TestSecurityContextOverridesPermissions(t *testing.T) {
+	denials := make(chan domain.PermissionDenial, 8)
+	h, out := authHarnessWith(t, Options{Permissions: allowAllForTest(t, domain.CapCapture), Denials: denials})
+	l := newSandboxListener(t)
+	newContextClient(t, h).commit(t, l, "org.flatpak", "")
+	c := h.clientOn(t, l.connect(t))
+	if w := toplevelMapper(t, c.c, h.events)(); w.Sandbox != "org.flatpak" {
+		t.Fatalf("sandbox engine fallback = %q", w.Sandbox)
+	}
+	if _, ok := h.accepted(t, c.captureWlr(t)); ok {
+		t.Fatal("sandboxed client captured while listed")
+	}
+	if !strings.Contains(out.String(), `"reason":"sandboxed client"`) {
+		t.Fatalf("log = %s", out.String())
+	}
+	if d := drainDenials(denials); len(d) != 0 {
+		t.Fatalf("denials = %+v", d)
 	}
 }
 

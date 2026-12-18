@@ -15,10 +15,10 @@ import (
 	"github.com/bnema/go-wayland-bindings/server/inputtimestamps"
 	"github.com/bnema/go-wayland-bindings/server/relativepointer"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/neferwl/internal/adapters/captureallow"
 	"github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/adapters/wayland/sessionlock"
 	"github.com/bnema/neferwl/internal/adapters/wayland/xwm"
 	"github.com/bnema/neferwl/internal/adapters/workspaceid"
@@ -47,7 +47,8 @@ type Options struct {
 	SyncobjNode             string
 	Keymap                  string
 	RepeatRate, RepeatDelay int
-	// Clock runs idle notification timers; nil is the system clock.
+	// Clock runs idle notification timers and dates permission checks; nil
+	// is the system clock.
 	Clock ports.Clock
 	// Security is display-owned protection control. Nil leaves session-lock
 	// unadvertised; independent protocol tests remain unlocked.
@@ -55,10 +56,13 @@ type Options struct {
 	// WorkspaceIDs names workspaces (ext-workspace id); nil draws a fresh
 	// launch prefix. The state file must share the one of the session.
 	WorkspaceIDs *workspaceid.IDs
-	// CaptureAllow is the executable allowlist for screen capture (captureauth.go);
-	// nil lets every client capture, unless the session is protected. The
-	// caller keeps it current (captureallow.Store.Run).
-	CaptureAllow *captureallow.Store
+	// Permissions grants the gated protocols (screen capture...) to listed
+	// executables (permission.go); nil grants nothing. The caller keeps it
+	// current (permissions.Store.Run).
+	Permissions *permissions.Store
+	// Denials receives a refused cap of a known executable, once per client,
+	// never blocking (dropped when full); nil reports nothing.
+	Denials chan<- domain.PermissionDenial
 	// Casts receives the screencast events and inventory (screencast.go);
 	// nil serves no casts (Channels.CastCommands is not read).
 	Casts ports.CastSink
@@ -174,11 +178,15 @@ type Server struct {
 	nextSession         uint64
 	excl                *exclusion
 	ownUID              uint32
-	// captureAllow, peer and peers decide mayCapture (captureauth.go):
-	// peers keeps each client's pidfd until it is destroyed.
-	captureAllow *captureallow.Store
-	peer         peerExe
-	peers        map[server.Client]*peerID
+	// permissions, peer and peers decide mayUse (permission.go): peers
+	// keeps each client's pidfd until it is destroyed; denials reports
+	// refusals. permissionWatchers revalidate long-lived grants after a
+	// policy change (onPermissionsChanged); display goroutine only.
+	permissions        *permissions.Store
+	denials            chan<- domain.PermissionDenial
+	peer               peerExe
+	peers              map[server.Client]*peerID
+	permissionWatchers []func()
 	// noPidfdWarned: the missing SO_PEERPIDFD is logged once.
 	noPidfdWarned bool
 	// sandboxed are the clients that connected through a security context
@@ -462,7 +470,7 @@ func New(opts Options, ch Channels, log zerowrap.Logger) (*Server, error) {
 	if s.clock == nil {
 		s.clock = clock.System{}
 	}
-	s.captureAllow, s.peer, s.peers = opts.CaptureAllow, opts.peer, map[server.Client]*peerID{}
+	s.permissions, s.denials, s.peer, s.peers = opts.Permissions, opts.Denials, opts.peer, map[server.Client]*peerID{}
 	if s.peer == nil {
 		s.peer = linuxPeerExe{}
 	}
