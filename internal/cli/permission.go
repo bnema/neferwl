@@ -231,7 +231,7 @@ func replaceable(path string) string {
 			switch {
 			case ok && st.Uid != 0:
 				return fmt.Sprintf("%s is owned by uid %d: any program running as that user can replace it", p, st.Uid)
-			case fi.Mode().Perm()&0o022 != 0 && !(fi.IsDir() && fi.Mode()&fs.ModeSticky != 0):
+			case fi.Mode().Perm()&0o022 != 0 && (!fi.IsDir() || fi.Mode()&fs.ModeSticky == 0):
 				return fmt.Sprintf("%s is writable by group or others (mode %04o): any program running as such a user can replace it", p, fi.Mode().Perm())
 			}
 		}
