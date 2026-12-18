@@ -155,9 +155,9 @@ func TestPermissionAdd(t *testing.T) {
 	if code != 0 || out != "/usr/bin/grim capture\n" {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
 	}
-	// Union; --for leaves a permanent grant permanent.
+	// A timed grant is separate from the permanent grant.
 	code, out, errOut = runPermission(t, root, "add", "--for", "1h", "--file", path, "--", "/usr/bin/grim", "read")
-	if code != 0 || out != "/usr/bin/grim read,capture\n" {
+	if code != 0 || !strings.HasPrefix(out, "/usr/bin/grim read until=") {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	// --for on a new line gives an expiry.
@@ -170,7 +170,7 @@ func TestPermissionAdd(t *testing.T) {
 		t.Fatalf("until %v, %v", until, err)
 	}
 	got := readFile(t, path)
-	if !strings.HasPrefix(got, "/usr/bin/grim read,capture\n/usr/bin/wtype keyboard until=") {
+	if !strings.HasPrefix(got, "/usr/bin/grim capture\n/usr/bin/grim read until=") {
 		t.Fatalf("file %q", got)
 	}
 	if fi, err := os.Stat(path); err != nil || fi.Mode() != 0o644 {
@@ -279,7 +279,7 @@ func TestPermissionWhy(t *testing.T) {
 		{"cap not granted", good, []string{"--pid", pid, "admin"}, 1, "", "denied: cap not granted"},
 		{"not listed", good, []string{"/usr/bin/nothing", "read"}, 1, "", "denied: not listed: /usr/bin/nothing"},
 		{"expired", good, []string{other, "act"}, 1, "", "denied: expired at 2020-01-01T00:00:00Z"},
-		{"file invalid", permFile(t, "/a read\n/a act\n", 0o644), []string{"/a", "read"}, 1, "", "denied: file invalid: line 2"},
+		{"file invalid", permFile(t, "/a read\n/a bogus\n", 0o644), []string{"/a", "read"}, 1, "", "denied: file invalid: line 2"},
 		{"file missing", filepath.Join(t.TempDir(), "none"), []string{"/a", "read"}, 1, "", "denied: file missing"},
 		{"file untrusted", permFile(t, self+" read\n", 0o666), []string{self, "read"}, 1, "", "denied: file untrusted"},
 		{"unknown cap", good, []string{self, "bogus"}, 2, "", "unknown cap"},
@@ -393,5 +393,14 @@ func TestPermissionAddSubsecond(t *testing.T) {
 	const line = "/a read until=2026-12-18T12:00:00.123000001Z\n"
 	if got := readFile(t, path); got != line || out.String() != line {
 		t.Fatalf("file %q, stdout %q", got, out.String())
+	}
+}
+
+func TestPermissionListSeveralLines(t *testing.T) {
+	path := permFile(t, "/a read\n/a act until=2099-01-01T00:00:00Z\n", 0o644)
+	code, out, errOut := runPermission(t, asUser(t, 1000), "list", "--file", path)
+	rows := strings.Split(strings.TrimSpace(out), "\n")
+	if code != 0 || len(rows) != 2 || strings.Join(strings.Fields(rows[0]), " ") != "/a read permanent" || strings.Join(strings.Fields(rows[1]), " ") != "/a act until 2099-01-01T00:00:00Z" {
+		t.Fatalf("list: %d, %q, %q", code, out, errOut)
 	}
 }

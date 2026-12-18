@@ -47,7 +47,6 @@ func TestParse(t *testing.T) {
 		{name: "unknown cap", in: "\n/a fly\n", errLine: 2, errMsg: "unknown cap"},
 		{name: "empty cap", in: "/a read,,act\n", errLine: 1, errMsg: "empty cap"},
 		{name: "input without admin", in: "/a read\n/b input\n", errLine: 2, errMsg: "input requires admin"},
-		{name: "duplicate exe", in: "/a read\n#\n/a act\n", errLine: 3, errMsg: "duplicate"},
 		{name: "bad until", in: "/a read until=tomorrow\n", errLine: 1, errMsg: "until"},
 		{name: "empty until", in: "/a read until=\n", errLine: 1, errMsg: "until"},
 		{name: "until without caps", in: "/a until=2026-12-18T13:00:00Z\n", errLine: 1, errMsg: "want"},
@@ -256,5 +255,31 @@ func TestParsePackagedPermissions(t *testing.T) {
 	}
 	if _, err := Parse(strings.NewReader(string(data))); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCapsUntilSeveralLines(t *testing.T) {
+	exe, dev, ino := identity(t, t.TempDir(), "tool")
+	soon := t0.Add(time.Hour)
+	inputEnd := t0.Add(2 * time.Hour)
+	p, err := Parse(strings.NewReader(exe + " read\n" + exe + " input until=" + inputEnd.Format(time.RFC3339Nano) + "\n" + exe + " admin until=" + soon.Format(time.RFC3339Nano) + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries := p.Entries(); len(entries) != 3 || entries[1].Caps != domain.CapInput || entries[2].Caps != domain.CapAdmin {
+		t.Fatalf("entries: %+v", entries)
+	}
+	want := domain.CapRead | domain.CapInput | domain.CapAdmin
+	if caps, until := p.CapsUntil(exe, dev, ino, t0); caps != want || !until.Equal(soon) || !p.Allows(exe, dev, ino, want, t0) {
+		t.Fatalf("active union: %v until %v", caps, until)
+	}
+	if caps, until := p.CapsUntil(exe, dev, ino+1, t0); caps != 0 || !until.IsZero() {
+		t.Fatalf("mismatched identity: %v until %v", caps, until)
+	}
+	if caps, until := p.CapsUntil(exe, dev, ino, soon); caps != domain.CapRead || !until.IsZero() {
+		t.Fatalf("after admin expires: %v until %v", caps, until)
+	}
+	if next, ok := p.NextExpiry(soon); !ok || !next.Equal(inputEnd) {
+		t.Fatalf("NextExpiry: %v, %v", next, ok)
 	}
 }

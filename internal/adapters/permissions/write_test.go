@@ -39,16 +39,16 @@ func TestRulesAdd(t *testing.T) {
 			want: "/opt/My App/x read until=2026-12-18T13:00:00Z\n"},
 		{name: "union keeps order", in: "# h\n/a read\n/b act\n", exe: "/a", caps: domain.CapAct | domain.CapRead,
 			want: "# h\n/a read,act\n/b act\n"},
-		{name: "dur on permanent stays permanent", in: "/a read\n", exe: "/a", caps: domain.CapAct, dur: time.Hour,
-			want: "/a read,act\n"},
+		{name: "timed addition to permanent", in: "/a read\n", exe: "/a", caps: domain.CapAct, dur: time.Hour,
+			want: "/a read\n/a act until=2026-12-18T13:00:00Z\n"},
 		{name: "dur on timed", in: "/a read until=" + soon + "\n", exe: "/a", caps: domain.CapAct, dur: time.Hour,
-			want: "/a read,act until=2026-12-18T13:00:00Z\n"},
+			want: "/a read until=" + soon + "\n/a act until=2026-12-18T13:00:00Z\n"},
 		{name: "dur never shortens timed", in: "/a read until=2026-12-19T12:00:00Z\n", exe: "/a", caps: domain.CapAct, dur: time.Hour,
-			want: "/a read,act until=2026-12-19T12:00:00Z\n"},
-		{name: "dur extends expired", in: "/a read until=2026-12-18T11:00:00Z\n", exe: "/a", caps: domain.CapRead, dur: time.Hour,
+			want: "/a read until=2026-12-19T12:00:00Z\n/a act until=2026-12-18T13:00:00Z\n"},
+		{name: "prunes expired before timed add", in: "/a input,admin until=2026-12-18T11:00:00Z\n", exe: "/a", caps: domain.CapRead, dur: time.Hour,
 			want: "/a read until=2026-12-18T13:00:00Z\n"},
-		{name: "zero dur makes permanent", in: "/a read until=" + soon + "\n", exe: "/a", caps: domain.CapRead,
-			want: "/a read\n"},
+		{name: "permanent addition leaves timed intact", in: "/a act until=" + soon + "\n", exe: "/a", caps: domain.CapRead,
+			want: "/a act until=" + soon + "\n/a read\n"},
 		{name: "appended at end", in: "/a read\n# tail\n", exe: "/b", caps: domain.CapRead,
 			want: "/a read\n# tail\n/b read\n"},
 		{name: "input with admin", in: "/a admin\n", exe: "/a", caps: domain.CapInput,
@@ -161,7 +161,7 @@ func TestRulesPruneExpired(t *testing.T) {
 
 func TestParseRulesMatchesParse(t *testing.T) {
 	for _, in := range []string{
-		"grim read\n", "/a\n", "/a input\n", "/a read\n/a act\n", "/a read until=never\n",
+		"grim read\n", "/a\n", "/a input\n", "/a read until=never\n",
 		"/a/ read\n", "/a/* read\n", "/a bogus\n", strings.Repeat("#", maxSize+1),
 	} {
 		_, perr := Parse(strings.NewReader(in))
@@ -548,5 +548,29 @@ func TestRulesSubsecondExpiry(t *testing.T) {
 	}
 	if !bytes.Equal(rs.Bytes(), data) {
 		t.Fatal("failed add changed rules")
+	}
+}
+
+func TestRulesInputAcrossLines(t *testing.T) {
+	rs := mustRules(t, "/a admin until=2026-12-18T13:00:00Z\n/a read,act\n")
+	if err := rs.Add("/a", domain.CapInput|domain.CapRead, time.Hour, t0); err != nil {
+		t.Fatal(err)
+	}
+	before := string(rs.Bytes())
+	if changed, err := rs.RemoveAt("/a", domain.CapAdmin, t0); changed || err == nil || string(rs.Bytes()) != before {
+		t.Fatalf("removed required admin: %v, %v", changed, err)
+	}
+	if changed, err := rs.RemoveAt("/a", domain.CapRead, t0); !changed || err != nil {
+		t.Fatalf("remove across lines: %v, %v", changed, err)
+	}
+	if changed, err := rs.RemoveAt("/a", domain.CapAdmin|domain.CapInput, t0); !changed || err != nil {
+		t.Fatalf("remove input and admin: %v, %v", changed, err)
+	}
+	if got := string(rs.Bytes()); got != "/a act\n" {
+		t.Fatalf("rules after remove: %q", got)
+	}
+	expired := mustRules(t, "/a admin until=2026-12-18T12:00:00Z\n")
+	if err := expired.Add("/a", domain.CapInput, time.Hour, t0); err == nil {
+		t.Fatal("expired admin supported input grant")
 	}
 }

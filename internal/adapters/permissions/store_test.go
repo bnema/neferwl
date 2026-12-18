@@ -893,3 +893,23 @@ func waitForInvalidation(t *testing.T, invalidated <-chan struct{}) {
 		t.Fatal("policy not invalidated")
 	}
 }
+
+func TestPruneSeveralLinesKeepsPublishedSnapshot(t *testing.T) {
+	p, err := Parse(strings.NewReader("/a read\n/a act until=2026-12-18T13:00:00Z\n/a capture until=2026-12-18T14:00:00Z\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{}
+	next, expired := s.pruneLocked(p, t0.Add(time.Hour))
+	if len(expired) != 1 || next == p || p.rules["/a"][1].caps != domain.CapAct {
+		t.Fatalf("prune mutated original or missed expiry: %v", expired)
+	}
+	lines := next.rules["/a"]
+	if lines[0].caps != domain.CapRead || lines[1].caps != 0 || lines[2].caps != domain.CapCapture {
+		t.Fatalf("wrong lines pruned: %v", lines)
+	}
+	rewind, _ := s.pruneLocked(p, t0)
+	if !rewind.equal(next) {
+		t.Fatal("expired line revived after wall-clock rewind")
+	}
+}

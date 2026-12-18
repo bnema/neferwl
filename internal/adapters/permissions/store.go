@@ -72,8 +72,8 @@ func (p *Policy) equal(o *Policy) bool {
 	if p == nil || o == nil {
 		return p == o
 	}
-	return maps.EqualFunc(p.rules, o.rules, func(a, b rule) bool {
-		return a.caps == b.caps && a.until.Equal(b.until)
+	return maps.EqualFunc(p.rules, o.rules, func(a, b []rule) bool {
+		return slices.EqualFunc(a, b, func(a, b rule) bool { return a.caps == b.caps && a.until.Equal(b.until) })
 	})
 }
 
@@ -156,7 +156,7 @@ func (s *Store) Caps(peer ports.Peer) domain.Caps {
 		return 0
 	}
 	path := filepath.Clean(peer.Exe)
-	if r, ok := p.rules[path]; !ok || r.caps == 0 || !r.active(now) {
+	if !slices.ContainsFunc(p.rules[path], func(r rule) bool { return r.caps != 0 && r.active(now) }) {
 		return 0
 	}
 	// Listed and in force: the identity check refused. Say why, once.
@@ -203,27 +203,34 @@ func (s *Store) pruneLocked(p *Policy, now time.Time) (*Policy, []string) {
 	}
 	out := p
 	var expired []string
-	for exe, r := range p.rules {
-		if r.until.IsZero() || r.caps == 0 {
-			continue
-		}
-		key := grantEnd{exe, r.until.UTC()}
-		_, dead := s.expired[key]
-		if !dead && r.until.After(now) {
-			continue
-		}
-		if !dead {
-			if s.expired == nil {
-				s.expired = make(map[grantEnd]struct{})
+	for exe, lines := range p.rules {
+		copied := false
+		for i, r := range lines {
+			if r.until.IsZero() || r.caps == 0 {
+				continue
 			}
-			s.expired[key] = struct{}{}
-			expired = append(expired, exe)
+			key := grantEnd{exe, r.until.UTC()}
+			_, dead := s.expired[key]
+			if !dead && r.until.After(now) {
+				continue
+			}
+			if !dead {
+				if s.expired == nil {
+					s.expired = make(map[grantEnd]struct{})
+				}
+				s.expired[key] = struct{}{}
+				expired = append(expired, exe)
+			}
+			if out == p {
+				out = &Policy{rules: maps.Clone(p.rules)}
+			}
+			if !copied {
+				out.rules[exe] = slices.Clone(lines)
+				copied = true
+			}
+			r.caps = 0
+			out.rules[exe][i] = r
 		}
-		if out == p {
-			out = &Policy{rules: maps.Clone(p.rules)}
-		}
-		r.caps = 0
-		out.rules[exe] = r
 	}
 	return out, expired
 }
@@ -336,9 +343,11 @@ func (s *Store) checkExpiry() {
 func nextGrantEnd(p *Policy) time.Time {
 	var next time.Time
 	if p != nil {
-		for _, r := range p.rules {
-			if r.caps != 0 && !r.until.IsZero() && (next.IsZero() || r.until.Before(next)) {
-				next = r.until
+		for _, lines := range p.rules {
+			for _, r := range lines {
+				if r.caps != 0 && !r.until.IsZero() && (next.IsZero() || r.until.Before(next)) {
+					next = r.until
+				}
 			}
 		}
 	}

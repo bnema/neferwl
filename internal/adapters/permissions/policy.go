@@ -34,7 +34,7 @@ type rule struct {
 
 // Policy is an immutable grant table. A nil or zero Policy grants nothing.
 type Policy struct {
-	rules map[string]rule
+	rules map[string][]rule
 }
 
 // Entry is one rule of a policy, as listed to a user. A zero Until means the
@@ -57,23 +57,45 @@ func (r rule) active(now time.Time) bool {
 // stat'ed here, in the caller's namespace, on every call, and must have the
 // peer's device and inode. Nothing is cached.
 func (p *Policy) Caps(exe string, dev, ino uint64, now time.Time) domain.Caps {
-	if p == nil || exe == "" || (dev == 0 && ino == 0) || !filepath.IsAbs(exe) {
-		return 0
+	caps, _ := p.CapsUntil(exe, dev, ino, now)
+	return caps
+}
+
+// CapsUntil returns the active caps and the earliest expiry of an active
+// line granting any of those caps. A zero expiry means none expires.
+func (p *Policy) CapsUntil(exe string, dev, ino uint64, now time.Time) (domain.Caps, time.Time) {
+	if p == nil || !filepath.IsAbs(exe) || (dev == 0 && ino == 0) {
+		return 0, time.Time{}
 	}
 	path := filepath.Clean(exe)
-	r, ok := p.rules[path]
-	if !ok || !r.active(now) {
-		return 0
+	lines := p.rules[path]
+	if len(lines) == 0 {
+		return 0, time.Time{}
 	}
 	fi, err := os.Stat(path)
 	if err != nil {
-		return 0
+		return 0, time.Time{}
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || uint64(st.Dev) != dev || st.Ino != ino { //nolint:unconvert // Dev is not uint64 on every arch
-		return 0
+		return 0, time.Time{}
 	}
-	return r.caps
+	var caps domain.Caps
+	for _, r := range lines {
+		if r.active(now) {
+			caps |= r.caps
+		}
+	}
+	if caps&domain.CapAdmin == 0 {
+		caps &^= domain.CapInput
+	}
+	var next time.Time
+	for _, r := range lines {
+		if r.caps&caps != 0 && r.until.After(now) && !r.until.IsZero() && (next.IsZero() || r.until.Before(next)) {
+			next = r.until
+		}
+	}
+	return caps, next
 }
 
 // Allows reports whether the peer running exe with identity (dev, ino) holds
@@ -99,12 +121,14 @@ func (p *Policy) NextExpiry(now time.Time) (time.Time, bool) {
 	if p == nil {
 		return next, false
 	}
-	for _, r := range p.rules {
-		if r.until.IsZero() || !r.until.After(now) {
-			continue
-		}
-		if next.IsZero() || r.until.Before(next) {
-			next = r.until
+	for _, lines := range p.rules {
+		for _, r := range lines {
+			if r.until.IsZero() || !r.until.After(now) {
+				continue
+			}
+			if next.IsZero() || r.until.Before(next) {
+				next = r.until
+			}
 		}
 	}
 	return next, !next.IsZero()
@@ -116,10 +140,12 @@ func (p *Policy) Entries() []Entry {
 		return nil
 	}
 	out := make([]Entry, 0, len(p.rules))
-	for exe, r := range p.rules {
-		out = append(out, Entry{Exe: exe, Caps: r.caps, Until: r.until})
+	for exe, lines := range p.rules {
+		for _, r := range lines {
+			out = append(out, Entry{Exe: exe, Caps: r.caps, Until: r.until})
+		}
 	}
-	slices.SortFunc(out, func(a, b Entry) int { return strings.Compare(a.Exe, b.Exe) })
+	slices.SortStableFunc(out, func(a, b Entry) int { return strings.Compare(a.Exe, b.Exe) })
 	return out
 }
 
@@ -160,10 +186,10 @@ func (e *ParseError) Error() string {
 //     tokenised from the end: an optional last white-space separated field
 //     starting with `until=`, then the caps field; the path is the rest,
 //     trimmed, and may contain spaces;
-//   - caps are parsed by domain.ParseCaps (input requires admin);
+//   - input requires admin on at least one line for the same executable;
 //   - a relative, unclean or `/`-terminated path, a control character in the
 //     path, `*` anywhere in the path or caps, an unknown or empty cap, a bad
-//     until, a line without caps or an executable listed twice is an error.
+//     until, or a line without caps is an error.
 //
 // An expired line is valid and grants nothing. An error names its line; the
 // whole file is then invalid and the policy nil.
@@ -194,9 +220,11 @@ func policyScanner(data []byte) *bufio.Scanner {
 
 // parsePolicyBytes parses data already bounded by readPolicyBytes.
 func parsePolicyBytes(data []byte) (*Policy, error) {
-	p := &Policy{rules: map[string]rule{}}
+	p := &Policy{rules: map[string][]rule{}}
 	sc := policyScanner(data)
 	n := 0
+	firstInput := map[string]int{}
+	allCaps := map[string]domain.Caps{}
 	for sc.Scan() {
 		n++
 		raw := sc.Text()
@@ -208,10 +236,21 @@ func parsePolicyBytes(data []byte) (*Policy, error) {
 		if msg != "" {
 			return nil, &ParseError{Line: n, Text: clip(line), Msg: msg}
 		}
-		if _, dup := p.rules[path]; dup {
-			return nil, &ParseError{Line: n, Text: clip(line), Msg: "duplicate executable"}
+		if ru.caps&domain.CapInput != 0 && firstInput[path] == 0 {
+			firstInput[path] = n
 		}
-		p.rules[path] = ru
+		allCaps[path] |= ru.caps
+		p.rules[path] = append(p.rules[path], ru)
+	}
+	var firstBad int
+	var badPath string
+	for path, line := range firstInput {
+		if allCaps[path]&domain.CapAdmin == 0 && (firstBad == 0 || line < firstBad) {
+			firstBad, badPath = line, path
+		}
+	}
+	if firstBad != 0 {
+		return nil, &ParseError{Line: firstBad, Text: clip(badPath), Msg: "cap input requires admin"}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err
@@ -246,9 +285,13 @@ func parseLine(line string) (path string, r rule, msg string) {
 	if strings.Contains(last, "*") {
 		return "", rule{}, "wildcard not allowed"
 	}
-	caps, err := domain.ParseCaps(last)
+	// Parse the line's cap names independently of the input/admin dependency.
+	caps, err := domain.ParseCaps(last + ",admin")
 	if err != nil {
 		return "", rule{}, err.Error()
+	}
+	if !slices.ContainsFunc(strings.Split(last, ","), func(s string) bool { return strings.TrimSpace(s) == "admin" }) {
+		caps &^= domain.CapAdmin
 	}
 	r.caps = caps
 	return path, r, ""

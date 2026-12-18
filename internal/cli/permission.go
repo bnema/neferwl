@@ -242,20 +242,20 @@ func (p permCmd) edit(path string, fn func(*permissions.Rules) error) error {
 	return permissions.Edit(path, p.priv.FileOwner(), p.now, fn)
 }
 
-// ruleLine returns the line of exe in rs, or "".
-func ruleLine(rs *permissions.Rules, exe string) string {
+func ruleLines(rs *permissions.Rules, exe string) string {
+	var lines []string
 	for _, l := range rs.Lines {
-		if l.IsRule() && l.Exe == exe {
-			return displayPath(l.String())
+		if l.Exe == exe {
+			lines = append(lines, displayPath(l.String()))
 		}
 	}
-	return ""
+	return strings.Join(lines, "\n")
 }
 
 func (p permCmd) add(argv []string) error {
 	set, file := p.flags("add")
-	dur := set.Duration("for", 0, "Grant for this long (Go duration, e.g. 1h, 24h); 0 grants permanently. Never shortens a grant.")
-	if help, err := p.parse(set, "add [--for DURATION] [--file PATH] -- EXE CAPS", "Grant caps to an executable, or extend its grant.", argv); help || err != nil {
+	dur := set.Duration("for", 0, "Grant for this long (Go duration, e.g. 1h, 24h); 0 grants permanently; positive durations add a separate line.")
+	if help, err := p.parse(set, "add [--for DURATION] [--file PATH] -- EXE CAPS", "Grant caps to an executable, with a permanent or timed grant.", argv); help || err != nil {
 		return err
 	}
 	if set.NArg() != 2 {
@@ -280,7 +280,15 @@ func (p permCmd) add(argv []string) error {
 		if err := rs.Add(exe, caps, *dur, p.now); err != nil {
 			return err
 		}
-		line = ruleLine(rs, exe)
+		for _, l := range rs.Lines {
+			if l.Exe == exe && l.Until.IsZero() {
+				line = displayPath(l.String())
+				break
+			}
+		}
+		if *dur > 0 {
+			line = displayPath(rs.Lines[len(rs.Lines)-1].String())
+		}
 		return nil
 	})
 	var committed *permissions.ErrCommittedNotDurable
@@ -302,7 +310,7 @@ func (p permCmd) add(argv []string) error {
 
 func (p permCmd) rm(argv []string) error {
 	set, file := p.flags("rm")
-	if help, err := p.parse(set, "rm [--file PATH] -- EXE [CAPS]", "Revoke caps from an executable, or its whole line without CAPS.", argv); help || err != nil {
+	if help, err := p.parse(set, "rm [--file PATH] -- EXE [CAPS]", "Revoke caps from an executable, or all its grants without CAPS.", argv); help || err != nil {
 		return err
 	}
 	if set.NArg() != 1 && set.NArg() != 2 {
@@ -324,17 +332,18 @@ func (p permCmd) rm(argv []string) error {
 	}
 	var line string
 	err := p.edit(*file, func(rs *permissions.Rules) error {
-		if ruleLine(rs, exe) == "" {
+		if ruleLines(rs, exe) == "" {
 			return fmt.Errorf("%s is not listed in %s", displayPath(exe), *file)
 		}
-		changed, err := rs.Remove(exe, caps)
+		changed, err := rs.RemoveAt(exe, caps, p.now)
 		if err != nil {
 			return err
 		}
 		if !changed {
 			return fmt.Errorf("%s holds none of %s", displayPath(exe), strings.Join(caps.Names(), ","))
 		}
-		line = ruleLine(rs, exe)
+		rs.PruneExpired(p.now)
+		line = ruleLines(rs, exe)
 		return nil
 	})
 	var committed *permissions.ErrCommittedNotDurable
@@ -427,32 +436,40 @@ func checkPIDIdentity(requested, resolved int, exe peerexe.ExeFile) error {
 // holds c at now under pol, else the reason of the refusal. A zero identity
 // means the file now at exe, as for an EXE argument.
 func explain(pol *permissions.Policy, exe string, dev, ino uint64, c domain.Caps, now time.Time) error {
-	var entry *permissions.Entry
-	if filepath.IsAbs(exe) {
-		entries := pol.Entries()
-		for i := range entries {
-			if entries[i].Exe == filepath.Clean(exe) {
-				entry = &entries[i]
-			}
+	if !pol.Listed(exe) {
+		return denied("not listed: %s", displayPath(exe))
+	}
+	path := filepath.Clean(exe)
+	var all, active domain.Caps
+	var expired time.Time
+	for _, e := range pol.Entries() {
+		if e.Exe != path {
+			continue
+		}
+		all |= e.Caps
+		if e.Until.IsZero() || e.Until.After(now) {
+			active |= e.Caps
+		} else if e.Caps&c != 0 && e.Until.After(expired) {
+			expired = e.Until
 		}
 	}
 	switch {
-	case entry == nil:
-		return denied("not listed: %s", displayPath(exe))
-	case entry.Caps&c == 0:
-		return denied("cap not granted: %s holds %s", displayPath(entry.Exe), strings.Join(entry.Caps.Names(), ","))
-	case !entry.Until.IsZero() && !now.Before(entry.Until):
-		return denied("expired at %s", entry.Until.Format(time.RFC3339Nano))
+	case all&c == 0:
+		return denied("cap not granted: %s holds %s", displayPath(path), strings.Join(all.Names(), ","))
+	case active&c == 0:
+		return denied("expired at %s", expired.Format(time.RFC3339Nano))
+	case c == domain.CapInput && active&domain.CapAdmin == 0:
+		return denied("input requires active admin: %s", displayPath(path))
 	}
 	listed := "cannot be stat'ed"
-	if d, i, err := fileID(entry.Exe); err == nil {
+	if d, i, err := fileID(path); err == nil {
 		listed = fmt.Sprintf("is %d/%d", d, i)
 		if dev == 0 && ino == 0 {
 			dev, ino = d, i
 		}
 	}
 	if !pol.Allows(exe, dev, ino, c, now) {
-		return denied("identity mismatch (dev/ino): the process runs %d/%d, %s %s", dev, ino, displayPath(entry.Exe), listed)
+		return denied("identity mismatch (dev/ino): the process runs %d/%d, %s %s", dev, ino, displayPath(path), listed)
 	}
 	return nil
 }

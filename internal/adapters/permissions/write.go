@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,16 +94,6 @@ func formatRule(l Line) string {
 	return s
 }
 
-// find returns the index of the rule line of exe, or -1.
-func (rs *Rules) find(exe string) int {
-	for i, l := range rs.Lines {
-		if l.IsRule() && l.Exe == exe {
-			return i
-		}
-	}
-	return -1
-}
-
 // checkCaps rejects an empty set or unknown bits.
 func checkCaps(c domain.Caps) error {
 	if c == 0 {
@@ -126,12 +117,8 @@ func validLine(l Line) error {
 	return nil
 }
 
-// Add grants caps to exe, as a union with an existing line, or as a new line
-// appended at the end. dur == 0 makes the line permanent. dur > 0 never
-// shortens a grant: a permanent line stays permanent, a timed line keeps the
-// later of its expiry and now+dur, and a new line expires at now+dur. now+dur
-// retains nanosecond precision. The resulting line must be valid (input
-// requires admin); on error rs is unchanged.
+// Add prunes expired grants, then merges into a permanent line or appends
+// an independent timed line. On error rs is unchanged.
 func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.Time) error {
 	if err := ValidExe(exe); err != nil {
 		return err
@@ -142,70 +129,86 @@ func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.T
 	if dur < 0 {
 		return errors.New("permissions: negative duration")
 	}
-	var until time.Time
+	l := Line{Exe: exe, Caps: caps}
 	if dur > 0 {
-		until = now.Add(dur).UTC()
-		if until.IsZero() || !until.After(now) {
+		l.Until = now.Add(dur).UTC()
+		if l.Until.IsZero() || !l.Until.After(now) {
 			return errors.New("permissions: positive duration must yield a nonzero expiry after now")
 		}
 	}
-	i := rs.find(exe)
-	l := Line{Exe: exe}
-	if i >= 0 {
-		l = rs.Lines[i]
+	next := Rules{Lines: slices.Clone(rs.Lines)}
+	next.PruneExpired(now)
+	i := -1
+	if dur == 0 {
+		i = slices.IndexFunc(next.Lines, func(old Line) bool { return old.Exe == exe && old.Until.IsZero() })
 	}
-	permanent := i >= 0 && l.Until.IsZero()
-	l.Caps |= caps
-	switch {
-	case dur == 0:
-		l.Until = time.Time{}
-	case !permanent:
-		if l.Until.IsZero() || until.After(l.Until) {
-			l.Until = until
-		}
+	if i >= 0 {
+		l.Caps |= next.Lines[i].Caps
+		next.Lines[i] = l
+	} else {
+		next.Lines = append(next.Lines, l)
 	}
 	if err := validLine(l); err != nil {
 		return err
 	}
-	if i >= 0 {
-		rs.Lines[i] = l
-	} else {
-		rs.Lines = append(rs.Lines, l)
+	if next.inputWithoutAdmin(now) {
+		return errors.New("permissions: input requires admin in the active grants")
 	}
+	rs.Lines = next.Lines
 	return nil
 }
 
-// Remove revokes caps from exe; caps == 0 removes the whole line, as does
-// removing its last cap. Removing admin while input stays is an error. It
-// reports whether rs changed; on error rs is unchanged.
+// Remove revokes caps across all lines. A zero caps removes every line for exe.
 func (rs *Rules) Remove(exe string, caps domain.Caps) (bool, error) {
+	return rs.RemoveAt(exe, caps, time.Now())
+}
+
+// RemoveAt is Remove with an explicit edit time.
+func (rs *Rules) RemoveAt(exe string, caps domain.Caps, now time.Time) (bool, error) {
 	if err := ValidExe(exe); err != nil {
 		return false, err
 	}
 	if caps&^domain.CapsEvery != 0 {
 		return false, fmt.Errorf("permissions: unknown cap bits %#x", uint16(caps&^domain.CapsEvery))
 	}
-	i := rs.find(exe)
-	if i < 0 {
+	next := Rules{Lines: make([]Line, 0, len(rs.Lines))}
+	changed := false
+	for _, l := range rs.Lines {
+		if l.Exe == exe && (caps == 0 || l.Caps&caps != 0) {
+			changed = true
+			if caps == 0 {
+				continue
+			}
+			l.Caps &^= caps
+			if l.Caps == 0 {
+				continue
+			}
+		}
+		next.Lines = append(next.Lines, l)
+	}
+	if !changed {
 		return false, nil
 	}
-	l := rs.Lines[i]
-	if caps == 0 || l.Caps&^caps == 0 {
-		rs.Lines = append(rs.Lines[:i], rs.Lines[i+1:]...)
-		return true, nil
-	}
-	if l.Caps&caps == 0 {
-		return false, nil
-	}
-	l.Caps &^= caps
-	if l.Caps&domain.CapInput != 0 && l.Caps&domain.CapAdmin == 0 {
+	if next.inputWithoutAdmin(now) {
 		return false, errors.New("permissions: removing admin would leave input; remove input too")
 	}
-	if err := validLine(l); err != nil {
-		return false, err
-	}
-	rs.Lines[i] = l
+	rs.Lines = next.Lines
 	return true, nil
+}
+
+func (rs *Rules) inputWithoutAdmin(now time.Time) bool {
+	active := make(map[string]domain.Caps)
+	for _, l := range rs.Lines {
+		if l.IsRule() && (l.Until.IsZero() || l.Until.After(now)) {
+			active[l.Exe] |= l.Caps
+		}
+	}
+	for _, caps := range active {
+		if caps&domain.CapInput != 0 && caps&domain.CapAdmin == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // PruneExpired drops the rule lines expired at now and returns how many.
@@ -269,6 +272,9 @@ func Edit(path string, owner uint32, now time.Time, fn func(*Rules) error) error
 		return err
 	}
 	rs.PruneExpired(now)
+	if rs.inputWithoutAdmin(now) {
+		return errors.New("permissions: input requires admin in the active grants")
+	}
 	data := rs.Bytes()
 	if _, err := Parse(bytes.NewReader(data)); err != nil {
 		return fmt.Errorf("invalid edited permissions: %w", err)

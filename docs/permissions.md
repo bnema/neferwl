@@ -29,13 +29,15 @@ Sandboxed apps use the desktop portal for capture.
 /usr/bin/wtype keyboard until=2030-01-01T12:00:00Z
 ```
 
-- Use one entry per executable. Use the real path shown by `/proc/<pid>/exe`,
+- Several lines may grant caps to the same executable. Use the real path shown by `/proc/<pid>/exe`,
   not a symlink. A clean path starts at `/` and has no `.` or `..` segments,
   repeated slashes, trailing slash, or control characters. Spaces in the path
   are allowed. Wildcards are not allowed.
 - Separate caps with commas and no spaces. Unknown or empty caps are invalid.
   Blank lines and lines starting with `#` are ignored.
-- Without `until=`, the grant is permanent. An expired entry grants nothing.
+- Without `until=`, the line is permanent. The executable receives the union
+  of its unexpired lines. `input` is suppressed whenever that union lacks
+  `admin`, including when the last active `admin` line expires.
 - The file must be a regular file of at most 1 MiB. It and every parent
   directory must be root-owned and not symlinks. Group or world write access
   is forbidden, except on directories with the sticky bit set.
@@ -88,11 +90,16 @@ sudo neferwl permission rm -- /usr/bin/grim windows
 sudo neferwl permission rm -- /usr/bin/wtype
 ```
 
-`list` shows grants, expiry status, and warnings. `add` merges caps into the
-entry. The duration applies to the whole entry and never shortens a grant;
-omit `--for` for a permanent grant. `rm` revokes the named caps or removes the
-whole entry if you omit them. `why` explains the verdict for one cap and exits
-with status 0 only when allowed. Only `add` and `rm` require root.
+`list` shows one row per line, with expiry status and warnings. Omit `--for`
+or use `--for 0` to merge caps into a permanent line or create one. A positive
+Go duration (for example `--for 1h`) appends a separate timed line without
+changing other grants. Successful edits prune expired lines.
+
+`rm` revokes the named caps across every line for the executable and drops
+empty lines. Omit the caps to remove all its lines. An edit must not leave
+active `input` without active `admin`; remove `input` too if revoking the last
+active `admin` grant. `why` exits with status 0 only when the cap is allowed.
+Only `add` and `rm` require root.
 
 Edits write the policy with mode `0644` so the compositor and unprivileged
 `list` can read it. Executable paths and grants are visible to other local
