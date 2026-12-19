@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"bnema.dev/zerowrap"
+	"github.com/bnema/neferwl/internal/adapters/fdwait"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
@@ -1054,4 +1055,72 @@ func TestStoreKeepsWritePendingAcrossWatchReinstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, reloaded, "atomic replacement", func() bool { return s.Caps(peer(exe)) == domain.CapAct })
+}
+
+func TestStoreRecoversFromWatchIOFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		events           int16
+		pollErr, readErr error
+	}{
+		{name: "poll failure", pollErr: unix.EIO},
+		{name: "poll error event", events: unix.POLLERR | unix.POLLIN},
+		{name: "poll hangup", events: unix.POLLHUP},
+		{name: "poll invalid descriptor", events: unix.POLLNVAL},
+		{name: "read failure", events: unix.POLLIN, readErr: unix.EIO},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "permissions")
+			exe := realExe(t, dir, "app")
+			mustWrite(t, path, exe+" admin\n", 0o644)
+			synctest.Test(t, func(t *testing.T) {
+				var logs logBuf
+				clock := wallClock(t)
+				timer := portsmocks.NewMockTimer(t)
+				fire := make(chan time.Time, 1)
+				fire <- t0
+				timer.EXPECT().C().Return(fire).Once()
+				clock.EXPECT().NewTimer(mock.Anything).Return(timer).Once()
+				s := NewStoreOwnedBy(path, uid, clock, testLog(&logs))
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				watches := newMockwatchInstaller(t)
+				initial := watches.EXPECT().AddWatch(mock.Anything, dir, uint32(watchMask)).RunAndReturn(unix.InotifyAddWatch).Once()
+				watches.EXPECT().AddWatch(mock.Anything, dir, uint32(watchMask)).RunAndReturn(func(fd int, dir string, mask uint32) (int, error) {
+					if s.Policy() != nil {
+						t.Fatal("stale grants survived until watch reinstall")
+					}
+					return unix.InotifyAddWatch(fd, dir, mask)
+				}).NotBefore(initial).Once()
+				io := newMockwatchIO(t)
+				failure := io.EXPECT().Poll(mock.Anything, mock.Anything, 0).RunAndReturn(func(_ *fdwait.Poller, fds []unix.PollFd, _ int) (int, error) {
+					if s.Caps(peer(exe)) != domain.CapAdmin {
+						t.Fatal("missing startup grant")
+					}
+					fds[0].Revents = tc.events
+					return 1, tc.pollErr
+				}).Once()
+				if tc.readErr != nil {
+					io.EXPECT().Read(mock.Anything, mock.Anything).Return(-1, tc.readErr).Once()
+				}
+				reconcile := io.EXPECT().Poll(mock.Anything, mock.Anything, 0).Return(0, nil).NotBefore(failure).Once()
+				io.EXPECT().Poll(mock.Anything, mock.Anything, -1).RunAndReturn(func(_ *fdwait.Poller, _ []unix.PollFd, _ int) (int, error) {
+					cancel()
+					return 0, nil
+				}).NotBefore(reconcile).Once()
+				if err := s.watch(ctx, watches, io); err != nil {
+					t.Fatal(err)
+				}
+				if s.Caps(peer(exe)) != domain.CapAdmin {
+					t.Fatal("reinstalled watch did not reconcile the policy")
+				}
+				for _, want := range []string{`"level":"error"`, `"component":"permissions"`, "permissions watch I/O failed; retrying"} {
+					if !strings.Contains(logs.String(), want) {
+						t.Errorf("missing %q in logs: %s", want, logs.String())
+					}
+				}
+			})
+		})
+	}
 }

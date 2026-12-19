@@ -288,6 +288,11 @@ packages:
 
   github.com/bnema/neferwl/internal/adapters/permissions:
     interfaces:
+      watchIO:
+        config:
+          dir: internal/adapters/permissions
+          pkgname: permissions
+          filename: watch_io_mock_test.go
       watchInstaller:
         config:
           dir: internal/adapters/permissions

@@ -89,6 +89,9 @@ type Store struct {
 	// mu orders pointer swaps and guards tombstones and callbacks.
 	mu sync.Mutex
 	// expired remembers grants that must not revive after a clock correction.
+	// It keeps one entry per distinct executable and expiry seen expiring over
+	// the compositor lifetime, bounded by the maximum policy size times the
+	// number of policy versions loaded (including the initial load).
 	expired   map[grantEnd]struct{}
 	callbacks []func()
 	// rearm tells the expiry loop that a reload swapped the policy.
@@ -410,7 +413,7 @@ func (s *Store) Run(ctx context.Context) error {
 func (s *Store) run(ctx context.Context, watches watchInstaller) error {
 	var expiry sync.WaitGroup
 	expiry.Go(func() { s.expire(ctx) })
-	err := s.watch(ctx, watches)
+	err := s.watch(ctx, watches, inotifyIO{})
 	if err != nil && ctx.Err() == nil {
 		s.log.Warn().Err(err).Str("path", s.path).Msg("permissions watch failed, restart to apply file changes; grants still expire")
 	}
@@ -435,30 +438,65 @@ func (s *Store) untilMillis(t time.Time) int {
 	return max(0, int(t.Sub(s.clock.Now()).Milliseconds())+1)
 }
 
-func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
+// watchIO exposes only the operations whose failures require rebuilding the
+// inotify descriptor and its poller.
+type watchIO interface {
+	Poll(*fdwait.Poller, []unix.PollFd, int) (int, error)
+	Read(int, []byte) (int, error)
+}
+
+type inotifyIO struct{}
+
+func (inotifyIO) Poll(p *fdwait.Poller, fds []unix.PollFd, timeout int) (int, error) {
+	return p.Poll(fds, timeout)
+}
+
+func (inotifyIO) Read(fd int, buf []byte) (int, error) { return unix.Read(fd, buf) }
+
+func (s *Store) watch(ctx context.Context, watches watchInstaller, io watchIO) error {
+	writing := false
+	for ctx.Err() == nil {
+		restart, err := s.watchOnce(ctx, watches, io, &writing)
+		if !restart {
+			return err
+		}
+		s.invalidate()
+		s.log.Error().Err(err).Str("path", s.path).Msg("permissions watch I/O failed; retrying")
+		timer := s.clock.NewTimer(s.retryInterval)
+		select {
+		case <-timer.C():
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *Store) watchOnce(ctx context.Context, watches watchInstaller, io watchIO, writing *bool) (restart bool, err error) {
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { err = errors.Join(err, unix.Close(fd)) }()
 	waiter, err := fdwait.New()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { err = errors.Join(err, waiter.Close()) }()
 	waiter.StopOn(ctx)
 	if err := waiter.Pin(int32(fd)); err != nil {
-		return err
+		return false, err
 	}
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	dir, name := filepath.Dir(s.path), filepath.Base(s.path)
 	wd := -1
 	var retry time.Time
-	pending, quiet, writing := false, false, false
+	pending, quiet := false, false
 	buf := make([]byte, 4096)
 	for {
 		if ctx.Err() != nil {
-			return nil
+			return false, nil
 		}
 		if wd < 0 && (retry.IsZero() || !s.clock.Now().Before(retry)) {
 			retry = time.Time{}
@@ -470,16 +508,16 @@ func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
 				pending, quiet = true, true
 				// Losing the watch is not evidence that an in-place write
 				// finished. Only observed completion or absence clears it.
-				if writing {
+				if *writing {
 					if _, err := os.Lstat(s.path); errors.Is(err, fs.ErrNotExist) {
-						writing = false
+						*writing = false
 					}
 				}
 			case errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR):
 				s.invalidate()
 				retry = s.clock.Now().Add(s.retryInterval)
 			default:
-				return err
+				return false, err
 			}
 		}
 		// Sleep until an event, the shutdown, or the next deadline.
@@ -487,31 +525,40 @@ func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
 		if !retry.IsZero() {
 			timeout = s.untilMillis(retry)
 		}
-		if pending && !writing {
+		if pending && !*writing {
 			timeout = 0
 		}
 
 		fds[0].Revents = 0
-		if _, err := waiter.Poll(fds, timeout); err != nil {
-			if err == unix.EINTR {
+		if _, err := io.Poll(waiter, fds, timeout); err != nil {
+			if errors.Is(err, unix.EINTR) {
 				continue
 			}
-			return err
+			return true, fmt.Errorf("poll inotify: %w", err)
+		}
+		if events := fds[0].Revents & (unix.POLLERR | unix.POLLHUP | unix.POLLNVAL); events != 0 {
+			return true, fmt.Errorf("poll inotify: unexpected events %#x", events)
 		}
 		if fds[0].Revents&unix.POLLIN == 0 {
-			if pending && !writing {
+			if pending && !*writing {
 				s.reload(false, quiet)
 				pending = false
 			}
 			continue
 		}
 		for {
-			n, err := unix.Read(fd, buf)
-			if err == unix.EINTR {
+			n, err := io.Read(fd, buf)
+			if errors.Is(err, unix.EINTR) {
 				continue
 			}
-			if err != nil || n == 0 {
+			if errors.Is(err, unix.EAGAIN) {
 				break
+			}
+			if err != nil {
+				return true, fmt.Errorf("read inotify: %w", err)
+			}
+			if n == 0 {
+				return true, errors.New("read inotify: unexpected EOF")
 			}
 			for off := 0; off+unix.SizeofInotifyEvent <= n; {
 				ev := (*unix.InotifyEvent)(unsafe.Pointer(&buf[off]))
@@ -528,14 +575,14 @@ func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
 						wd, pending = -1, false
 					case writeStarted:
 						s.invalidate()
-						pending, writing = false, true
+						pending, *writing = false, true
 					case fileRemoved:
 						s.invalidate()
-						pending, writing = false, false
+						pending, *writing = false, false
 					case writeFinished:
-						pending, quiet, writing = true, false, false
+						pending, quiet, *writing = true, false, false
 					case attributesChanged:
-						if !writing {
+						if !*writing {
 							pending, quiet = true, false
 						}
 					}
