@@ -23,10 +23,7 @@ import (
 // which would grant every client every cap; headless keeps nil. Both report
 // their refusals on the session's denial channel.
 func TestControlOptionsForGrants(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "permissions")
-	if err := os.WriteFile(path, []byte("/usr/bin/neferwl read,act\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	path := writePermissions(t, permissionLine("/usr/bin/neferwl", domain.CapRead|domain.CapAct))
 	store := permissions.NewStoreOwnedBy(path, uint32(os.Getuid()), clock.System{}, zerowrap.Default())
 	if store.Policy() == nil {
 		t.Fatal("permissions file not loaded")
