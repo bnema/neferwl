@@ -1210,3 +1210,16 @@ func TestCaptureVerdictIgnoresUnrelatedExpiry(t *testing.T) {
 		t.Fatalf("unrelated expiry invalidated the capture grant: initial=%v cached=%v", granted, cached)
 	}
 }
+
+// The allow-all line grants every cap to an unlisted client.
+func TestPermissionAllowAllLine(t *testing.T) {
+	path := permFile(t, permissions.AllowAllLine+"\n")
+	store := permissions.NewStoreOwnedBy(path, uint32(os.Getuid()), clock.System{}, logging.For(t.Context(), "permissions"))
+	h, _ := authHarness(t, store, nil)
+	a := h.client(t)
+	req, ok := h.accepted(t, a.captureWlr(t))
+	if !ok {
+		t.Fatal("allow-all did not allow capture")
+	}
+	h.complete(t, req, 0)
+}
