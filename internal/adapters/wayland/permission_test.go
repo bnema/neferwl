@@ -1023,6 +1023,36 @@ func TestPermissionChangeRevokesEveryGate(t *testing.T) {
 	}
 }
 
+func TestPermissionsChangedEventFD(t *testing.T) {
+	fd, err := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := os.NewFile(uintptr(fd), "permissions wake eventfd")
+	defer func() { _ = f.Close() }()
+	raw, err := f.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out lockedBuffer
+	s := &Server{
+		permissionsWake: raw,
+		log:             zerowrap.New(zerowrap.Config{Level: "warn", Format: "json", Output: &out}).WithField("component", "wayland"),
+	}
+	s.permissionsWakeWrite = s.signalPermissionsWake
+	if allocs := testing.AllocsPerRun(100, s.PermissionsChanged); allocs != 0 {
+		t.Errorf("allocations per permission wake: %v, want 0", allocs)
+	}
+	s.permissionsWakeClosing.Store(true)
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.PermissionsChanged()
+	if got := out.String(); got != "" {
+		t.Errorf("permission wake logged an unexpected warning: %s", got)
+	}
+}
+
 //testpolicy:realtime a real eventfd wakes the libwayland display loop through kernel epoll
 func TestPermissionsChangedWake(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
