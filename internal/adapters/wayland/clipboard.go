@@ -471,6 +471,7 @@ func (s *Server) revalidateClipboard() {
 			if s.withdrawSelections(src) && src.alive() {
 				src.cancel()
 			}
+			src.mimes = nil
 		}
 	}
 }

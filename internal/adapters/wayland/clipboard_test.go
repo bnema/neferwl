@@ -503,10 +503,22 @@ func TestDataControlRevocationFinishes(t *testing.T) {
 	<-m.dev.offers
 	src := m.source(t)
 	roundtrip(t, m.c)
+	var retained *clipSource
+	onDisplay(t, s, func() {
+		for _, source := range s.controlSources {
+			retained = source
+		}
+		if len(s.controlSources) != 1 || retained.denied || len(retained.mimes) != 1 || retained.mimes[0] != "text/plain" {
+			t.Fatal("expected one authorized source retaining text/plain before revocation")
+		}
+	})
 
 	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod), true)
 	dispatchUntil(t, m.c, func() bool { return m.dev.finished > 0 })
 	onDisplay(t, s, func() {
+		if !retained.denied || retained.mimes != nil {
+			t.Errorf("revoked source: denied=%v, retained MIME types=%v", retained.denied, retained.mimes)
+		}
 		for _, d := range s.clipDevices {
 			if d.control {
 				t.Error("revoked device still tracked")
