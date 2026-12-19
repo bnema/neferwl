@@ -204,7 +204,7 @@ func TestRulesRoundTrip(t *testing.T) {
 
 func TestEditCreatesFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "permissions")
-	err := Edit(path, uid, t0, func(rs *Rules) error {
+	err := Edit(path, uid, t0, nil, func(rs *Rules) error {
 		return rs.Add("/usr/bin/grim", domain.CapCapture, time.Hour, t0)
 	})
 	if err != nil {
@@ -238,7 +238,7 @@ func TestEditUpdatesAndPrunes(t *testing.T) {
 	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := Edit(path, uid, t0, func(rs *Rules) error {
+	err := Edit(path, uid, t0, nil, func(rs *Rules) error {
 		return rs.Add("/a", domain.CapAct, 0, t0)
 	})
 	if err != nil {
@@ -262,7 +262,7 @@ func TestEditFnErrorLeavesOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	boom := errors.New("boom")
-	err := Edit(path, uid, t0, func(rs *Rules) error {
+	err := Edit(path, uid, t0, nil, func(rs *Rules) error {
 		_ = rs.Add("/b", domain.CapRead, 0, t0)
 		return boom
 	})
@@ -279,7 +279,7 @@ func TestEditInvalidFileNotOverwritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	err := Edit(path, uid, t0, func(*Rules) error { called = true; return nil })
+	err := Edit(path, uid, t0, nil, func(*Rules) error { called = true; return nil })
 	var pe *ParseError
 	if !errors.As(err, &pe) || pe.Line != 2 {
 		t.Fatalf("Edit err = %v, want ParseError line 2", err)
@@ -302,7 +302,7 @@ func TestEditRefusesSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	add := func(rs *Rules) error { return rs.Add("/b", domain.CapRead, 0, t0) }
-	if err := Edit(link, uid, t0, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if err := Edit(link, uid, t0, nil, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("Edit through file symlink err = %v", err)
 	}
 	assertUnchanged(t, real, in, 0o600)
@@ -315,7 +315,7 @@ func TestEditRefusesSymlinks(t *testing.T) {
 	if err := os.Symlink(sub, dirLink); err != nil {
 		t.Fatal(err)
 	}
-	if err := Edit(filepath.Join(dirLink, "permissions"), uid, t0, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if err := Edit(filepath.Join(dirLink, "permissions"), uid, t0, nil, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("Edit through dir symlink err = %v", err)
 	}
 	if entries, _ := os.ReadDir(sub); len(entries) != 0 {
@@ -362,7 +362,7 @@ func TestEditRejectsUntrustedPolicy(t *testing.T) {
 	if err := os.Chmod(path, 0o662); err != nil {
 		t.Fatal(err)
 	}
-	err := Edit(path, uid, t0, func(*Rules) error { t.Error("mutator called for an untrusted file"); return nil })
+	err := Edit(path, uid, t0, nil, func(*Rules) error { t.Error("mutator called for an untrusted file"); return nil })
 	if err == nil || !strings.Contains(err.Error(), "writable by group or others") || !strings.Contains(err.Error(), "fix its ownership/mode or move the file away") {
 		t.Fatalf("Edit: %v", err)
 	}
@@ -375,7 +375,7 @@ func TestEditRejectsUntrustedAncestorBeforeCreatingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := filepath.Join(dir, "missing")
-	err := Edit(filepath.Join(child, "permissions"), uid, t0, func(*Rules) error { t.Error("mutator called"); return nil })
+	err := Edit(filepath.Join(child, "permissions"), uid, t0, nil, func(*Rules) error { t.Error("mutator called"); return nil })
 	if err == nil || !strings.Contains(err.Error(), "writable by group or others") {
 		t.Fatalf("Edit: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestEditPinsDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	const filename = "permissions"
-	if err := Edit(filepath.Join(dir, filename), uid, t0, func(rs *Rules) error {
+	if err := Edit(filepath.Join(dir, filename), uid, t0, nil, func(rs *Rules) error {
 		if err := os.Rename(dir, moved); err != nil {
 			return err
 		}
@@ -416,7 +416,7 @@ func TestEditStableLock(t *testing.T) {
 		done := make(chan error, 2)
 		for _, exe := range []string{"/a", "/b"} {
 			go func() {
-				done <- Edit(path, uid, t0, func(rs *Rules) error {
+				done <- Edit(path, uid, t0, nil, func(rs *Rules) error {
 					fd, err := unix.Open(filepath.Join(dir, lockName), unix.O_RDONLY|unix.O_CLOEXEC, 0)
 					if err != nil {
 						return err
@@ -453,7 +453,7 @@ func TestWriteAtomicCommittedNotDurable(t *testing.T) {
 	}
 	defer func() { _ = unix.Close(fd) }()
 	const content = "/a read\n"
-	err = writeAtomic(fd, "permissions", uid, []byte(content))
+	err = writeAtomic(fd, "permissions", uid, []byte(content), nil)
 	var committed *ErrCommittedNotDurable
 	if !errors.As(err, &committed) || !errors.Is(err, unix.EBADF) {
 		t.Fatalf("writeAtomic: %v", err)
@@ -515,7 +515,7 @@ func TestEditRejectsInvalidOutput(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.original), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			err := Edit(path, uid, t0, func(rs *Rules) error { rs.Lines = append(rs.Lines, tc.line); return nil })
+			err := Edit(path, uid, t0, nil, func(rs *Rules) error { rs.Lines = append(rs.Lines, tc.line); return nil })
 			var pe *ParseError
 			if !errors.As(err, &pe) || !strings.Contains(pe.Msg, tc.wantErr) {
 				t.Fatalf("Edit: %v", err)
@@ -573,4 +573,44 @@ func TestRulesInputAcrossLines(t *testing.T) {
 	if err := expired.Add("/a", domain.CapInput, time.Hour, t0); err == nil {
 		t.Fatal("expired admin supported input grant")
 	}
+}
+
+func TestEditRechecksExpectedIdentityBeforeReplacement(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "permissions")
+	exe := filepath.Join(dir, "tool")
+	const original = "/a read\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(exe, &st); err != nil {
+		t.Fatal(err)
+	}
+	id := ExpectedIdentity{Path: exe, Dev: uint64(st.Dev), Ino: st.Ino} //nolint:unconvert // Dev is not uint64 on every arch
+	called := false
+	edit := func(rs *Rules) error {
+		called = true
+		// Keep the old inode alive so the replacement cannot reuse it.
+		if err := os.Rename(exe, exe+".old"); err != nil {
+			return err
+		}
+		if err := os.WriteFile(exe, nil, 0o755); err != nil {
+			return err
+		}
+		return rs.Add(exe, domain.CapCapture, 0, t0)
+	}
+	if err := Edit(path, uid, t0, &id, edit); !called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
+		t.Fatalf("Edit with changed identity: callback called=%v, err=%v", called, err)
+	}
+	assertUnchanged(t, path, original, 0o600)
+
+	called = false
+	if err := Edit(path, uid, t0, &id, edit); called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
+		t.Fatalf("Edit with initial mismatch: callback called=%v, err=%v", called, err)
+	}
+	assertUnchanged(t, path, original, 0o600)
 }

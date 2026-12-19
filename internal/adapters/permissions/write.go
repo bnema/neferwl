@@ -238,11 +238,33 @@ func (e *ErrCommittedNotDurable) Error() string {
 }
 func (e *ErrCommittedNotDurable) Unwrap() error { return e.Err }
 
+// ExpectedIdentity is the executable identity required at both edit and commit.
+// Stat follows symlinks, as it does when resolving a policy rule.
+type ExpectedIdentity struct {
+	Path     string
+	Dev, Ino uint64
+}
+
+func (id *ExpectedIdentity) verify() error {
+	if id == nil {
+		return nil
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(id.Path, &st); err != nil {
+		return fmt.Errorf("--expect-id: cannot verify executable %+q: %w", id.Path, err)
+	}
+	dev := uint64(st.Dev) //nolint:unconvert // Dev is not uint64 on every arch
+	if dev != id.Dev || st.Ino != id.Ino {
+		return fmt.Errorf("--expect-id: executable identity mismatch for %+q: expected %d:%d, found %d:%d", id.Path, id.Dev, id.Ino, dev, st.Ino)
+	}
+	return nil
+}
+
 // Edit checks the whole directory chain, creates a missing final directory,
 // and serializes the read–modify–replace transaction using a stable lock.
 // A missing policy is empty. The replacement is mode 0644. A failure before
 // rename leaves the original policy intact.
-func Edit(path string, owner uint32, now time.Time, fn func(*Rules) error) error {
+func Edit(path string, owner uint32, now time.Time, expected *ExpectedIdentity, fn func(*Rules) error) error {
 	path = filepath.Clean(path)
 	name := filepath.Base(path)
 	if !filepath.IsAbs(path) || path == "/" || name == lockName {
@@ -268,6 +290,9 @@ func Edit(path string, owner uint32, now time.Time, fn func(*Rules) error) error
 	if err != nil {
 		return err
 	}
+	if err := expected.verify(); err != nil {
+		return err
+	}
 	if err := fn(rs); err != nil {
 		return err
 	}
@@ -279,7 +304,7 @@ func Edit(path string, owner uint32, now time.Time, fn func(*Rules) error) error
 	if _, err := Parse(bytes.NewReader(data)); err != nil {
 		return fmt.Errorf("invalid edited permissions: %w", err)
 	}
-	return writeAtomic(dir, name, owner, data)
+	return writeAtomic(dir, name, owner, data, expected)
 }
 
 func lockPolicyDir(dir int, owner uint32) (int, error) {
@@ -326,7 +351,7 @@ func readRules(dir int, path string, owner uint32) (*Rules, error) {
 	return rs, nil
 }
 
-func writeAtomic(dir int, name string, owner uint32, data []byte) error {
+func writeAtomic(dir int, name string, owner uint32, data []byte, expected *ExpectedIdentity) error {
 	var fd int
 	var tmp string
 	for {
@@ -362,6 +387,9 @@ func writeAtomic(dir int, name string, owner uint32, data []byte) error {
 		return err
 	}
 	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := expected.verify(); err != nil {
 		return err
 	}
 	if err := unix.Renameat(dir, tmp, dir, name); err != nil {

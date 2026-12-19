@@ -238,8 +238,8 @@ func displayPath(path string) string {
 
 // edit applies fn to the permissions file at path, creating its directory
 // when missing.
-func (p permCmd) edit(path string, fn func(*permissions.Rules) error) error {
-	return permissions.Edit(path, p.priv.FileOwner(), p.now, fn)
+func (p permCmd) edit(path string, expected *permissions.ExpectedIdentity, fn func(*permissions.Rules) error) error {
+	return permissions.Edit(path, p.priv.FileOwner(), p.now, expected, fn)
 }
 
 func ruleLines(rs *permissions.Rules, exe string) string {
@@ -287,17 +287,12 @@ func (p permCmd) add(argv []string) error {
 	if err := p.needRoot("add", argv); err != nil {
 		return err
 	}
+	var expected *permissions.ExpectedIdentity
+	if expectID {
+		expected = &permissions.ExpectedIdentity{Path: exe, Dev: expectDev, Ino: expectIno}
+	}
 	var line string
-	err = p.edit(*file, func(rs *permissions.Rules) error {
-		if expectID {
-			dev, ino, err := fileID(exe)
-			if err != nil {
-				return fmt.Errorf("--expect-id: cannot verify executable %s: %s", displayPath(exe), displayPath(err.Error()))
-			}
-			if dev != expectDev || ino != expectIno {
-				return fmt.Errorf("--expect-id: executable identity mismatch for %s: expected %d:%d, found %d:%d", displayPath(exe), expectDev, expectIno, dev, ino)
-			}
-		}
+	err = p.edit(*file, expected, func(rs *permissions.Rules) error {
 		if err := rs.Add(exe, caps, *dur, p.now); err != nil {
 			return err
 		}
@@ -352,7 +347,7 @@ func (p permCmd) rm(argv []string) error {
 		return err
 	}
 	var line string
-	err := p.edit(*file, func(rs *permissions.Rules) error {
+	err := p.edit(*file, nil, func(rs *permissions.Rules) error {
 		if ruleLines(rs, exe) == "" {
 			return fmt.Errorf("%s is not listed in %s", displayPath(exe), *file)
 		}
