@@ -67,20 +67,15 @@ func (m *outputManager) finish() {
 		c.cancel()
 	}
 	clear(m.configurations)
-	for id, c := range m.s.outputReplies {
-		if c.manager == m {
-			delete(m.s.outputReplies, id)
-			c.cancel()
-		}
-	}
+	// Admitted configurations keep their reply until core completes them.
 	m.res.SendFinished()
 	m.res.Destroy()
 }
 
 // revalidateOutputManagers finishes the manager of every client that no
 // longer holds CapOutputs after a policy change, then removes it from
-// Server.outputManagers. Finishing cancels its outstanding configurations. Display goroutine
-// only (onPermissionWatch).
+// Server.outputManagers. Finishing cancels only unsubmitted configurations.
+// Display goroutine only (onPermissionWatch).
 func (s *Server) revalidateOutputManagers() {
 	s.outputManagers = slices.DeleteFunc(s.outputManagers, func(m *outputManager) bool {
 		if !m.res.Alive() {
@@ -257,8 +252,14 @@ func (s *Server) refreshOutputManagers() {
 	if s.managementSerial == 0 {
 		s.managementSerial++
 	}
-	for _, m := range s.outputManagers {
-		if m.stopped {
+	// Walk backwards because finish removes the manager through OnDestroy.
+	for i := len(s.outputManagers) - 1; i >= 0; i-- {
+		m := s.outputManagers[i]
+		if m.stopped || !m.res.Alive() {
+			continue
+		}
+		if !s.mayUseCached(m.res.Client(), domain.CapOutputs) {
+			m.finish()
 			continue
 		}
 		m.update()

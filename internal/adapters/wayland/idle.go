@@ -65,9 +65,7 @@ func (s *Server) revalidateOutputPowers() {
 			kept = append(kept, p)
 			continue
 		}
-		p.res.SendFailed()
-		p.res.OnDestroy = nil
-		p.output = ""
+		p.fail()
 	}
 	clear(s.powers[len(kept):])
 	s.powers = kept
@@ -262,6 +260,13 @@ func powerMode(on bool) uint32 {
 	return uint32(wlroutputpowermanagement.ZwlrOutputPowerV1ModeOff)
 }
 
+// fail makes the object inert; the caller removes it from the live list.
+func (p *outputPower) fail() {
+	p.res.SendFailed()
+	p.res.OnDestroy = nil
+	p.output = ""
+}
+
 // setOutputsOff applies core's power state: each object of an output
 // whose mode changed hears it; objects of gone outputs fail.
 func (s *Server) setOutputsOff(off map[string]bool) {
@@ -271,12 +276,13 @@ func (s *Server) setOutputsOff(off map[string]bool) {
 	}
 	kept := s.powers[:0]
 	for _, p := range s.powers {
-		if !names[p.output] {
+		if !p.res.Alive() {
+			continue
+		}
+		if !names[p.output] || !s.mayUseCached(p.res.Client(), domain.CapOutputs) {
 			// Failed objects are inert, even if an output of that name
 			// comes back.
-			p.res.SendFailed()
-			p.res.OnDestroy = nil
-			p.output = ""
+			p.fail()
 			continue
 		}
 		if off[p.output] != s.outputsOff[p.output] {
@@ -284,6 +290,7 @@ func (s *Server) setOutputsOff(off map[string]bool) {
 		}
 		kept = append(kept, p)
 	}
+	clear(s.powers[len(kept):])
 	s.powers = kept
 	s.outputsOff = off
 }

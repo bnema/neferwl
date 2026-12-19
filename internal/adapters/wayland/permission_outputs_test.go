@@ -2,6 +2,7 @@ package wayland
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -209,6 +210,116 @@ func TestPermissionOutputPowerSetMode(t *testing.T) {
 					t.Fatalf("unauthorized output power request: %v", ev)
 				}
 			}
+		})
+	}
+}
+
+func TestOutputNotificationsCheckCurrentPermission(t *testing.T) {
+	for _, shape := range []string{"policy swap", "grant expiry"} {
+		t.Run(shape, func(t *testing.T) {
+			until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+			grant := permStore(t, selfExe(t)+" outputs until="+until.Format(time.RFC3339)+"\n")
+			s, _, _, _, dir := contentServerWith(t, Options{Permissions: grant}, logging.For(context.Background(), "wayland"))
+			now := until.Add(-time.Minute)
+			clk := portsmocks.NewMockClock(t)
+			clk.EXPECT().Now().RunAndReturn(func() time.Time { return now }).Maybe()
+			var generation uint64
+			onDisplay(t, s, func() {
+				s.clock = clk
+				generation = s.permissionGeneration
+				s.setOutputHeads(testHead())
+			})
+			c := protocolClient(t, s, dir)
+			output := bindProtocol(t, c, "wl_output")
+			registerProtocol(t, c, output)
+			powerManager := bindProtocol(t, c, "zwlr_output_power_manager_v1")
+			p, e := getOutputPower(t, c, powerManager, output)
+			if e[0] != uint32(power.ZwlrOutputPowerV1EventMode) {
+				t.Fatalf("initial power event: %v", e)
+			}
+			g := outputManagementGate
+			m := bindGated(t, c, g)
+			if got := opcodes(m); !slices.Contains(got, g.announce) {
+				t.Fatalf("missing initial head: %v", got)
+			}
+			policy := grant.Policy()
+			if shape == "policy swap" {
+				setPermissions(t, s, permStore(t, ""), false)
+			}
+			onDisplay(t, s, func() {
+				if shape == "grant expiry" {
+					now = until.Add(time.Minute)
+				}
+				s.setOutputHeads(domain.OutputHeads{})
+				s.setOutputsOff(map[string]bool{testOutputs[0].Info.Name: true})
+				if s.permissionGeneration != generation || (shape == "grant expiry" && s.permissions.Policy() != policy) {
+					t.Error("did not exercise send-time revocation")
+				}
+			})
+			roundtrip(t, c)
+			if got := opcodes(m); !slices.Equal(got, []uint32{g.finished}) {
+				t.Errorf("manager events %v, want only finished", got)
+			}
+			if got := opcodes(p); !slices.Equal(got, []uint32{uint32(power.ZwlrOutputPowerV1EventFailed)}) {
+				t.Errorf("power events %v, want only failed", got)
+			}
+			if listedOn(t, s, g) != 0 || powersOf(t, s) != 0 {
+				t.Error("revoked output resources still tracked")
+			}
+		})
+	}
+}
+
+func TestOutputConfigurationReportsAdmittedResultAfterRevocation(t *testing.T) {
+	for _, result := range []struct {
+		name string
+		err  error
+		want uint32
+	}{
+		{"success", nil, wlr.ZwlrOutputConfigurationV1EventSucceeded},
+		{"failure", errors.New("apply failed"), wlr.ZwlrOutputConfigurationV1EventFailed},
+	} {
+		t.Run(result.name, func(t *testing.T) {
+			s, _, applies, replies, dir := outputTestServer(t)
+			onDisplay(t, s, func() { s.setOutputHeads(testHead()) })
+			c := protocolClient(t, s, dir)
+			g := outputManagementGate
+			m := bindGated(t, c, g)
+			var head, serial uint32
+			for len(m.events) > 0 {
+				e := <-m.events
+				switch e[0] {
+				case wlr.ZwlrOutputManagerV1EventHead:
+					head = e[1]
+				case wlr.ZwlrOutputManagerV1EventDone:
+					serial = e[1]
+				}
+			}
+			if head == 0 || serial == 0 {
+				t.Fatal("missing head or serial")
+			}
+			cfg, p := newEventProxy(c)
+			requestProtocol(t, c, m.ID(), wlr.ZwlrOutputManagerV1RequestCreateConfiguration, cfg, serial)
+			requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestDisableHead, head)
+			requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestApply)
+			roundtrip(t, c)
+			var request domain.OutputApply
+			select {
+			case request = <-applies:
+			default:
+				t.Fatal("configuration not submitted to core")
+			}
+			setPermissions(t, s, permStore(t, ""), true)
+			roundtrip(t, c)
+			if got := opcodes(m); !slices.Equal(got, []uint32{g.finished}) {
+				t.Fatalf("manager events %v, want only finished", got)
+			}
+			p.none(t, c)
+			replies <- domain.OutputApplied{ID: request.ID, Err: result.err}
+			if got := p.next(t, c)[0]; got != result.want {
+				t.Errorf("configuration event %d, want %d", got, result.want)
+			}
+			p.none(t, c)
 		})
 	}
 }
