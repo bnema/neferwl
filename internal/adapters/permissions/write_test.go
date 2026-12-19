@@ -603,13 +603,13 @@ func TestEditRechecksExpectedIdentityBeforeReplacement(t *testing.T) {
 		}
 		return rs.Add(exe, domain.CapCapture, 0, now)
 	}
-	if err := Edit(path, uid, editTestClock(t), &id, edit); !called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
+	if err := Edit(path, uid, editTestClock(t), []ExpectedIdentity{id}, edit); !called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
 		t.Fatalf("Edit with changed identity: callback called=%v, err=%v", called, err)
 	}
 	assertUnchanged(t, path, original, 0o600)
 
 	called = false
-	if err := Edit(path, uid, editTestClock(t), &id, edit); called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
+	if err := Edit(path, uid, editTestClock(t), []ExpectedIdentity{id}, edit); called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
 		t.Fatalf("Edit with initial mismatch: callback called=%v, err=%v", called, err)
 	}
 	assertUnchanged(t, path, original, 0o600)

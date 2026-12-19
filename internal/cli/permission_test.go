@@ -496,3 +496,41 @@ func TestPermissionAddExplicitPermanentDuration(t *testing.T) {
 		})
 	}
 }
+
+func TestPermissionAddSeveralExecutables(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, exe := range []string{a, b} {
+		if err := os.WriteFile(exe, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := func(exe string) string {
+		dev, ino, err := fileID(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%d:%d", dev, ino)
+	}
+	path := permFile(t, "/a read\n", 0o644)
+	root := asUser(t, 0)
+	code, out, errOut := runPermission(t, root, "add", "--file", path, "--expect-id", id(a), "--expect-id", id(a), "--", a, "capture", b, "keyboard")
+	if code != 1 || !strings.Contains(errOut, "executable identity mismatch") || readFile(t, path) != "/a read\n" {
+		t.Fatalf("mismatched second id: code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	code, out, errOut = runPermission(t, root, "add", "--file", path, "--expect-id", id(a), "--", a, "capture", b, "keyboard")
+	if code != 2 || !strings.Contains(errOut, "got 1 --expect-id for 2 executables") {
+		t.Fatalf("id count: code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	code, out, errOut = runPermission(t, root, "add", "--file", path, "--", a, "capture", b)
+	if code != 2 {
+		t.Fatalf("odd args: code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	code, out, errOut = runPermission(t, root, "add", "--file", path, "--expect-id", id(a), "--expect-id", id(b), "--", a, "capture", b, "keyboard")
+	if code != 0 || out != a+" capture\n"+b+" keyboard\n" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if got := readFile(t, path); !strings.Contains(got, a+" capture\n") || !strings.Contains(got, b+" keyboard\n") {
+		t.Fatalf("grants not written: %q", got)
+	}
+}

@@ -243,7 +243,7 @@ func displayPath(path string) string {
 
 // edit applies fn to the permissions file at path, creating its directory
 // when missing.
-func (p permCmd) edit(path string, expected *permissions.ExpectedIdentity, fn func(*permissions.Rules, time.Time) error) error {
+func (p permCmd) edit(path string, expected []permissions.ExpectedIdentity, fn func(*permissions.Rules, time.Time) error) error {
 	return permissions.Edit(path, p.priv.FileOwner(), p.clock, expected, fn)
 }
 
@@ -274,52 +274,70 @@ func (p permCmd) add(argv []string) error {
 		dur = d
 		return nil
 	})
-	var expectDev, expectIno uint64
-	var expectID bool
-	set.Func("expect-id", "Require the executable's device and inode to match DEV:INO (decimal).", func(value string) error {
+	type expectID struct{ dev, ino uint64 }
+	var ids []expectID
+	set.Func("expect-id", "Require the executable's device and inode to match DEV:INO (decimal); repeat it once per EXE, in order.", func(value string) error {
 		dev, ino, _ := strings.Cut(value, ":")
 		d, devErr := strconv.ParseUint(dev, 10, 64)
 		i, inoErr := strconv.ParseUint(ino, 10, 64)
 		if devErr != nil || inoErr != nil {
 			return errors.New("expected decimal DEV:INO")
 		}
-		expectDev, expectIno, expectID = d, i, true
+		ids = append(ids, expectID{d, i})
 		return nil
 	})
-	if help, err := p.parse(set, "add [--for DURATION] [--file PATH] [--expect-id DEV:INO] -- EXE CAPS", "Grant caps to an executable, with a permanent or timed grant.", argv); help || err != nil {
+	if help, err := p.parse(set, "add [--for DURATION] [--file PATH] [--expect-id DEV:INO]... -- EXE CAPS [EXE CAPS]...", "Grant caps to executables, with a permanent or timed grant.", argv); help || err != nil {
 		return err
 	}
-	if set.NArg() != 2 {
-		return usagef("expected -- EXE CAPS")
+	if set.NArg() == 0 || set.NArg()%2 != 0 {
+		return usagef("expected -- EXE CAPS [EXE CAPS]...")
 	}
-	exe := set.Arg(0)
-	if err := permissions.ValidExe(exe); err != nil {
-		return err
+	type grant struct {
+		exe  string
+		caps domain.Caps
 	}
-	caps, err := parseCapNames(set.Arg(1))
-	if err != nil {
-		return usageError{err}
+	var grants []grant
+	for i := 0; i < set.NArg(); i += 2 {
+		exe := set.Arg(i)
+		if err := permissions.ValidExe(exe); err != nil {
+			return err
+		}
+		caps, err := parseCapNames(set.Arg(i + 1))
+		if err != nil {
+			return usageError{err}
+		}
+		grants = append(grants, grant{exe, caps})
+	}
+	if len(ids) != 0 && len(ids) != len(grants) {
+		return usagef("got %d --expect-id for %d executables", len(ids), len(grants))
 	}
 	if err := p.needRoot("add", argv); err != nil {
 		return err
 	}
-	var expected *permissions.ExpectedIdentity
-	if expectID {
-		expected = &permissions.ExpectedIdentity{Path: exe, Dev: expectDev, Ino: expectIno}
+	var expected []permissions.ExpectedIdentity
+	for i, id := range ids {
+		expected = append(expected, permissions.ExpectedIdentity{Path: grants[i].exe, Dev: id.dev, Ino: id.ino})
 	}
-	var line string
-	err = p.edit(*file, expected, func(rs *permissions.Rules, now time.Time) error {
-		if err := rs.Add(exe, caps, dur, now); err != nil {
-			return err
-		}
-		for _, l := range rs.Lines {
-			if l.Exe == exe && l.Until.IsZero() {
-				line = displayPath(l.String())
-				break
+	lines := make([]string, len(grants))
+	err := p.edit(*file, expected, func(rs *permissions.Rules, now time.Time) error {
+		for i, g := range grants {
+			if err := rs.Add(g.exe, g.caps, dur, now); err != nil {
+				return err
+			}
+			if dur > 0 {
+				lines[i] = displayPath(rs.Lines[len(rs.Lines)-1].String())
 			}
 		}
 		if dur > 0 {
-			line = displayPath(rs.Lines[len(rs.Lines)-1].String())
+			return nil
+		}
+		for i, g := range grants {
+			for _, l := range rs.Lines {
+				if l.Exe == g.exe && l.Until.IsZero() {
+					lines[i] = displayPath(l.String())
+					break
+				}
+			}
 		}
 		return nil
 	})
@@ -331,11 +349,13 @@ func (p permCmd) add(argv []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintln(p.env.Stdout, line); err != nil {
-		return err
-	}
-	for _, msg := range p.exeWarnings(exe) {
-		p.warn("%s", msg)
+	for i, g := range grants {
+		if _, err := fmt.Fprintln(p.env.Stdout, lines[i]); err != nil {
+			return err
+		}
+		for _, msg := range p.exeWarnings(g.exe) {
+			p.warn("%s", msg)
+		}
 	}
 	return nil
 }

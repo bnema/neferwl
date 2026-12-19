@@ -254,10 +254,16 @@ type ExpectedIdentity struct {
 	Dev, Ino uint64
 }
 
-func (id *ExpectedIdentity) verify() error {
-	if id == nil {
-		return nil
+func verifyAll(ids []ExpectedIdentity) error {
+	for i := range ids {
+		if err := ids[i].verify(); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+func (id *ExpectedIdentity) verify() error {
 	var st unix.Stat_t
 	if err := unix.Stat(id.Path, &st); err != nil {
 		return fmt.Errorf("--expect-id: cannot verify executable %+q: %w", id.Path, err)
@@ -273,7 +279,7 @@ func (id *ExpectedIdentity) verify() error {
 // and serializes the read–modify–replace transaction using a stable lock.
 // A missing policy is empty. The replacement is mode 0644. A failure before
 // rename leaves the original policy intact.
-func Edit(path string, owner uint32, clock ports.Clock, expected *ExpectedIdentity, fn func(*Rules, time.Time) error) error {
+func Edit(path string, owner uint32, clock ports.Clock, expected []ExpectedIdentity, fn func(*Rules, time.Time) error) error {
 	path = filepath.Clean(path)
 	name := filepath.Base(path)
 	if !filepath.IsAbs(path) || path == "/" || name == lockName {
@@ -300,7 +306,7 @@ func Edit(path string, owner uint32, clock ports.Clock, expected *ExpectedIdenti
 	if err != nil {
 		return err
 	}
-	if err := expected.verify(); err != nil {
+	if err := verifyAll(expected); err != nil {
 		return err
 	}
 	if err := fn(rs, now); err != nil {
@@ -358,7 +364,7 @@ func readRules(dir int, path string, owner uint32) (*Rules, error) {
 	return rs, nil
 }
 
-func writeAtomic(dir int, name string, owner uint32, data []byte, expected *ExpectedIdentity) error {
+func writeAtomic(dir int, name string, owner uint32, data []byte, expected []ExpectedIdentity) error {
 	var fd int
 	var tmp string
 	for {
@@ -396,7 +402,7 @@ func writeAtomic(dir int, name string, owner uint32, data []byte, expected *Expe
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := expected.verify(); err != nil {
+	if err := verifyAll(expected); err != nil {
 		return err
 	}
 	if err := unix.Renameat(dir, tmp, dir, name); err != nil {
