@@ -793,3 +793,45 @@ func testInputMethodSendRevocation(t *testing.T, expire, keyFirst bool) {
 		}
 	})
 }
+
+func TestSetModifiersOverridesRevokedGrabResetBeforeClick(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t)
+	setPermissions(t, s, permStore(t, selfExe(t)+" input-method\n"), false)
+	ime := newIMEApp(t, s, dir)
+	app := newTextApp(t, s, events, commands, dir)
+	app.enable(t)
+	_, grab := ime.grab(t)
+	seat := bindVersion(t, app.c, "wl_seat", 8)
+	registerProtocol(t, app.c, seat)
+	pointer := &pressSerials{serials: make(chan uint32, 1)}
+	pointer.SetID(app.c.AllocateID())
+	registerWireProxy(app.c, pointer)
+	requestProtocol(t, app.c, seat, wayland.SeatRequestGetPointer, pointer.ID())
+	settle(t, app.c, ime.c)
+	if len(grab.take()) == 0 {
+		t.Fatal("IM did not establish a grab")
+	}
+
+	ime.log.take()
+
+	// Swap the policy without running the watcher, so SetModifiers is the
+	// first operation to revalidate the grab and restore the real mask.
+	setPermissions(t, s, permStore(t, ""), false)
+	app.keys.depress = nil
+	commands <- ports.PointerFocus{ID: app.window, X: 0.5, Y: 0.5}
+	commands <- ports.SetModifiers{ID: app.window, Mods: domain.ModCtrl}
+	commands <- ports.PointerButtonTo{ID: app.window, Button: 0x110, Pressed: true}
+	dispatchUntil(t, app.c, func() bool {
+		select {
+		case <-pointer.serials:
+			return true
+		default:
+			return false
+		}
+	})
+	if got := app.keys.depress; !slices.Equal(got, []uint32{0, xkbControl}) {
+		t.Fatalf("depressed modifiers at click: %v, want real mask followed by Ctrl override", got)
+	}
+	settle(t, ime.c)
+	expectEvents(t, "revoked IM", ime.log.take(), "unavailable")
+}

@@ -276,6 +276,8 @@ func (s *Server) setModifiers(c ports.SetModifiers) {
 		s.log.Debug().Uint64("id", uint64(c.ID)).Msg("ignored set modifiers")
 		return
 	}
+	// A revoked grab restores the real modifiers; send our override last.
+	g := s.grab()
 	s.useKeymap(nil)
 	s.serial++
 	if c.Restore {
@@ -290,7 +292,7 @@ func (s *Server) setModifiers(c ports.SetModifiers) {
 	for _, k := range keyboards {
 		k.SendModifiers(s.serial, m.Depressed, m.Latched, m.Locked, m.Group)
 	}
-	if g := s.grab(); g != nil {
+	if g != nil {
 		g.res.SendModifiers(s.serial, m.Depressed, m.Latched, m.Locked, m.Group)
 	}
 }
