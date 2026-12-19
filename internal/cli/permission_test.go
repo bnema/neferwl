@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -179,6 +180,46 @@ func TestPermissionAdd(t *testing.T) {
 	// The compositor's loader accepts the result.
 	if _, err := permissions.Load(path, testUID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPermissionAddExpectID(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(exe, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dev, ino, err := fileID(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("%d:%d", dev, ino)
+	for _, tc := range []struct {
+		name, exe, id, message string
+		code                   int
+	}{
+		{"match", exe, id, "", 0},
+		{"wrong device", exe, fmt.Sprintf("%d:%d", dev^1, ino), "executable identity mismatch", 1},
+		{"wrong inode", exe, fmt.Sprintf("%d:%d", dev, ino^1), "executable identity mismatch", 1},
+		{"missing", exe + "-missing", id, "cannot verify executable", 1},
+		{"malformed", exe, "1:2:3", "expected decimal DEV:INO", 2},
+		{"empty", exe, "", "expected decimal DEV:INO", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const original = "/a read\n"
+			path := permFile(t, original, 0o644)
+			code, out, errOut := runPermission(t, asUser(t, 0), "add", "--file", path, "--expect-id", tc.id, "--", tc.exe, "capture")
+			if code != tc.code || !strings.Contains(errOut, tc.message) {
+				t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
+			}
+			got := readFile(t, path)
+			if tc.code == 0 {
+				if !strings.Contains(got, exe+" capture\n") {
+					t.Errorf("grant not written: %q", got)
+				}
+			} else if out != "" || got != original {
+				t.Errorf("failed grant changed policy: stdout %q, file %q", out, got)
+			}
+		})
 	}
 }
 

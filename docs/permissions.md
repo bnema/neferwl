@@ -116,6 +116,7 @@ or use `--for 0` to merge caps into a permanent line or create one. A positive
 Go duration (for example `--for 1h`) appends a separate timed line without
 changing other grants. Successful edits prune expired lines across the file
 and validate the resulting policy before replacing it.
+Notification buttons pass `--expect-id DEV:INO` to `add`, which refuses the grant if the executable identity no longer matches.
 
 `rm` revokes the named caps across every line for the executable and drops
 empty lines. Omit the caps to remove all its lines. An edit must not leave

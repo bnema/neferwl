@@ -191,7 +191,7 @@ func TestPermissionPromptGrants(t *testing.T) {
 				h.deny(testExe, domain.CapCapture)
 				<-time.After(promptGroupWindow)
 				synctest.Wait()
-				grant := append(append([]string{"/usr/bin/neferwl", "permission", "add"}, tc.flags...), "--", testExe, "capture")
+				grant := append(append([]string{"/usr/bin/neferwl", "permission", "add"}, tc.flags...), "--expect-id", "1:2", "--", testExe, "capture")
 				assertCalls(t, h.stop(),
 					call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: screen capture.")},
 					call{testPkexec, grant},
@@ -304,8 +304,8 @@ func TestPermissionPromptTimeout(t *testing.T) {
 
 func TestPermissionPromptGrantFailures(t *testing.T) {
 	prompt := call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: screen capture.")}
-	grant := call{testPkexec, []string{"/usr/bin/neferwl", "permission", "add", "--", testExe, "capture"}}
-	fallback := call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + testExe + "' 'capture'")}
+	grant := call{testPkexec, []string{"/usr/bin/neferwl", "permission", "add", "--expect-id", "1:2", "--", testExe, "capture"}}
+	fallback := call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '" + testExe + "' 'capture'")}
 	for _, tc := range []struct {
 		name    string
 		code    int
@@ -476,7 +476,7 @@ func TestPermissionPromptTimedFallbackQuotesArgv(t *testing.T) {
 		assertCalls(t, h.stop(),
 			call{testNotifySend, promptArgv(`a '$(not-a-command);\\074&lt;&amp; (/usr/bin/a '$(not-a-command);\\074&lt;&amp;) was denied access to: screen capture.`)},
 			call{testNotifySend, plainArgv(`a '$(not-a-command);\\074&lt;&amp; (/usr/bin/a '$(not-a-command);\\074&lt;&amp;) was blocked.` + "\n" +
-				`Could not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '24h' '--' '/usr/bin/a '\\''$(not-a-command);\\074&lt;&amp;' 'capture'`)},
+				`Could not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '24h' '--expect-id' '1:2' '--' '/usr/bin/a '\\''$(not-a-command);\\074&lt;&amp;' 'capture'`)},
 		)
 	})
 }
@@ -535,8 +535,8 @@ func TestPermissionPromptGroupsDenials(t *testing.T) {
 		synctest.Wait()
 		assertCalls(t, h.stop(),
 			call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to:\n• screen capture\n• type as a virtual keyboard\nFor other denied permissions, run: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + testExe + "' 'input,admin'")},
-			call{testPkexec, []string{neferwlBin, "permission", "add", "--for", "1h", "--", testExe, "capture,keyboard"}},
-			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--' '" + testExe + "' 'capture,keyboard'")},
+			call{testPkexec, []string{neferwlBin, "permission", "add", "--for", "1h", "--expect-id", "1:2", "--", testExe, "capture,keyboard"}},
+			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--expect-id' '1:2' '--' '" + testExe + "' 'capture,keyboard'")},
 		)
 	})
 }

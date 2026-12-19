@@ -255,7 +255,19 @@ func ruleLines(rs *permissions.Rules, exe string) string {
 func (p permCmd) add(argv []string) error {
 	set, file := p.flags("add")
 	dur := set.Duration("for", 0, "Grant for this long (Go duration, e.g. 1h, 24h); 0 grants permanently; positive durations add a separate line.")
-	if help, err := p.parse(set, "add [--for DURATION] [--file PATH] -- EXE CAPS", "Grant caps to an executable, with a permanent or timed grant.", argv); help || err != nil {
+	var expectDev, expectIno uint64
+	var expectID bool
+	set.Func("expect-id", "Require the executable's device and inode to match DEV:INO (decimal).", func(value string) error {
+		dev, ino, _ := strings.Cut(value, ":")
+		d, devErr := strconv.ParseUint(dev, 10, 64)
+		i, inoErr := strconv.ParseUint(ino, 10, 64)
+		if devErr != nil || inoErr != nil {
+			return errors.New("expected decimal DEV:INO")
+		}
+		expectDev, expectIno, expectID = d, i, true
+		return nil
+	})
+	if help, err := p.parse(set, "add [--for DURATION] [--file PATH] [--expect-id DEV:INO] -- EXE CAPS", "Grant caps to an executable, with a permanent or timed grant.", argv); help || err != nil {
 		return err
 	}
 	if set.NArg() != 2 {
@@ -277,6 +289,15 @@ func (p permCmd) add(argv []string) error {
 	}
 	var line string
 	err = p.edit(*file, func(rs *permissions.Rules) error {
+		if expectID {
+			dev, ino, err := fileID(exe)
+			if err != nil {
+				return fmt.Errorf("--expect-id: cannot verify executable %s: %s", displayPath(exe), displayPath(err.Error()))
+			}
+			if dev != expectDev || ino != expectIno {
+				return fmt.Errorf("--expect-id: executable identity mismatch for %s: expected %d:%d, found %d:%d", displayPath(exe), expectDev, expectIno, dev, ino)
+			}
+		}
 		if err := rs.Add(exe, caps, *dur, p.now); err != nil {
 			return err
 		}

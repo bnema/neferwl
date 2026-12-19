@@ -440,10 +440,10 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 	}
 	manualHint := ""
 	if manual != "" {
-		manualHint = "\nFor other denied permissions, run: " + sudoHint(grantArgs(exe, manual, ""))
+		manualHint = "\nFor other denied permissions, run: " + sudoHint(grantArgs(group.key, manual, ""))
 	}
 	if grantable == 0 {
-		p.notify(ctx, log, security, notifySend, shown+" was blocked.\nRun: "+sudoHint(grantArgs(exe, manual, ""))+warning)
+		p.notify(ctx, log, security, notifySend, shown+" was blocked.\nRun: "+sudoHint(grantArgs(group.key, manual, ""))+warning)
 		return
 	}
 	desc := " " + descriptions[0] + "."
@@ -480,7 +480,7 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		log.Warn().Msg("permission prompt returned an unknown action")
 		return
 	}
-	args := grantArgs(exe, strings.Join(grantable.Names(), ","), action)
+	args := grantArgs(group.key, strings.Join(grantable.Names(), ","), action)
 	fallback := shown + " was blocked.\nCould not grant: run " + sudoHint(args) + warning
 	pkexec, err := p.runner.Resolve("pkexec")
 	if !p.admitted(security) || ctx.Err() != nil {
@@ -543,12 +543,15 @@ var notificationReplacer = strings.NewReplacer(`\`, `\\`, "&", "&amp;", "<", "&l
 // notificationEscape protects the body from both GLib's g_strcompress and markup interpretation.
 func notificationEscape(s string) string { return notificationReplacer.Replace(s) }
 
-func grantArgs(exe, caps, action string) []string {
+func grantArgs(key promptKey, caps, action string) []string {
 	args := []string{neferwlBin, "permission", "add"}
 	if action == "1h" || action == "24h" {
 		args = append(args, "--for", action)
 	}
-	return append(args, "--", exe, caps)
+	if action != "" {
+		args = append(args, "--expect-id", strconv.FormatUint(key.dev, 10)+":"+strconv.FormatUint(key.ino, 10))
+	}
+	return append(args, "--", key.exe, caps)
 }
 
 func shellQuote(arg string) string { return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'" }
