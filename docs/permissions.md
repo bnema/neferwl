@@ -45,7 +45,8 @@ Sandboxed apps use the desktop portal for capture.
   (`0001-01-01T00:00:00Z`) is invalid. The executable receives the union
   of its unexpired lines. `input` is suppressed whenever that union lacks
   `admin`, including when the last active `admin` line expires.
-- A non-empty file must end with a newline, so a truncated write is invalid.
+- A non-empty file must end with a newline: an unterminated last line
+  invalidates the file.
 - The file must be a regular file of at most 1 MiB. It and every parent
   directory must be root-owned and not symlinks. Group or world write access
   is forbidden, except on directories with the sticky bit set.
@@ -71,8 +72,10 @@ invalidates the entire file.
 
 ## Live reload and expiry
 
-Change the file only by atomic replacement: use `neferwl permission`, or
-`sudoedit` for a manual fix. As a precaution, an observed in-place write makes
+Change the file only by atomic replacement: use `neferwl permission`. For a
+manual fix, write a copy in `/etc/neferwl` and `mv` it over the file (a
+rename in the same directory). Editors such as `sudoedit` may rewrite the
+file in place. As a precaution, an observed in-place write makes
 the policy grant nothing until the file is closed or replaced. If the watched
 directory disappears or moves, or the watch fails, the policy grants nothing
 until NeferWL watches the configured path again and reloads it. If the watch
@@ -202,6 +205,7 @@ to `wl-paste`, the Wayland client.
 
 A broken permissions file does not lock you out. Layer-shell and session lock
 for regular clients, physical input, and terminals do not depend on it. Run
-`sudo neferwl permission list` to see the error, then use
-`sudoedit /etc/neferwl/permissions` to fix the entry. If the diagnostic names
-unsafe ownership or modes, correct those too.
+`sudo neferwl permission list` to see the error. `add` and `rm` refuse to
+edit an invalid file, so fix the entry in a copy and `mv` it over the file,
+as described in [Live reload and expiry](#live-reload-and-expiry). If the
+diagnostic names unsafe ownership or modes, correct those too.
