@@ -540,11 +540,17 @@ func (m controlManager) GetDataDevice(r *extdatacontrol.ExtDataControlManagerV1,
 		dev.finished = true
 		res.SendFinished()
 	}
+	var device *clipDevice
 	if !s.mayUse(r.Client(), domain.CapClipboard) {
-		finish()
-		return
+		// Silent until a grant, then it gets the selections.
+		dev.waiting = true
+		forget := s.deferGrant(r.Client(), domain.CapClipboard, func() {
+			dev.waiting = false
+			s.addClipDevice(device)
+		})
+		res.OnDestroy = func() { dev.dead = true; forget() }
 	}
-	s.addClipDevice(&clipDevice{client: r.Client(), control: true, kinds: [2]bool{true, true}, alive: res.Alive, finish: finish, offer: func(kind int, src *clipSource) {
+	device = &clipDevice{client: r.Client(), control: true, kinds: [2]bool{true, true}, alive: res.Alive, finish: finish, offer: func(kind int, src *clipSource) {
 		send := res.SendSelection
 		if kind == selPrimary {
 			send = res.SendPrimarySelection
@@ -562,7 +568,10 @@ func (m controlManager) GetDataDevice(r *extdatacontrol.ExtDataControlManagerV1,
 			offer.SendOffer(mime)
 		}
 		send(offer)
-	}})
+	}}
+	if !dev.waiting {
+		s.addClipDevice(device)
+	}
 }
 func (controlManager) Destroy(*extdatacontrol.ExtDataControlManagerV1) {}
 
@@ -583,6 +592,7 @@ func (controlSource) Destroy(*extdatacontrol.ExtDataControlSourceV1) {}
 type controlDevice struct {
 	server   *Server
 	finished bool
+	waiting  bool // refused at creation, until a grant (deferGrant)
 	dead     bool // Shared by all offers, which can outlive the device resource.
 }
 
@@ -597,7 +607,7 @@ func (d *controlDevice) SetPrimarySelection(r *extdatacontrol.ExtDataControlDevi
 // may be used once. A finished device sets nothing; a denied source is
 // cancelled instead of becoming the selection.
 func (d *controlDevice) set(r *extdatacontrol.ExtDataControlDeviceV1, kind int, res *extdatacontrol.ExtDataControlSourceV1) {
-	if d.dead || d.finished || !d.server.mayUseCached(r.Client(), domain.CapClipboard) {
+	if d.dead || d.finished || d.waiting || !d.server.mayUseCached(r.Client(), domain.CapClipboard) {
 		return
 	}
 	s := d.server
@@ -633,7 +643,7 @@ type controlOffer struct {
 
 // Receive reads only for a live, authorized device.
 func (o controlOffer) Receive(r *extdatacontrol.ExtDataControlOfferV1, mime string, fd int) {
-	if o.dev.dead || o.dev.finished || !o.server.mayUseCached(r.Client(), domain.CapClipboard) {
+	if o.dev.dead || o.dev.finished || o.dev.waiting || !o.server.mayUseCached(r.Client(), domain.CapClipboard) {
 		logging.CloseFD(o.server.log, fd, "clipboard pipe")
 		return
 	}

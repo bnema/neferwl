@@ -54,17 +54,22 @@ func registerExtForeignToplevel(d *server.Display, s *Server) error {
 			return
 		}
 		l.res = r
+		activate := func() {
+			if l.stopped {
+				return // the client stopped it while it waited
+			}
+			s.extToplevelLists = append(s.extToplevelLists, l)
+			r.OnDestroy = func() { s.extToplevelLists = removeItem(s.extToplevelLists, l) }
+			for _, id := range s.mappedToplevels() {
+				l.refresh(s.windows[id])
+			}
+		}
 		if !s.mayUse(c, domain.CapWindows) {
-			// Refused: finished at once, never listed, nothing announced.
-			// The client destroys the list.
-			l.Stop(r)
+			// Refused: silent and unlisted until a grant.
+			r.OnDestroy = s.deferGrant(c, domain.CapWindows, activate)
 			return
 		}
-		s.extToplevelLists = append(s.extToplevelLists, l)
-		r.OnDestroy = func() { s.extToplevelLists = removeItem(s.extToplevelLists, l) }
-		for _, id := range s.mappedToplevels() {
-			l.refresh(s.windows[id])
-		}
+		activate()
 	}); err != nil {
 		return err
 	}

@@ -22,6 +22,7 @@ type outputManager struct {
 	res     *wlr.ZwlrOutputManagerV1
 	heads   map[string]*managementHead
 	stopped bool
+	waiting bool // refused at bind, until a grant (deferGrant)
 	// Unsubmitted configurations. Submitted ones awaiting a result are in outputReplies.
 	configurations map[*outputConfiguration]struct{}
 	places         map[string]domain.OutputPlacement
@@ -39,18 +40,26 @@ func registerOutputManagement(d *server.Display, s *Server) error {
 			return
 		}
 		m.res = res
+		activate := func() {
+			if m.stopped {
+				return
+			}
+			s.outputManagers = append(s.outputManagers, m)
+			res.OnDestroy = func() { s.outputManagers = removeItem(s.outputManagers, m) }
+			for _, h := range s.outputHeads.Heads {
+				m.addHead(h)
+			}
+			m.update()
+			res.SendDone(s.managementSerial)
+		}
 		if !s.mayUse(c, domain.CapOutputs) {
-			// Refused: finished at once, never listed, no head.
-			m.finish()
+			// Refused: silent and unlisted until a grant. Its configurations
+			// are cancelled: it has seen no serial.
+			m.waiting = true
+			res.OnDestroy = s.deferGrant(c, domain.CapOutputs, func() { m.waiting = false; activate() })
 			return
 		}
-		s.outputManagers = append(s.outputManagers, m)
-		res.OnDestroy = func() { s.outputManagers = removeItem(s.outputManagers, m) }
-		for _, h := range s.outputHeads.Heads {
-			m.addHead(h)
-		}
-		m.update()
-		res.SendDone(s.managementSerial)
+		activate()
 	}); err != nil {
 		return err
 	}
@@ -110,7 +119,7 @@ func (m *outputManager) CreateConfiguration(r *wlr.ZwlrOutputManagerV1, id, seri
 			}
 		}
 	}
-	if serial != m.s.managementSerial {
+	if m.waiting || serial != m.s.managementSerial {
 		c.cancel()
 		return
 	}

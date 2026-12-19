@@ -195,6 +195,8 @@ type Server struct {
 	peer                   peerExe
 	peers                  map[server.Client]*peerID
 	permissionWatchers     []func()
+	pendingGrants          map[*pendingGrant]struct{} // refused objects waiting for a grant
+	quietDenials           bool                       // checks neither log nor report refusals
 	permissionGeneration   uint64
 	permissionPass         uint64          // nonzero while watchers are running
 	permissionTarget       server.Client   // zero for a policy-wide pass

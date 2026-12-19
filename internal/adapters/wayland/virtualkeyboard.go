@@ -30,10 +30,13 @@ type virtualKeyboard struct {
 	client server.Client
 	live   virtualKeyboards // the granted keyboards; k leaves it when revoked
 	inert  bool             // refused or revoked: every request is ignored
-	fd     int              // sealed copy of the client keymap, -1 before one
-	size   uint32
-	text   string          // the keymap, compared with the active one
-	mods   domain.ModState // last modifiers request, zero before one
+	// waiting: refused at creation, kept until a grant (deferGrant); it
+	// keeps its keymap so the first key after the grant has one.
+	waiting bool
+	fd      int // sealed copy of the client keymap, -1 before one
+	size    uint32
+	text    string          // the keymap, compared with the active one
+	mods    domain.ModState // last modifiers request, zero before one
 	// pressed are keys held on focus; a focus change releases them by leave.
 	pressed      map[uint32]bool
 	focus        domain.WindowID
@@ -78,19 +81,31 @@ func (m virtualKeyboardManager) CreateVirtualKeyboard(r *virtualkeyboard.ZwpVirt
 	if err != nil {
 		return
 	}
+	activate := func() {
+		k.inert, k.waiting = false, false
+		m.live[k] = struct{}{}
+		res.OnDestroy = func() {
+			if !k.inert { // a revoked keyboard was released already
+				delete(m.live, k)
+				k.release()
+			}
+		}
+		s.log.Info().Int("pid", c.PID()).Msg("virtual keyboard created")
+	}
 	if !s.mayUse(c, domain.CapKeyboard) {
-		k.inert = true
-		s.log.Debug().Int("pid", c.PID()).Msg("virtual keyboard inert: permission denied")
+		k.inert, k.waiting = true, true
+		forget := s.deferGrant(c, domain.CapKeyboard, activate)
+		res.OnDestroy = func() {
+			forget()
+			if k.fd >= 0 {
+				logging.CloseFD(s.log, k.fd, "virtual keymap")
+				k.fd = -1
+			}
+		}
+		s.log.Debug().Int("pid", c.PID()).Msg("virtual keyboard waiting: permission denied")
 		return
 	}
-	m.live[k] = struct{}{}
-	res.OnDestroy = func() {
-		if !k.inert { // a revoked keyboard was released already
-			delete(m.live, k)
-			k.release()
-		}
-	}
-	s.log.Info().Int("pid", c.PID()).Msg("virtual keyboard created")
+	activate()
 }
 
 // allowed reports whether k may act on a request: it is not inert and its
@@ -120,7 +135,7 @@ func (k *virtualKeyboard) revoke() {
 // Keymap copies the client keymap into a sealed memfd: other clients never
 // see the client's fd. An unreadable or malformed keymap is ignored.
 func (k *virtualKeyboard) Keymap(_ *virtualkeyboard.ZwpVirtualKeyboardV1, format uint32, fd int, size uint32) {
-	if !k.allowed() {
+	if !k.waiting && !k.allowed() {
 		logging.CloseFD(k.server.log, fd, "client keymap")
 		return
 	}

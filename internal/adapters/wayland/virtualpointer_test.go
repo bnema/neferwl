@@ -422,3 +422,17 @@ func TestVirtualPointerRequestRechecks(t *testing.T) {
 		t.Fatalf("event %+v, want only the release", got[0])
 	}
 }
+
+// A pointer created without CapPointer waits, then drives the seat once a
+// grant arrives, without reconnecting.
+func TestVirtualPointerWaitsForGrant(t *testing.T) {
+	s, events, _, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
+	c, p := virtualMover(t, s, dir, false)
+	requestProtocol(t, c, p, vpButton, uint32(1), btnLeftCode, uint32(1))
+	requestProtocol(t, c, p, vpFrame)
+	virtualEvents(t, s, c, events, 0)
+	swapPolicy(t, s, domain.CapPointer)
+	requestProtocol(t, c, p, vpButton, uint32(2), btnLeftCode, uint32(1))
+	requestProtocol(t, c, p, vpFrame)
+	virtualEvents(t, s, c, events, 1)
+}

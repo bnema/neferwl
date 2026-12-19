@@ -43,14 +43,17 @@ func registerWorkspaces(d *server.Display, s *Server) error {
 			return
 		}
 		m.res = r
+		activate := func() {
+			s.workspaceManagers = append(s.workspaceManagers, m)
+			r.OnDestroy = func() { s.workspaceManagers = removeItem(s.workspaceManagers, m) }
+			m.update(s.workspaceSnapshot)
+		}
 		if !s.mayUse(c, domain.CapWindows) {
-			// Refused: finished at once, never listed, nothing announced.
-			m.finish()
+			// Refused: silent and unlisted until a grant.
+			r.OnDestroy = s.deferGrant(c, domain.CapWindows, activate)
 			return
 		}
-		s.workspaceManagers = append(s.workspaceManagers, m)
-		r.OnDestroy = func() { s.workspaceManagers = removeItem(s.workspaceManagers, m) }
-		m.update(s.workspaceSnapshot)
+		activate()
 	}); err != nil {
 		return err
 	}

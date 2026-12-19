@@ -280,6 +280,9 @@ type refusalKey struct {
 
 // refuseOnce logs a refused cap once per client, cap, reason and executable.
 func (s *Server) refuseOnce(c server.Client, want domain.Caps, reason, exe string, pid int) {
+	if s.quietDenials {
+		return
+	}
 	id := s.peerEntry(c)
 	if len(id.refused) >= maxRefusalsLogged {
 		return
@@ -308,7 +311,7 @@ func (s *Server) refuseOnce(c server.Client, want domain.Caps, reason, exe strin
 // reportDenial offers one notification per cap under the current policy,
 // independently of log deduplication. A full channel drops the notification.
 func (s *Server) reportDenial(id *peerID, want domain.Caps, pol *permissions.Policy) {
-	if s.denials == nil || id.exe.Path == "" || (id.exe.Dev == 0 && id.exe.Ino == 0) {
+	if s.quietDenials || s.denials == nil || id.exe.Path == "" || (id.exe.Dev == 0 && id.exe.Ino == 0) {
 		return
 	}
 	if id.denialPolicy != pol {
@@ -345,5 +348,52 @@ func (s *Server) onPermissionsChanged() {
 	defer func() { s.permissionPass = 0 }()
 	for _, f := range s.permissionWatchers {
 		f()
+	}
+	s.activatePending()
+}
+
+// pendingGrant is an object refused at creation: it stays alive and silent,
+// and activate runs on the first policy change that grants cap to client.
+type pendingGrant struct {
+	client   server.Client
+	cap      domain.Caps
+	activate func()
+}
+
+// deferGrant keeps an object refused at creation until a policy change
+// grants want to c. Its requests must be ignored without a permission check
+// until then. The returned forget drops it; call it when the object dies.
+// Display goroutine only.
+func (s *Server) deferGrant(c server.Client, want domain.Caps, activate func()) (forget func()) {
+	g := &pendingGrant{client: c, cap: want, activate: activate}
+	if s.pendingGrants == nil {
+		s.pendingGrants = make(map[*pendingGrant]struct{})
+	}
+	s.pendingGrants[g] = struct{}{}
+	return func() { delete(s.pendingGrants, g) }
+}
+
+// activatePending activates the pending objects whose client now holds
+// their cap. The check is silent: a client still refused is not reported
+// again. A targeted pass (permissionTarget) leaves them alone, since it
+// answers yes for every other client.
+func (s *Server) activatePending() {
+	if len(s.pendingGrants) == 0 || s.permissionTarget != (server.Client{}) {
+		return
+	}
+	s.quietDenials = true
+	var ready []*pendingGrant
+	for g := range s.pendingGrants {
+		if s.mayUse(g.client, g.cap) {
+			ready = append(ready, g)
+		}
+	}
+	s.quietDenials = false
+	for _, g := range ready {
+		if _, ok := s.pendingGrants[g]; !ok {
+			continue // an earlier activation destroyed it
+		}
+		delete(s.pendingGrants, g)
+		g.activate()
 	}
 }

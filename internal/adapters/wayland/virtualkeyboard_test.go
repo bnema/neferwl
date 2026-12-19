@@ -555,3 +555,23 @@ func TestVirtualKeyboardRevokeDropsKeymapState(t *testing.T) {
 		t.Fatal("revoked keyboard retained keymap or pressed state")
 	}
 }
+
+// A keyboard created without CapKeyboard waits: it types nothing, keeps the
+// keymap it was sent, and types once a grant arrives, without reconnecting.
+func TestVirtualKeyboardWaitsForGrant(t *testing.T) {
+	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapCapture))
+	target, proxy := focusedTarget(t, s, events, commands, dir)
+	typer, kb := virtualTyper(t, s, dir)
+	sendVirtualKeymap(t, typer, kb, keymapText(t))
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), uint32(1))
+	roundtrip(t, typer, target)
+	if len(proxy.keys) != 0 {
+		t.Fatalf("waiting keyboard typed %v", proxy.keys)
+	}
+	swapPolicy(t, s, domain.CapKeyboard)
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(2), uint32(31), uint32(1))
+	roundtrip(t, typer, target)
+	if want := [][2]uint32{{31, 1}}; !slices.Equal(proxy.keys, want) {
+		t.Fatalf("granted keyboard keys %v, want %v", proxy.keys, want)
+	}
+}

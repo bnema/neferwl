@@ -216,23 +216,36 @@ func (m powerManager) GetOutputPower(r *wlroutputpowermanagement.ZwlrOutputPower
 		return
 	}
 	p.res = res
-	if o == nil || !s.mayUse(r.Client(), domain.CapOutputs) {
-		// Unplugged or unknown output, or a client without CapOutputs
-		// (mayUse, permission.go): the object is inert.
+	if o == nil {
+		// Unplugged or unknown output: the object is inert.
 		res.SendFailed()
 		return
 	}
-	p.output = o.name()
-	s.powers = append(s.powers, p)
-	res.OnDestroy = func() {
-		for i, x := range s.powers {
-			if x == p {
-				s.powers = append(s.powers[:i], s.powers[i+1:]...)
-				break
+	name := o.name()
+	activate := func() {
+		if s.outputByNameExact(name) == nil {
+			res.SendFailed() // the output went while it waited
+			return
+		}
+		p.output = name
+		s.powers = append(s.powers, p)
+		res.OnDestroy = func() {
+			for i, x := range s.powers {
+				if x == p {
+					s.powers = append(s.powers[:i], s.powers[i+1:]...)
+					break
+				}
 			}
 		}
+		res.SendMode(powerMode(!s.outputsOff[p.output]))
 	}
-	res.SendMode(powerMode(!s.outputsOff[p.output]))
+	if !s.mayUse(r.Client(), domain.CapOutputs) {
+		// A client without CapOutputs (mayUse, permission.go): silent
+		// and inert until a grant.
+		res.OnDestroy = s.deferGrant(r.Client(), domain.CapOutputs, activate)
+		return
+	}
+	activate()
 }
 
 type powerHandler struct {

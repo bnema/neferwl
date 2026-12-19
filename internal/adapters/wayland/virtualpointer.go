@@ -107,22 +107,27 @@ func (m virtualPointerManager) CreateVirtualPointerWithOutput(r *wlrvirtualpoint
 	if err != nil {
 		return
 	}
-	if !s.mayUse(r.Client(), domain.CapPointer) {
-		// Inert, without a protocol error.
+	c := r.Client()
+	activate := func() {
+		p.server, p.res, p.client, p.live = s, res, c, m.live
+		s.nextVirtualPointer++
+		p.device = virtualPointerDevices + s.nextVirtualPointer
+		p.generation = s.securityState().Generation
+		m.live[p] = struct{}{}
+		res.OnDestroy = func() {
+			delete(m.live, p)
+			p.release()
+		}
+		s.log.Info().Int("pid", c.PID()).Str("output", p.output).Msg("virtual pointer created")
+	}
+	if !s.mayUse(c, domain.CapPointer) {
+		// Inert (server nil), without a protocol error, until a grant.
 		p.server = nil
-		s.log.Debug().Int("pid", r.Client().PID()).Msg("virtual pointer inert: permission denied")
+		res.OnDestroy = s.deferGrant(c, domain.CapPointer, activate)
+		s.log.Debug().Int("pid", c.PID()).Msg("virtual pointer waiting: permission denied")
 		return
 	}
-	p.res, p.client, p.live = res, r.Client(), m.live
-	s.nextVirtualPointer++
-	p.device = virtualPointerDevices + s.nextVirtualPointer
-	p.generation = s.securityState().Generation
-	m.live[p] = struct{}{}
-	res.OnDestroy = func() {
-		delete(m.live, p)
-		p.release()
-	}
-	s.log.Info().Int("pid", r.Client().PID()).Str("output", p.output).Msg("virtual pointer created")
+	activate()
 }
 
 func (s *Server) securityState() domain.SecurityState {

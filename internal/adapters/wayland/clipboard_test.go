@@ -402,16 +402,16 @@ func (cc *controlClient) source(t *testing.T) *controlSourceEvents {
 	return src
 }
 
-// A device of a client without CapClipboard is finished at once and never
-// sees a selection; the grant applies to the client's next device.
+// A device of a client without CapClipboard stays silent and untracked; a
+// later grant activates it and gives it the selection, without a new device.
 func TestDataControlDeniedDevice(t *testing.T) {
 	denials := make(chan domain.PermissionDenial, 4)
 	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapInputMethod), func(s *Server) { s.denials = denials })
 	a := newClipClient(t, s, dir, events)
 	a.focus(t, commands)
 	m := newControlClient(t, s, dir)
-	if m.dev.finished != 1 {
-		t.Fatalf("denied device finished %d times", m.dev.finished)
+	if m.dev.finished != 0 {
+		t.Fatalf("waiting device finished %d times", m.dev.finished)
 	}
 	if d := drainDenials(denials); len(d) != 1 || d[0] != selfDenial(t, domain.CapClipboard) {
 		t.Fatalf("denials = %+v", d)
@@ -419,7 +419,7 @@ func TestDataControlDeniedDevice(t *testing.T) {
 	onDisplay(t, s, func() {
 		for _, d := range s.clipDevices {
 			if d.control {
-				t.Error("denied device tracked")
+				t.Error("waiting device tracked")
 			}
 		}
 	})
@@ -429,21 +429,20 @@ func TestDataControlDeniedDevice(t *testing.T) {
 	}
 	roundtrip(t, m.c)
 	if len(m.dev.offers) != 0 {
-		t.Fatalf("denied device got %d selections", len(m.dev.offers))
+		t.Fatalf("waiting device got %d selections", len(m.dev.offers))
+	}
+	// A policy change that still refuses keeps it waiting, without a new
+	// denial report.
+	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod|domain.CapCapture), true)
+	roundtrip(t, m.c)
+	if len(m.dev.offers) != 0 || len(drainDenials(denials)) != 0 {
+		t.Fatal("a refusing change activated or reported the waiting device")
 	}
 
 	setPermissions(t, s, allowAllForTest(t, domain.CapClipboard), true)
-	roundtrip(t, m.c)
-	if len(m.dev.offers) != 0 || m.dev.finished != 1 {
-		t.Fatal("the grant changed the denied device")
-	}
-	next := m.device(t)
-	if next.finished != 0 {
-		t.Fatal("device finished after the grant")
-	}
-	dispatchUntil(t, m.c, func() bool { return len(next.offers) > 0 })
-	if id := <-next.offers; id == 0 {
-		t.Fatal("allowed device did not get the selection")
+	dispatchUntil(t, m.c, func() bool { return len(m.dev.offers) > 0 })
+	if id := <-m.dev.offers; id == 0 || m.dev.finished != 0 {
+		t.Fatal("granted device did not get the selection")
 	}
 }
 

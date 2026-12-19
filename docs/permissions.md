@@ -191,8 +191,12 @@ the `sudo` command with the selected duration. You can also grant from a termina
 sudo neferwl permission add --for 1h -- /usr/bin/wtype keyboard
 ```
 
-After a grant, the client may need to reconnect or recreate its object. When
-a timed grant expires, the next denial is eligible to prompt again, subject
+An object refused at creation waits, silent, instead of failing: virtual
+keyboards and pointers, clipboard managers, window and workspace lists,
+output management and output power. A grant activates it at once, so a
+running program works without a restart. A keyboard keeps the keymap sent
+while it waited. A refused input method, capture session or data-control
+source still needs the program to try again. When a timed grant expires, the next denial is eligible to prompt again, subject
 to the same limits.
 
 ## Packaged defaults and common tools

@@ -36,8 +36,8 @@ func powersOf(t *testing.T, s *Server) int {
 }
 
 // zwlr_output_power_manager_v1 stays advertised to a client without
-// CapOutputs, but its power objects fail at once and are not tracked. A
-// grant applies to the next object; a revocation fails the live ones.
+// CapOutputs; its power objects stay silent and untracked until a grant,
+// which sends them the mode. A revocation fails the live ones.
 func TestPermissionOutputPower(t *testing.T) {
 	self := selfExe(t)
 	s, _, _, _, dir := contentServerWith(t, Options{Permissions: permStore(t, permLine(self, domain.CapCapture))}, logging.For(context.Background(), "wayland"))
@@ -48,19 +48,16 @@ func TestPermissionOutputPower(t *testing.T) {
 	registerProtocol(t, c, mgr)
 	modeEv, failed := uint32(power.ZwlrOutputPowerV1EventMode), uint32(power.ZwlrOutputPowerV1EventFailed)
 
-	denied, e := getOutputPower(t, c, mgr, output)
-	if e[0] != failed {
-		t.Fatalf("denied object got %v, want failed", e)
-	}
-	denied.none(t, c)
+	id, allowed := newEventProxy(c)
+	requestProtocol(t, c, mgr, power.ZwlrOutputPowerManagerV1RequestGetOutputPower, id, output)
+	allowed.none(t, c)
 	if n := powersOf(t, s); n != 0 {
-		t.Fatalf("denied object tracked: %d", n)
+		t.Fatalf("waiting object tracked: %d", n)
 	}
 
 	setPermissions(t, s, permStore(t, permLine(self, domain.CapOutputs)), true)
-	allowed, e := getOutputPower(t, c, mgr, output)
-	if e != [2]uint32{modeEv, uint32(power.ZwlrOutputPowerV1ModeOn)} {
-		t.Fatalf("allowed object got %v, want mode on", e)
+	if e := allowed.next(t, c); e != [2]uint32{modeEv, uint32(power.ZwlrOutputPowerV1ModeOn)} {
+		t.Fatalf("granted object got %v, want mode on", e)
 	}
 	if n := powersOf(t, s); n != 1 {
 		t.Fatalf("allowed object tracked %d times", n)
@@ -187,13 +184,12 @@ func TestPermissionOutputPowerSetMode(t *testing.T) {
 			registerProtocol(t, c, output)
 			mgr := bindProtocol(t, c, "zwlr_output_power_manager_v1")
 			registerProtocol(t, c, mgr)
-			p, e := getOutputPower(t, c, mgr, output)
-			want := uint32(power.ZwlrOutputPowerV1EventMode)
+			id, p := newEventProxy(c)
+			requestProtocol(t, c, mgr, power.ZwlrOutputPowerManagerV1RequestGetOutputPower, id, output)
 			if initial == deny {
-				want = uint32(power.ZwlrOutputPowerV1EventFailed)
-			}
-			if e[0] != want {
-				t.Fatalf("initial event %v, want opcode %d", e, want)
+				p.none(t, c) // waiting: silent
+			} else if e := p.next(t, c); e[0] != uint32(power.ZwlrOutputPowerV1EventMode) {
+				t.Fatalf("initial event %v, want mode", e)
 			}
 			if initial == grant {
 				notify := name == "revoked by watcher"

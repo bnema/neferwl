@@ -45,16 +45,19 @@ func registerForeignToplevel(d *server.Display, s *Server) error {
 			return
 		}
 		m.res = r
+		activate := func() {
+			s.toplevelManagers = append(s.toplevelManagers, m)
+			r.OnDestroy = func() { s.toplevelManagers = removeItem(s.toplevelManagers, m) }
+			for _, id := range s.mappedToplevels() {
+				m.refresh(s.windows[id])
+			}
+		}
 		if !s.mayUse(c, domain.CapWindows) {
-			// Refused: finished at once, never listed, nothing announced.
-			m.finish()
+			// Refused: silent and unlisted until a grant.
+			r.OnDestroy = s.deferGrant(c, domain.CapWindows, activate)
 			return
 		}
-		s.toplevelManagers = append(s.toplevelManagers, m)
-		r.OnDestroy = func() { s.toplevelManagers = removeItem(s.toplevelManagers, m) }
-		for _, id := range s.mappedToplevels() {
-			m.refresh(s.windows[id])
-		}
+		activate()
 	}); err != nil {
 		return err
 	}

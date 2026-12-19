@@ -118,9 +118,10 @@ func listedOn(t *testing.T, s *Server, g gatedManager) int {
 	return n
 }
 
-// A client without the cap still sees the global; its bind gets finished
-// and nothing else, and it is not listed. A client with it gets the
-// inventory, and loses it with the grant: finished, and unlisted.
+// A client without the cap still sees the global; its bind gets nothing and
+// is not listed until a grant, which sends it the inventory. A client with
+// the cap gets the inventory, and loses it with the grant: finished, and
+// unlisted.
 func TestPermissionGatedManagers(t *testing.T) {
 	self := selfExe(t)
 	for _, g := range gatedManagers {
@@ -131,8 +132,8 @@ func TestPermissionGatedManagers(t *testing.T) {
 					t.Fatalf("%s not advertised to a client without the cap", g.iface)
 				}
 				p := bindGated(t, c, g)
-				if got := opcodes(p); !slices.Equal(got, []uint32{g.finished}) {
-					t.Fatalf("denied bind got events %v, want only finished (%d)", got, g.finished)
+				if got := opcodes(p); len(got) != 0 {
+					t.Fatalf("denied bind got events %v, want none", got)
 				}
 				if n := listedOn(t, s, g); n != 0 {
 					t.Fatalf("denied manager listed: %d", n)
@@ -163,15 +164,17 @@ func TestPermissionGatedManagers(t *testing.T) {
 					t.Fatalf("revoked manager still listed: %d", n)
 				}
 			})
-			t.Run("grant applies on the next bind", func(t *testing.T) {
+			t.Run("grant activates the waiting bind", func(t *testing.T) {
 				s, c := gateServer(t, g, permLine(self, domain.CapCapture))
-				if got := opcodes(bindGated(t, c, g)); !slices.Equal(got, []uint32{g.finished}) {
+				p := bindGated(t, c, g)
+				if got := opcodes(p); len(got) != 0 {
 					t.Fatalf("denied bind got %v", got)
 				}
 				setPermissions(t, s, permStore(t, permLine(self, g.cap)), true)
-				got := opcodes(bindGated(t, c, g))
+				roundtripWithin(t, c, 2*time.Second)
+				got := opcodes(p)
 				if !slices.Contains(got, g.announce) || slices.Contains(got, g.finished) {
-					t.Fatalf("bind after the grant got %v", got)
+					t.Fatalf("waiting bind after the grant got %v", got)
 				}
 				if n := listedOn(t, s, g); n != 1 {
 					t.Fatalf("listed %d after the grant", n)
