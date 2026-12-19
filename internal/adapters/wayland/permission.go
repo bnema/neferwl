@@ -19,7 +19,8 @@ import (
 // frames, whatever their source, and the attach of a layer surface to a
 // capture exclusion. The same permissions file also gates the D-Bus
 // screencast callers (adapters/screencast) and the control socket.
-// In AllowAll mode, only the sandbox check applies and refusals are silent.
+// In AllowAll mode, capture protection and sandbox checks still apply;
+// refusals are silent.
 // Otherwise, in order:
 //
 //  1. CapCapture only: while the session is protected (ext-session-lock) no
@@ -78,14 +79,14 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 	if s.permissionTarget != (server.Client{}) && c != s.permissionTarget {
 		return true // Leave other clients' objects alone during targeted revocation.
 	}
+	if want == domain.CapCapture && s.protected() {
+		return false
+	}
 	if s.allowAll {
 		return s.sandboxed[c] == nil
 	}
 	if s.permissionTarget != (server.Client{}) {
 		return false // Its pinned identity has already been invalidated.
-	}
-	if want == domain.CapCapture && s.protected() {
-		return false
 	}
 	if s.sandboxed[c] != nil {
 		s.refuseOnce(c, want, "sandboxed client", "", 0)

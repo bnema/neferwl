@@ -63,8 +63,9 @@ type Options struct {
 	// executables (permission.go); nil grants nothing. The caller keeps it
 	// current (permissions.Store.Run).
 	Permissions *permissions.Store
-	// AllowAll skips permission checks in throwaway sessions. Sandboxed
-	// clients still cannot see or use privileged protocols.
+	// AllowAll skips permission-store checks in throwaway sessions. Sandboxed
+	// clients still cannot see or use privileged protocols, and protected
+	// sessions still refuse capture.
 	AllowAll bool
 	// Denials receives a refused cap of a known executable, once per client,
 	// never blocking (dropped when full); nil reports nothing.

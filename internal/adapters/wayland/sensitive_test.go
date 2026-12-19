@@ -284,6 +284,33 @@ func TestProtectedCapture(t *testing.T) {
 	receiveCapture(t, h.captures)
 }
 
+func TestProtectedCaptureAllowAll(t *testing.T) {
+	h := newCaptureHarnessWith(t, func(o *Options, _ *Channels) { o.AllowAll = true })
+	state := installSecurity(t, h.s)
+	cc := h.client(t)
+	source := cc.outputSource(t)
+	session, ev := cc.session(t, source)
+	constraints(t, cc, ev)
+	h.open(t)
+
+	// Change only the protection snapshot: the original session must still
+	// exist to exercise the permission check in GetExclusion.
+	protect(t, h.s, state, 1, true)
+	_, denied := cc.session(t, source)
+	if got := nextSession(t, cc, denied); got[0] != evStopped {
+		t.Errorf("protected AllowAll session: %v, want stopped", got)
+	}
+	_, msgs := cc.exclusion(t, session)
+	if m := waitMsg(t, cc.c, msgs); uint32(m.op) != imagecapture.NeferwlCaptureExclusionV1EventFailed || m.numbers[0] != int64(imagecapture.NeferwlCaptureExclusionV1FailureSessionStopped) {
+		t.Errorf("protected AllowAll exclusion: %+v, want session stopped", m)
+	}
+	onDisplay(t, h.s, func() {
+		if h.s.excl != nil {
+			t.Error("protected AllowAll exclusion occupied the slot")
+		}
+	})
+}
+
 // Engaging the lock ends every capture session and its exclusion and tells
 // core, so a session never outlives the lock and no hidden-workspace or
 // region session keeps rendering.
