@@ -351,8 +351,8 @@ func TestStoreKeepsGrantsDuringEdit(t *testing.T) {
 	case <-deadline:
 		t.Fatal("watch did not reconcile the initial policy")
 	}
-	if err := Edit(path, uid, t0, nil, func(rs *Rules) error {
-		return rs.Add(y.Exe, domain.CapAct, 0, t0)
+	if err := Edit(path, uid, editTestClock(t), nil, func(rs *Rules, now time.Time) error {
+		return rs.Add(y.Exe, domain.CapAct, 0, now)
 	}); err != nil {
 		t.Fatalf("Edit: %v", err)
 	}

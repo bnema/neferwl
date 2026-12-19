@@ -16,6 +16,7 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
 	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 )
 
 // testUID owns every permissions file the tests create, standing in for root.
@@ -430,7 +431,9 @@ func TestPermissionDisplayPath(t *testing.T) {
 func TestPermissionAddSubsecond(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "permissions")
 	var out bytes.Buffer
-	p := permCmd{env: Env{Stdout: &out, Stderr: io.Discard}, priv: asUser(t, 0), now: time.Date(2026, 12, 18, 12, 0, 0, 123000000, time.UTC)}
+	clock := portsmocks.NewMockClock(t)
+	clock.EXPECT().Now().Return(time.Date(2026, 12, 18, 12, 0, 0, 123000000, time.UTC)).Once()
+	p := permCmd{env: Env{Stdout: &out, Stderr: io.Discard}, priv: asUser(t, 0), clock: clock}
 	if err := p.add([]string{"--file", path, "--for", "1ns", "--", "/a", "read"}); err != nil {
 		t.Fatal(err)
 	}

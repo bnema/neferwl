@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bnema/neferwl/internal/domain"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"golang.org/x/sys/unix"
 )
 
@@ -204,8 +205,8 @@ func TestRulesRoundTrip(t *testing.T) {
 
 func TestEditCreatesFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "permissions")
-	err := Edit(path, uid, t0, nil, func(rs *Rules) error {
-		return rs.Add("/usr/bin/grim", domain.CapCapture, time.Hour, t0)
+	err := Edit(path, uid, editTestClock(t), nil, func(rs *Rules, now time.Time) error {
+		return rs.Add("/usr/bin/grim", domain.CapCapture, time.Hour, now)
 	})
 	if err != nil {
 		t.Fatalf("Edit: %v", err)
@@ -238,8 +239,8 @@ func TestEditUpdatesAndPrunes(t *testing.T) {
 	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := Edit(path, uid, t0, nil, func(rs *Rules) error {
-		return rs.Add("/a", domain.CapAct, 0, t0)
+	err := Edit(path, uid, editTestClock(t), nil, func(rs *Rules, now time.Time) error {
+		return rs.Add("/a", domain.CapAct, 0, now)
 	})
 	if err != nil {
 		t.Fatalf("Edit: %v", err)
@@ -262,8 +263,8 @@ func TestEditFnErrorLeavesOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	boom := errors.New("boom")
-	err := Edit(path, uid, t0, nil, func(rs *Rules) error {
-		_ = rs.Add("/b", domain.CapRead, 0, t0)
+	err := Edit(path, uid, editTestClock(t), nil, func(rs *Rules, now time.Time) error {
+		_ = rs.Add("/b", domain.CapRead, 0, now)
 		return boom
 	})
 	if !errors.Is(err, boom) {
@@ -279,7 +280,7 @@ func TestEditInvalidFileNotOverwritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	err := Edit(path, uid, t0, nil, func(*Rules) error { called = true; return nil })
+	err := Edit(path, uid, editTestClock(t), nil, func(*Rules, time.Time) error { called = true; return nil })
 	var pe *ParseError
 	if !errors.As(err, &pe) || pe.Line != 2 {
 		t.Fatalf("Edit err = %v, want ParseError line 2", err)
@@ -301,8 +302,8 @@ func TestEditRefusesSymlinks(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	add := func(rs *Rules) error { return rs.Add("/b", domain.CapRead, 0, t0) }
-	if err := Edit(link, uid, t0, nil, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	add := func(rs *Rules, now time.Time) error { return rs.Add("/b", domain.CapRead, 0, now) }
+	if err := Edit(link, uid, editTestClock(t), nil, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("Edit through file symlink err = %v", err)
 	}
 	assertUnchanged(t, real, in, 0o600)
@@ -315,7 +316,7 @@ func TestEditRefusesSymlinks(t *testing.T) {
 	if err := os.Symlink(sub, dirLink); err != nil {
 		t.Fatal(err)
 	}
-	if err := Edit(filepath.Join(dirLink, "permissions"), uid, t0, nil, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if err := Edit(filepath.Join(dirLink, "permissions"), uid, editTestClock(t), nil, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("Edit through dir symlink err = %v", err)
 	}
 	if entries, _ := os.ReadDir(sub); len(entries) != 0 {
@@ -362,7 +363,7 @@ func TestEditRejectsUntrustedPolicy(t *testing.T) {
 	if err := os.Chmod(path, 0o662); err != nil {
 		t.Fatal(err)
 	}
-	err := Edit(path, uid, t0, nil, func(*Rules) error { t.Error("mutator called for an untrusted file"); return nil })
+	err := Edit(path, uid, editTestClock(t), nil, func(*Rules, time.Time) error { t.Error("mutator called for an untrusted file"); return nil })
 	if err == nil || !strings.Contains(err.Error(), "writable by group or others") || !strings.Contains(err.Error(), "fix its ownership/mode or move the file away") {
 		t.Fatalf("Edit: %v", err)
 	}
@@ -375,7 +376,7 @@ func TestEditRejectsUntrustedAncestorBeforeCreatingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := filepath.Join(dir, "missing")
-	err := Edit(filepath.Join(child, "permissions"), uid, t0, nil, func(*Rules) error { t.Error("mutator called"); return nil })
+	err := Edit(filepath.Join(child, "permissions"), uid, editTestClock(t), nil, func(*Rules, time.Time) error { t.Error("mutator called"); return nil })
 	if err == nil || !strings.Contains(err.Error(), "writable by group or others") {
 		t.Fatalf("Edit: %v", err)
 	}
@@ -392,14 +393,14 @@ func TestEditPinsDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	const filename = "permissions"
-	if err := Edit(filepath.Join(dir, filename), uid, t0, nil, func(rs *Rules) error {
+	if err := Edit(filepath.Join(dir, filename), uid, editTestClock(t), nil, func(rs *Rules, now time.Time) error {
 		if err := os.Rename(dir, moved); err != nil {
 			return err
 		}
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			return err
 		}
-		return rs.Add("/a", domain.CapRead, 0, t0)
+		return rs.Add("/a", domain.CapRead, 0, now)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +417,7 @@ func TestEditStableLock(t *testing.T) {
 		done := make(chan error, 2)
 		for _, exe := range []string{"/a", "/b"} {
 			go func() {
-				done <- Edit(path, uid, t0, nil, func(rs *Rules) error {
+				done <- Edit(path, uid, editTestClock(t), nil, func(rs *Rules, now time.Time) error {
 					fd, err := unix.Open(filepath.Join(dir, lockName), unix.O_RDONLY|unix.O_CLOEXEC, 0)
 					if err != nil {
 						return err
@@ -425,7 +426,7 @@ func TestEditStableLock(t *testing.T) {
 					if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
 						t.Errorf("stable lock not held by editor: %v", err)
 					}
-					return rs.Add(exe, domain.CapRead, 0, t0)
+					return rs.Add(exe, domain.CapRead, 0, now)
 				})
 			}()
 		}
@@ -514,7 +515,7 @@ func TestEditRejectsInvalidOutput(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.original), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			err := Edit(path, uid, t0, nil, func(rs *Rules) error { rs.Lines = append(rs.Lines, tc.line); return nil })
+			err := Edit(path, uid, editTestClock(t), nil, func(rs *Rules, _ time.Time) error { rs.Lines = append(rs.Lines, tc.line); return nil })
 			var pe *ParseError
 			if !errors.As(err, &pe) || !strings.Contains(pe.Msg, tc.wantErr) {
 				t.Fatalf("Edit: %v", err)
@@ -591,7 +592,7 @@ func TestEditRechecksExpectedIdentityBeforeReplacement(t *testing.T) {
 	}
 	id := ExpectedIdentity{Path: exe, Dev: uint64(st.Dev), Ino: st.Ino} //nolint:unconvert // Dev is not uint64 on every arch
 	called := false
-	edit := func(rs *Rules) error {
+	edit := func(rs *Rules, now time.Time) error {
 		called = true
 		// Keep the old inode alive so the replacement cannot reuse it.
 		if err := os.Rename(exe, exe+".old"); err != nil {
@@ -600,16 +601,53 @@ func TestEditRechecksExpectedIdentityBeforeReplacement(t *testing.T) {
 		if err := os.WriteFile(exe, nil, 0o755); err != nil {
 			return err
 		}
-		return rs.Add(exe, domain.CapCapture, 0, t0)
+		return rs.Add(exe, domain.CapCapture, 0, now)
 	}
-	if err := Edit(path, uid, t0, &id, edit); !called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
+	if err := Edit(path, uid, editTestClock(t), &id, edit); !called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
 		t.Fatalf("Edit with changed identity: callback called=%v, err=%v", called, err)
 	}
 	assertUnchanged(t, path, original, 0o600)
 
 	called = false
-	if err := Edit(path, uid, t0, &id, edit); called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
+	if err := Edit(path, uid, editTestClock(t), &id, edit); called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
 		t.Fatalf("Edit with initial mismatch: callback called=%v, err=%v", called, err)
 	}
 	assertUnchanged(t, path, original, 0o600)
+}
+
+func editTestClock(t *testing.T) *portsmocks.MockClock {
+	t.Helper()
+	clock := portsmocks.NewMockClock(t)
+	clock.EXPECT().Now().Return(t0).Maybe()
+	return clock
+}
+
+func TestEditReadsTransactionTimeUnderLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "permissions")
+	mustWrite(t, path, "/old read until=2026-12-18T12:30:00Z\n", 0o644)
+	lockPath := filepath.Join(dir, lockName)
+	mustWrite(t, lockPath, "", 0o600)
+	fd, err := unix.Open(lockPath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	clock := portsmocks.NewMockClock(t)
+	clock.EXPECT().Now().RunAndReturn(func() time.Time {
+		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			_ = unix.Flock(fd, unix.LOCK_UN)
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			t.Fatalf("edit lock not held when clock was read: %v", err)
+		}
+		return t0.Add(time.Hour)
+	}).Once()
+	if err := Edit(path, uid, clock, nil, func(rs *Rules, now time.Time) error {
+		return rs.Add("/a", domain.CapRead, time.Hour, now)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertUnchanged(t, path, "/a read until=2026-12-18T14:00:00Z\n", 0o644)
 }

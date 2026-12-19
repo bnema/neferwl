@@ -17,9 +17,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	systemclock "github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/adapters/peerexe"
 	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
+	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"
 )
 
@@ -52,7 +54,7 @@ func newPermissionCmd(priv privilege) Command {
 		Summary: permissionSummary,
 		Setup: func(*flag.FlagSet) Runner {
 			return func(_ context.Context, env Env, args []string) error {
-				p := permCmd{env: env, priv: priv, now: time.Now()}
+				p := permCmd{env: env, priv: priv, clock: systemclock.System{}}
 				if len(args) == 0 {
 					return usagef("expected permission list|add|rm|why")
 				}
@@ -74,9 +76,9 @@ func newPermissionCmd(priv privilege) Command {
 
 // permCmd runs one permission verb.
 type permCmd struct {
-	env  Env
-	priv privilege
-	now  time.Time
+	env   Env
+	priv  privilege
+	clock ports.Clock
 }
 
 // flags returns the flag set of verb with its --file flag.
@@ -154,8 +156,9 @@ func (p permCmd) list(argv []string) error {
 		}
 	}
 	w := tabwriter.NewWriter(p.env.Stdout, 0, 4, 2, ' ', 0)
+	now := p.clock.Now()
 	for _, e := range entries {
-		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", displayPath(e.Exe), strings.Join(e.Caps.Names(), ","), status(e.Until, p.now)); err != nil {
+		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", displayPath(e.Exe), strings.Join(e.Caps.Names(), ","), status(e.Until, now)); err != nil {
 			return err
 		}
 	}
@@ -238,8 +241,8 @@ func displayPath(path string) string {
 
 // edit applies fn to the permissions file at path, creating its directory
 // when missing.
-func (p permCmd) edit(path string, expected *permissions.ExpectedIdentity, fn func(*permissions.Rules) error) error {
-	return permissions.Edit(path, p.priv.FileOwner(), p.now, expected, fn)
+func (p permCmd) edit(path string, expected *permissions.ExpectedIdentity, fn func(*permissions.Rules, time.Time) error) error {
+	return permissions.Edit(path, p.priv.FileOwner(), p.clock, expected, fn)
 }
 
 func ruleLines(rs *permissions.Rules, exe string) string {
@@ -303,8 +306,8 @@ func (p permCmd) add(argv []string) error {
 		expected = &permissions.ExpectedIdentity{Path: exe, Dev: expectDev, Ino: expectIno}
 	}
 	var line string
-	err = p.edit(*file, expected, func(rs *permissions.Rules) error {
-		if err := rs.Add(exe, caps, dur, p.now); err != nil {
+	err = p.edit(*file, expected, func(rs *permissions.Rules, now time.Time) error {
+		if err := rs.Add(exe, caps, dur, now); err != nil {
 			return err
 		}
 		for _, l := range rs.Lines {
@@ -358,18 +361,18 @@ func (p permCmd) rm(argv []string) error {
 		return err
 	}
 	var line string
-	err := p.edit(*file, nil, func(rs *permissions.Rules) error {
+	err := p.edit(*file, nil, func(rs *permissions.Rules, now time.Time) error {
 		if ruleLines(rs, exe) == "" {
 			return fmt.Errorf("%s is not listed in %s", displayPath(exe), *file)
 		}
-		changed, err := rs.RemoveAt(exe, caps, p.now)
+		changed, err := rs.RemoveAt(exe, caps, now)
 		if err != nil {
 			return err
 		}
 		if !changed {
 			return fmt.Errorf("%s holds none of %s", displayPath(exe), strings.Join(caps.Names(), ","))
 		}
-		rs.PruneExpired(p.now)
+		rs.PruneExpired(now)
 		line = ruleLines(rs, exe)
 		return nil
 	})
@@ -442,7 +445,7 @@ func (p permCmd) why(argv []string) error {
 		}
 		exe, dev, ino = ef.Path, ef.Dev, ef.Ino
 	}
-	if err := explain(pol, exe, dev, ino, c, p.now); err != nil {
+	if err := explain(pol, exe, dev, ino, c, p.clock.Now()); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(p.env.Stdout, "allowed: %s holds %s\n", displayPath(exe), capName)

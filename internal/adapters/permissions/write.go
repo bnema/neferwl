@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bnema/neferwl/internal/domain"
+	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"
 )
 
@@ -272,7 +273,7 @@ func (id *ExpectedIdentity) verify() error {
 // and serializes the read–modify–replace transaction using a stable lock.
 // A missing policy is empty. The replacement is mode 0644. A failure before
 // rename leaves the original policy intact.
-func Edit(path string, owner uint32, now time.Time, expected *ExpectedIdentity, fn func(*Rules) error) error {
+func Edit(path string, owner uint32, clock ports.Clock, expected *ExpectedIdentity, fn func(*Rules, time.Time) error) error {
 	path = filepath.Clean(path)
 	name := filepath.Base(path)
 	if !filepath.IsAbs(path) || path == "/" || name == lockName {
@@ -293,6 +294,7 @@ func Edit(path string, owner uint32, now time.Time, expected *ExpectedIdentity, 
 		return fmt.Errorf("lock %s: %w", lockName, err)
 	}
 	defer func() { _ = unix.Close(lock) }()
+	now := clock.Now()
 
 	rs, err := readRules(dir, path, owner)
 	if err != nil {
@@ -301,7 +303,7 @@ func Edit(path string, owner uint32, now time.Time, expected *ExpectedIdentity, 
 	if err := expected.verify(); err != nil {
 		return err
 	}
-	if err := fn(rs); err != nil {
+	if err := fn(rs, now); err != nil {
 		return err
 	}
 	rs.PruneExpired(now)
