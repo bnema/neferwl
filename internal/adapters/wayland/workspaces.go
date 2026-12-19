@@ -33,8 +33,8 @@ type workspaceHandle struct {
 
 // registerWorkspaces advertises ext-workspace to unsandboxed clients; only a
 // client holding CapWindows (mayUse, permission.go) gets a live manager: any
-// other one gets finished at bind and no group or workspace. A client whose
-// grant goes is finished (revalidateWorkspaceManagers).
+// other one waits, with no group or workspace, until a grant (deferGrant).
+// A client whose grant goes is finished (revalidateWorkspaceManagers).
 func registerWorkspaces(d *server.Display, s *Server) error {
 	if err := ext.NewExtWorkspaceManagerV1Global(d, 1, func(c server.Client, v, id uint32) {
 		m := &workspaceManager{s: s, groups: map[string]*workspaceGroup{}, handles: map[uint64]*workspaceHandle{}}
@@ -97,7 +97,9 @@ func (m *workspaceManager) mayEmit() bool {
 }
 
 func (m *workspaceManager) Commit(r *ext.ExtWorkspaceManagerV1) {
-	if !m.res.Alive() || m.s.protected() || !m.s.mayUseCached(r.Client(), domain.CapWindows) {
+	// Nothing to activate: no check, so a waiting manager, which has no
+	// handle to queue, stays silent.
+	if len(m.pending) == 0 || !m.res.Alive() || m.s.protected() || !m.s.mayUseCached(r.Client(), domain.CapWindows) {
 		m.pending = nil
 		return
 	}

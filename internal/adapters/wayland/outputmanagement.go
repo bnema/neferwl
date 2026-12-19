@@ -30,8 +30,9 @@ type outputManager struct {
 
 // registerOutputManagement advertises wlr-output-management to unsandboxed
 // clients; only a client holding CapOutputs (mayUse, permission.go) gets a
-// live manager: any other one gets finished at bind and no head. A client
-// whose grant goes is finished (revalidateOutputManagers).
+// live manager: any other one waits, with no head, until a grant
+// (deferGrant). A client whose grant goes is finished
+// (revalidateOutputManagers).
 func registerOutputManagement(d *server.Display, s *Server) error {
 	if err := wlr.NewZwlrOutputManagerV1Global(d, 4, func(c server.Client, v, id uint32) {
 		m := &outputManager{s: s, heads: map[string]*managementHead{}, places: map[string]domain.OutputPlacement{}}

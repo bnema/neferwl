@@ -15,8 +15,8 @@ import (
 // share with it, and ext_foreign_toplevel_image_capture_source_manager_v1
 // takes its handles (window capture, imagecopy.go). It follows the same
 // window state, session-protection and permission (CapWindows) rules as
-// wlr-foreign-toplevel: a refused client gets finished at bind and no
-// toplevel; a client whose grant goes is finished
+// wlr-foreign-toplevel: a refused client's list waits, with no toplevel,
+// until a grant (deferGrant); a client whose grant goes is finished
 // (revalidateExtToplevelLists).
 
 type extToplevelList struct {
@@ -25,6 +25,7 @@ type extToplevelList struct {
 	stopped bool
 	revoked bool
 	handles map[domain.WindowID]*extToplevelHandle
+	forget  func() // drops the waiting list's pending grant; nil once none
 }
 
 // extToplevelHandle is one window seen by one list, with what it was last
@@ -55,6 +56,7 @@ func registerExtForeignToplevel(d *server.Display, s *Server) error {
 		}
 		l.res = r
 		activate := func() {
+			l.forget = nil
 			if l.stopped {
 				return // the client stopped it while it waited
 			}
@@ -66,7 +68,8 @@ func registerExtForeignToplevel(d *server.Display, s *Server) error {
 		}
 		if !s.mayUse(c, domain.CapWindows) {
 			// Refused: silent and unlisted until a grant.
-			r.OnDestroy = s.deferGrant(c, domain.CapWindows, activate)
+			l.forget = s.deferGrant(c, domain.CapWindows, activate)
+			r.OnDestroy = func() { l.dropPending() }
 			return
 		}
 		activate()
@@ -123,7 +126,16 @@ func (l *extToplevelList) Stop(*ext.ExtForeignToplevelListV1) {
 		return
 	}
 	l.stopped = true
+	l.dropPending() // a stopped list never activates
 	l.res.SendFinished()
+}
+
+// dropPending forgets the waiting list's pending grant, if any.
+func (l *extToplevelList) dropPending() {
+	if l.forget != nil {
+		l.forget()
+		l.forget = nil
+	}
 }
 
 func (*extToplevelList) Destroy(*ext.ExtForeignToplevelListV1) {}

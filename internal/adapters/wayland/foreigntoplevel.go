@@ -16,8 +16,8 @@ import (
 // wlr-foreign-toplevel-management lists mapped toplevels for taskbars and
 // notification daemons (Dunst reads the fullscreen state). The global is
 // hidden from sandboxed clients; only a client holding CapWindows
-// (mayUse, permission.go) gets a live manager: any other one gets finished
-// at bind and sees nothing. A client whose grant goes is finished too
+// (mayUse, permission.go) gets a live manager: any other one waits, seeing
+// nothing, until a grant (deferGrant). A client whose grant goes is finished
 // (revalidateToplevelManagers). Requests reuse the messages of xdg-shell
 // and xdg-activation.
 

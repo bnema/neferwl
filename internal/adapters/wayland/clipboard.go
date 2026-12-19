@@ -526,8 +526,8 @@ func (m controlManager) CreateDataSource(r *extdatacontrol.ExtDataControlManager
 }
 
 // GetDataDevice makes a data-control device. One of a client without
-// CapClipboard is finished at once and never sees a selection; a grant given
-// later applies to the client's next device.
+// CapClipboard waits, seeing no selection and setting none, until a grant
+// (deferGrant).
 func (m controlManager) GetDataDevice(r *extdatacontrol.ExtDataControlManagerV1, id uint32, _ *wayland.Seat) {
 	s := m.server
 	dev := &controlDevice{server: s}
@@ -587,8 +587,9 @@ func (c controlSource) Offer(r *extdatacontrol.ExtDataControlSourceV1, mime stri
 }
 func (controlSource) Destroy(*extdatacontrol.ExtDataControlSourceV1) {}
 
-// controlDevice is a data-control device; finished once its client is
-// refused CapClipboard, after which its requests do nothing.
+// controlDevice is a data-control device. While waiting for a grant, or
+// once finished because its client lost CapClipboard, its requests do
+// nothing.
 type controlDevice struct {
 	server   *Server
 	finished bool

@@ -16,22 +16,31 @@ import (
 // maxVirtualKeymap bounds a keymap read from a virtual keyboard client.
 const maxVirtualKeymap = 1 << 20
 
+// Waiting keyboards hold their keymap text, never a memfd, within these
+// budgets: per client, and for all clients together.
+const (
+	maxHeldKeymapClient = maxVirtualKeymap
+	maxHeldKeymaps      = 4 * maxVirtualKeymap
+)
+
 // virtualKeyboard is a zwp_virtual_keyboard_v1 (wtype, dictation tools).
 // Its keys go to the focused client. The focused client's keyboards carry
 // the keymap of whichever keyboard typed last: a virtual key switches them
 // to the virtual keymap, the next real key or focus change switches back.
 //
-// The client must hold CapKeyboard (permission.go): a keyboard created
-// without it is inert, and one whose client loses it is revoked (its held
-// keys released) and inert from then on. An inert keyboard ignores every
-// request, without a protocol error.
+// The client must hold CapKeyboard (permission.go). A keyboard created
+// without it waits for a grant: it ignores every request but Keymap, whose
+// text it holds within a budget, and activates on the grant. One whose
+// client loses CapKeyboard is revoked (its held keys released) and inert
+// for the rest of its life. Neither sees a protocol error.
 type virtualKeyboard struct {
 	server *Server
 	client server.Client
 	live   virtualKeyboards // the granted keyboards; k leaves it when revoked
 	inert  bool             // refused or revoked: every request is ignored
 	// waiting: refused at creation, kept until a grant (deferGrant); it
-	// keeps its keymap so the first key after the grant has one.
+	// holds its keymap text (holdKeymap) so the first key after the grant
+	// has one.
 	waiting bool
 	fd      int // sealed copy of the client keymap, -1 before one
 	size    uint32
@@ -82,7 +91,18 @@ func (m virtualKeyboardManager) CreateVirtualKeyboard(r *virtualkeyboard.ZwpVirt
 		return
 	}
 	activate := func() {
+		text := k.text
+		k.dropHeldKeymap()
 		k.inert, k.waiting = false, false
+		// A release whose press came while it waited is dropped.
+		k.dropReleases = true
+		if text != "" {
+			if fd, size, err := keymapFile(text); err != nil {
+				s.log.Warn().Err(err).Msg("virtual keymap copy failed")
+			} else {
+				k.fd, k.size, k.text = fd, size, text
+			}
+		}
 		m.live[k] = struct{}{}
 		res.OnDestroy = func() {
 			if !k.inert { // a revoked keyboard was released already
@@ -97,10 +117,7 @@ func (m virtualKeyboardManager) CreateVirtualKeyboard(r *virtualkeyboard.ZwpVirt
 		forget := s.deferGrant(c, domain.CapKeyboard, activate)
 		res.OnDestroy = func() {
 			forget()
-			if k.fd >= 0 {
-				logging.CloseFD(s.log, k.fd, "virtual keymap")
-				k.fd = -1
-			}
+			k.dropHeldKeymap()
 		}
 		s.log.Debug().Int("pid", c.PID()).Msg("virtual keyboard waiting: permission denied")
 		return
@@ -142,6 +159,7 @@ func (k *virtualKeyboard) Keymap(_ *virtualkeyboard.ZwpVirtualKeyboardV1, format
 	if k.server.protected() {
 		logging.CloseFD(k.server.log, fd, "client keymap")
 		k.admitted() // discard held state and ownership without delivery
+		k.dropHeldKeymap()
 		if k.fd >= 0 {
 			logging.CloseFD(k.server.log, k.fd, "virtual keymap")
 		}
@@ -160,6 +178,10 @@ func (k *virtualKeyboard) Keymap(_ *virtualkeyboard.ZwpVirtualKeyboardV1, format
 		k.server.log.Debug().Int("maximum", from).Int("widened", minKeycodeMax).Msg("virtual keymap keycode range widened")
 		text = wide
 	}
+	if k.waiting {
+		k.holdKeymap(text)
+		return
+	}
 	copyFD, copySize, err := keymapFile(text)
 	if err != nil {
 		k.server.log.Warn().Err(err).Msg("virtual keymap copy failed")
@@ -175,6 +197,38 @@ func (k *virtualKeyboard) Keymap(_ *virtualkeyboard.ZwpVirtualKeyboardV1, format
 		// Clients must see the new layout before the next key.
 		s.sendKeymapAll(k.fd, k.size)
 	}
+}
+
+// holdKeymap keeps text as the keymap of waiting k, within the budgets: a
+// keymap over them is dropped and the previous one stays.
+func (k *virtualKeyboard) holdKeymap(text string) {
+	s := k.server
+	grow := len(text) - len(k.text)
+	if s.heldKeymap[k.client]+grow > maxHeldKeymapClient || s.heldKeymaps+grow > maxHeldKeymaps {
+		s.log.Debug().Int("pid", k.client.PID()).Msg("virtual keymap dropped: waiting keymaps over budget")
+		return
+	}
+	if s.heldKeymap == nil {
+		s.heldKeymap = make(map[server.Client]int)
+	}
+	s.heldKeymap[k.client] += grow
+	s.heldKeymaps += grow
+	k.text = text
+}
+
+// dropHeldKeymap gives back the budget of waiting k's keymap.
+func (k *virtualKeyboard) dropHeldKeymap() {
+	if !k.waiting || k.text == "" {
+		return
+	}
+	s := k.server
+	s.heldKeymaps -= len(k.text)
+	if n := s.heldKeymap[k.client] - len(k.text); n > 0 {
+		s.heldKeymap[k.client] = n
+	} else {
+		delete(s.heldKeymap, k.client)
+	}
+	k.text = ""
 }
 
 // readKeymap reads a NUL-terminated xkb keymap of size bytes from a

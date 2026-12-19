@@ -194,8 +194,9 @@ sudo neferwl permission add --for 1h -- /usr/bin/wtype keyboard
 An object refused at creation waits, silent, instead of failing: virtual
 keyboards and pointers, clipboard managers, window and workspace lists,
 output management and output power. A grant activates it at once, so a
-running program works without a restart. A keyboard keeps the keymap sent
-while it waited. A refused input method, capture session or data-control
+running program works without a restart. Requests sent while it waited
+are dropped, not replayed: the program sends new ones after the grant. A
+keyboard keeps the keymap sent while it waited. A refused input method, capture session or data-control
 source still needs the program to try again. When a timed grant expires, the next denial is eligible to prompt again, subject
 to the same limits.
 

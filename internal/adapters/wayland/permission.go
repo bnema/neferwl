@@ -99,7 +99,9 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 	now := s.clock.Now()
 	id := s.peers[c]
 	if s.permissionPass != 0 {
-		if id == nil || id.permissionPass != s.permissionPass {
+		// The pass shares one check per client, unless the policy changed
+		// or the grant expired since: then it checks again.
+		if id == nil || id.permissionPass != s.permissionPass || id.stale(pol, now) {
 			id = s.refreshVerdict(c, pol, now)
 			id.permissionPass = s.permissionPass
 		}
@@ -120,7 +122,9 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 		return false
 	}
 	if id.err != nil {
-		s.refuseOnce(c, want, "executable unknown: "+id.err.Error(), "", id.pid)
+		if !s.quietDenials { // spare the message on silent checks
+			s.refuseOnce(c, want, "executable unknown: "+id.err.Error(), "", id.pid)
+		}
 		return false
 	}
 	if id.changed {
@@ -156,6 +160,17 @@ func (s *Server) refreshVerdict(c server.Client, pol *permissions.Policy, now ti
 		id.verified = verdict{pol: pol, caps: caps, until: until, matched: matched}
 	}
 	return id
+}
+
+// stale reports whether id's verdict no longer holds: the policy in force is
+// another one, or its grant expired. Only a resolved, unchanged identity has
+// a verdict to go stale; the others keep the pass result.
+func (id *peerID) stale(pol *permissions.Policy, now time.Time) bool {
+	if pol == nil || id.err != nil || id.changed {
+		return false
+	}
+	v := &id.verified
+	return v.pol != pol || !v.until.IsZero() && !now.Before(v.until)
 }
 
 // verdict is the outcome of a client's latest full check: the caps it held
@@ -381,19 +396,17 @@ func (s *Server) activatePending() {
 	if len(s.pendingGrants) == 0 || s.permissionTarget != (server.Client{}) {
 		return
 	}
-	s.quietDenials = true
-	var ready []*pendingGrant
+	// Each object is checked right before it activates, so it never runs
+	// on a grant withdrawn or expired meanwhile. An activation that
+	// destroys another pending object removes it from the map, and range
+	// then skips it.
 	for g := range s.pendingGrants {
-		if s.mayUse(g.client, g.cap) {
-			ready = append(ready, g)
+		s.quietDenials = true
+		ok := s.mayUse(g.client, g.cap)
+		s.quietDenials = false
+		if ok {
+			delete(s.pendingGrants, g)
+			g.activate()
 		}
-	}
-	s.quietDenials = false
-	for _, g := range ready {
-		if _, ok := s.pendingGrants[g]; !ok {
-			continue // an earlier activation destroyed it
-		}
-		delete(s.pendingGrants, g)
-		g.activate()
 	}
 }

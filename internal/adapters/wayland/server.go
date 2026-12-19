@@ -205,6 +205,10 @@ type Server struct {
 	permissionsWakeClosing atomic.Bool
 	// noPidfdWarned: the missing SO_PEERPIDFD is logged once.
 	noPidfdWarned bool
+	// Keymap bytes held by waiting virtual keyboards, per client and in
+	// all (holdKeymap).
+	heldKeymap  map[server.Client]int
+	heldKeymaps int
 	// sandboxed are the clients that connected through a security context
 	// (securitycontext.go); display goroutine only. securityStop is
 	// written once at shutdown to end the listeners, securityWG waits for

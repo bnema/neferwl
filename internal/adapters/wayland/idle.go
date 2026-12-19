@@ -223,20 +223,15 @@ func (m powerManager) GetOutputPower(r *wlroutputpowermanagement.ZwlrOutputPower
 	}
 	name := o.name()
 	activate := func() {
-		if s.outputByNameExact(name) == nil {
-			res.SendFailed() // the output went while it waited
+		if s.outputByNameExact(name) != o {
+			// The output went while it waited, even if another of that
+			// name came: it fails as a failed object does.
+			res.SendFailed()
 			return
 		}
 		p.output = name
 		s.powers = append(s.powers, p)
-		res.OnDestroy = func() {
-			for i, x := range s.powers {
-				if x == p {
-					s.powers = append(s.powers[:i], s.powers[i+1:]...)
-					break
-				}
-			}
-		}
+		res.OnDestroy = func() { s.powers = removeItem(s.powers, p) }
 		res.SendMode(powerMode(!s.outputsOff[p.output]))
 	}
 	if !s.mayUse(r.Client(), domain.CapOutputs) {
