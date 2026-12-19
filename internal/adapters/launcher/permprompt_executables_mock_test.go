@@ -56,20 +56,20 @@ func (_mock *mockpromptExecutables) Identity(path string) (uint64, uint64, bool)
 	var r0 uint64
 	var r1 uint64
 	var r2 bool
-	if returnFunc, ok1 := ret.Get(0).(func(string) (uint64, uint64, bool)); ok1 {
+	if returnFunc, ok := ret.Get(0).(func(string) (uint64, uint64, bool)); ok {
 		return returnFunc(path)
 	}
-	if returnFunc, ok1 := ret.Get(0).(func(string) uint64); ok1 {
+	if returnFunc, ok := ret.Get(0).(func(string) uint64); ok {
 		r0 = returnFunc(path)
 	} else {
 		r0 = ret.Get(0).(uint64)
 	}
-	if returnFunc, ok1 := ret.Get(1).(func(string) uint64); ok1 {
+	if returnFunc, ok := ret.Get(1).(func(string) uint64); ok {
 		r1 = returnFunc(path)
 	} else {
 		r1 = ret.Get(1).(uint64)
 	}
-	if returnFunc, ok1 := ret.Get(2).(func(string) bool); ok1 {
+	if returnFunc, ok := ret.Get(2).(func(string) bool); ok {
 		r2 = returnFunc(path)
 	} else {
 		r2 = ret.Get(2).(bool)
