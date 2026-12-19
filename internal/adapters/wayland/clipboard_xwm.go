@@ -76,7 +76,7 @@ func (s *Server) exposeToX(kind int, src *clipSource) {
 // kind as mime, or -1.
 func (s *Server) xSelectionRead(kind int, mime string) int {
 	src := s.selections[kind]
-	if src == nil || src.x11 || s.protected() || !src.alive() || !slices.Contains(src.mimes, mime) {
+	if src == nil || src.x11 || s.protected() || !src.alive() || !s.mayTransferSelection(src) || !slices.Contains(src.mimes, mime) {
 		return -1
 	}
 	var p [2]int

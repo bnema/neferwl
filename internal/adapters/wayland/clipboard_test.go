@@ -10,6 +10,7 @@ import (
 	"github.com/bnema/go-wayland-bindings/server/primaryselection"
 	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"
 )
@@ -222,12 +223,14 @@ type controlEvents struct {
 	c      *wlturbo.Display
 	offers chan uint32
 	// finished counts finished events.
-	finished int
+	finished   int
+	dataOffers int
 }
 
 func (p *controlEvents) Dispatch(e *wlturbo.Event) {
 	switch e.Opcode {
 	case uint16(extdatacontrol.ExtDataControlDeviceV1EventDataOffer):
+		p.dataOffers++
 		registerOffer(p.c, e.Uint32())
 	case uint16(extdatacontrol.ExtDataControlDeviceV1EventSelection):
 		p.offers <- e.Uint32()
@@ -374,11 +377,13 @@ func (cc *controlClient) device(t *testing.T) *controlEvents {
 type controlSourceEvents struct {
 	wlturbo.BaseProxy
 	cancelled int
+	sends     int
 }
 
 func (p *controlSourceEvents) Dispatch(e *wlturbo.Event) {
 	switch e.Opcode {
 	case uint16(extdatacontrol.ExtDataControlSourceV1EventSend):
+		p.sends++
 		_ = e.String()
 		_ = unix.Close(int(e.Fd()))
 	case uint16(extdatacontrol.ExtDataControlSourceV1EventCancelled):
@@ -681,4 +686,113 @@ func TestDataControlRevalidationDropsDestroyedDevice(t *testing.T) {
 	}) {
 		t.Fatal("display stopped")
 	}
+}
+
+func TestDataControlSendsCheckCurrentPermission(t *testing.T) {
+	for _, shape := range []string{"policy swap", "grant expiry"} {
+		t.Run(shape, func(t *testing.T) {
+			for _, path := range []string{"announce", "source transfer", "X11 source transfer"} {
+				t.Run(path, func(t *testing.T) {
+					testDataControlSendRevocation(t, shape == "grant expiry", path)
+				})
+			}
+		})
+	}
+}
+
+func testDataControlSendRevocation(t *testing.T, expire bool, path string) {
+	t.Helper()
+	s, events, commands, dir := keyboardServer(t)
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	grant := permStore(t, selfExe(t)+" clipboard until="+until.Format(time.RFC3339)+"\n")
+	setPermissions(t, s, grant, false)
+	policy := grant.Policy()
+	clk := portsmocks.NewMockClock(t)
+	now := until.Add(-time.Minute)
+	clk.EXPECT().Now().RunAndReturn(func() time.Time { return now }).Maybe()
+	var generation uint64
+	onDisplay(t, s, func() {
+		s.clock = clk
+		generation = s.permissionGeneration
+	})
+	a := newClipClient(t, s, dir, events)
+	a.focus(t, commands)
+	m := newControlClient(t, s, dir)
+	if len(m.dev.offers) != 1 || <-m.dev.offers != 0 || m.dev.finished != 0 {
+		t.Fatal("control device did not receive initial empty selection")
+	}
+	revoke := func() {
+		if expire {
+			onDisplay(t, s, func() { now = until.Add(time.Minute) })
+		} else {
+			setPermissions(t, s, permStore(t, ""), false)
+		}
+	}
+
+	if path == "announce" {
+		revoke()
+		a.copy(t)
+		roundtrip(t, m.c)
+		if m.dev.finished != 1 || m.dev.dataOffers != 0 || len(m.dev.offers) != 0 {
+			t.Errorf("revoked device: finished=%d, data offers=%d, selections=%d", m.dev.finished, m.dev.dataOffers, len(m.dev.offers))
+		}
+	} else {
+		src := m.source(t)
+		requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetSelection, src.ID())
+		roundtrip(t, m.c, a.c)
+		if len(a.device.offers) != 1 {
+			t.Fatal("no focused selection before revocation")
+		}
+		offer := <-a.device.offers
+		if offer == 0 {
+			t.Fatal("selection was empty before revocation")
+		}
+		revoke()
+		if path == "X11 source transfer" {
+			onDisplay(t, s, func() {
+				if fd := s.xSelectionRead(selClipboard, "text/plain"); fd >= 0 {
+					_ = unix.Close(fd)
+					t.Error("X11 read opened a revoked transfer")
+				}
+			})
+		} else {
+			var fds [2]int
+			if err := unix.Pipe2(fds[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(fds[0]) }()
+			err := wireRequest(a.c, offer, uint16(wayland.DataOfferRequestReceive), []int{fds[1]}, "text/plain")
+			_ = unix.Close(fds[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			roundtrip(t, a.c)
+			var b [1]byte
+			if n, err := unix.Read(fds[0], b[:]); n != 0 || err != nil {
+				t.Errorf("refused transfer pipe: read = %d, %v; want EOF", n, err)
+			}
+		}
+		roundtrip(t, m.c, a.c)
+		if src.sends != 0 || src.cancelled != 1 {
+			t.Errorf("revoked source: sends=%d, cancelled=%d", src.sends, src.cancelled)
+		}
+		if len(a.device.offers) != 1 || <-a.device.offers != 0 {
+			t.Error("focused selection was not withdrawn")
+		}
+	}
+	onDisplay(t, s, func() {
+		for _, d := range s.clipDevices {
+			if d.control {
+				t.Error("revoked control device still tracked")
+			}
+		}
+		for _, src := range s.controlSources {
+			if !src.denied || len(src.mimes) != 0 || s.selections[selClipboard] == src {
+				t.Error("revoked source was not made inert")
+			}
+		}
+		if s.permissionGeneration != generation || (expire && s.permissions.Policy() != policy) {
+			t.Error("test did not exercise revocation before the watcher")
+		}
+	})
 }

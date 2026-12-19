@@ -42,6 +42,8 @@ type clipSource struct {
 	used bool
 	// x11: the offer is an X client's selection (xSource), not a Wayland one.
 	x11 bool
+	// control sources require CapClipboard for every new transfer.
+	control bool
 	// denied: a data-control source whose client does not hold
 	// CapClipboard, or lost it; it never becomes a selection.
 	denied bool
@@ -156,10 +158,14 @@ func (s *Server) announce(kind int, want func(*clipDevice) bool) {
 		if !d.alive() {
 			continue
 		}
-		alive = append(alive, d)
 		if d.kinds[kind] && want(d) {
+			if d.control && !s.mayUseCached(d.client, domain.CapClipboard) {
+				s.finishClipDevice(d)
+				continue
+			}
 			d.offer(kind, src)
 		}
+		alive = append(alive, d)
 	}
 	clear(s.clipDevices[len(alive):])
 	s.clipDevices = alive
@@ -249,7 +255,7 @@ func (s *Server) setFocused(c server.Client, kind int, src *clipSource) {
 // are client-to-client: their already handed-off pipes cannot be revoked here.
 func (s *Server) receive(kind int, src *clipSource, mime string, fd int) {
 	defer logging.CloseFD(s.log, fd, "clipboard pipe")
-	if s.protected() || s.selections[kind] != src || !src.alive() {
+	if s.protected() || s.selections[kind] != src || !src.alive() || !s.mayTransferSelection(src) {
 		return
 	}
 	for _, m := range src.mimes {
@@ -457,8 +463,7 @@ func (s *Server) revalidateClipboard() {
 			continue
 		}
 		if d.control && !may(d.client) {
-			d.finish()
-			s.log.Info().Int("pid", d.client.PID()).Msg("clipboard manager revoked")
+			s.finishClipDevice(d)
 			continue
 		}
 		kept = append(kept, d)
@@ -467,13 +472,37 @@ func (s *Server) revalidateClipboard() {
 	s.clipDevices = kept
 	for _, src := range s.controlSources {
 		if !src.denied && !may(src.client) {
-			src.denied = true
-			if s.withdrawSelections(src) && src.alive() {
-				src.cancel()
-			}
-			src.mimes = nil
+			s.revokeClipSource(src)
 		}
 	}
+}
+
+func (s *Server) finishClipDevice(d *clipDevice) {
+	d.finish()
+	s.log.Info().Int("pid", d.client.PID()).Msg("clipboard manager revoked")
+}
+
+func (s *Server) revokeClipSource(src *clipSource) {
+	src.denied = true
+	if s.withdrawSelections(src) && src.alive() {
+		src.cancel()
+	}
+	src.mimes = nil
+}
+
+// mayTransferSelection checks the source, independently of the reader.
+func (s *Server) mayTransferSelection(src *clipSource) bool {
+	if !src.control {
+		return true
+	}
+	if src.denied {
+		return false
+	}
+	if s.mayUseCached(src.client, domain.CapClipboard) {
+		return true
+	}
+	s.revokeClipSource(src)
+	return false
 }
 
 type controlManager struct{ server *Server }
@@ -481,7 +510,7 @@ type controlManager struct{ server *Server }
 // CreateDataSource makes a data-control source; one of a client without
 // CapClipboard is inert: it never becomes a selection.
 func (m controlManager) CreateDataSource(r *extdatacontrol.ExtDataControlManagerV1, id uint32) {
-	src := &clipSource{client: r.Client(), denied: !m.server.mayUse(r.Client(), domain.CapClipboard)}
+	src := &clipSource{client: r.Client(), control: true, denied: !m.server.mayUse(r.Client(), domain.CapClipboard)}
 	res, err := extdatacontrol.NewExtDataControlSourceV1(r.Client(), r.Version(), id, controlSource{src})
 	if err != nil {
 		return
