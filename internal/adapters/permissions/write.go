@@ -151,8 +151,8 @@ func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.T
 	if err := validLine(l); err != nil {
 		return err
 	}
-	if next.inputWithoutAdmin(now) {
-		return errors.New("permissions: input requires admin in the active grants")
+	if next.inputWithoutAdmin(exe, now) {
+		return fmt.Errorf("permissions: %+q: input requires admin in the active grants", exe)
 	}
 	rs.Lines = next.Lines
 	return nil
@@ -189,36 +189,44 @@ func (rs *Rules) RemoveAt(exe string, caps domain.Caps, now time.Time) (bool, er
 	if !changed {
 		return false, nil
 	}
-	if next.inputWithoutAdmin(now) {
-		return false, errors.New("permissions: removing admin would leave input; remove input too")
+	if next.inputWithoutAdmin(exe, now) {
+		return false, fmt.Errorf("permissions: %+q: removing admin would leave input; remove input too", exe)
 	}
 	rs.Lines = next.Lines
 	return true, nil
 }
 
-func (rs *Rules) inputWithoutAdmin(now time.Time) bool {
+func (rs *Rules) inputWithoutAdmin(exe string, now time.Time) bool {
+	var caps domain.Caps
+	for _, l := range rs.Lines {
+		if l.Exe == exe && (l.Until.IsZero() || l.Until.After(now)) {
+			caps |= l.Caps
+		}
+	}
+	return caps&domain.CapInput != 0 && caps&domain.CapAdmin == 0
+}
+
+// PruneExpired drops expired lines unless they satisfy the parser's structural
+// admin requirement for surviving input. Retained grants stay expired, and
+// runtime checks still suppress input without active admin.
+func (rs *Rules) PruneExpired(now time.Time) int {
 	active := make(map[string]domain.Caps)
 	for _, l := range rs.Lines {
 		if l.IsRule() && (l.Until.IsZero() || l.Until.After(now)) {
 			active[l.Exe] |= l.Caps
 		}
 	}
-	for _, caps := range active {
-		if caps&domain.CapInput != 0 && caps&domain.CapAdmin == 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// PruneExpired drops the rule lines expired at now and returns how many.
-func (rs *Rules) PruneExpired(now time.Time) int {
 	kept := rs.Lines[:0]
 	n := 0
 	for _, l := range rs.Lines {
 		if l.IsRule() && !l.Until.IsZero() && !now.Before(l.Until) {
-			n++
-			continue
+			caps := active[l.Exe]
+			if caps&domain.CapInput == 0 || caps&domain.CapAdmin != 0 || l.Caps&domain.CapAdmin == 0 {
+				n++
+				continue
+			}
+			// One expired admin line is sufficient for structural validation.
+			active[l.Exe] |= domain.CapAdmin
 		}
 		kept = append(kept, l)
 	}
@@ -297,9 +305,6 @@ func Edit(path string, owner uint32, now time.Time, expected *ExpectedIdentity, 
 		return err
 	}
 	rs.PruneExpired(now)
-	if rs.inputWithoutAdmin(now) {
-		return errors.New("permissions: input requires admin in the active grants")
-	}
 	data := rs.Bytes()
 	if _, err := Parse(bytes.NewReader(data)); err != nil {
 		return fmt.Errorf("invalid edited permissions: %w", err)

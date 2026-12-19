@@ -445,3 +445,22 @@ func TestPermissionListSeveralLines(t *testing.T) {
 		t.Fatalf("list: %d, %q, %q", code, out, errOut)
 	}
 }
+
+func TestPermissionEditsIgnoreUnrelatedExpiredAdmin(t *testing.T) {
+	const dormant = "/a input\n/a admin until=2020-01-01T00:00:00Z\n"
+	for _, tc := range []struct{ verb, cap, want string }{
+		{"rm", "act", dormant + "/b read\n"},
+		{"add", "capture", dormant + "/b read,act,capture\n"},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			path := permFile(t, dormant+"/b read,act\n", 0o644)
+			code, out, errOut := runPermission(t, asUser(t, 0), tc.verb, "--file", path, "--", "/b", tc.cap)
+			if code != 0 {
+				t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
+			}
+			if got := readFile(t, path); got != tc.want {
+				t.Fatalf("policy = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
