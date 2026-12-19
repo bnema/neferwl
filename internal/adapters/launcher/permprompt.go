@@ -313,8 +313,7 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 	// session share one notification.
 	startupEnd := p.clock.Now().Add(p.startupWindow)
 	// start shows batch in a worker when a slot is free.
-	var start func(batch []promptGroup, now time.Time)
-	start = func(batch []promptGroup, now time.Time) {
+	start := func(batch []promptGroup, now time.Time) {
 		var log zerowrap.Logger
 		if len(batch) == 1 {
 			log = p.groupLog(batch[0])
