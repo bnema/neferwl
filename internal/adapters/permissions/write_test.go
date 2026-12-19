@@ -162,7 +162,7 @@ func TestRulesPruneExpired(t *testing.T) {
 func TestParseRulesMatchesParse(t *testing.T) {
 	for _, in := range []string{
 		"grim read\n", "/a\n", "/a input\n", "/a read until=never\n",
-		"/a/ read\n", "/a/* read\n", "/a bogus\n", strings.Repeat("#", maxSize+1),
+		"/a read", "/a/ read\n", "/a/* read\n", "/a bogus\n", strings.Repeat("#", maxSize+1),
 	} {
 		_, perr := Parse(strings.NewReader(in))
 		_, rerr := ParseRules(strings.NewReader(in))
@@ -467,9 +467,8 @@ func TestPolicyRawByteLimit(t *testing.T) {
 		oversized  bool
 	}{
 		{"exact with newline", strings.Repeat("#", maxSize-1) + "\n", false},
-		{"exact without newline", strings.Repeat("#", maxSize), false},
 		{"over without newline", strings.Repeat("#", maxSize+1), true},
-		{"exact CRLF", strings.Repeat("#\r\n", maxSize/3) + "#", false},
+		{"exact CRLF", strings.Repeat("#\r\n", maxSize/3-1) + "# #\n", false},
 		{"oversized CRLF", strings.Repeat("#\r\n", maxSize/3+1), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

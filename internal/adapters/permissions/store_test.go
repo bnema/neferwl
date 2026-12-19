@@ -972,3 +972,86 @@ func TestPruneSeveralLinesKeepsPublishedSnapshot(t *testing.T) {
 		t.Fatal("expired line revived after wall-clock rewind")
 	}
 }
+
+//testpolicy:realtime watch reinstall and the absence of an inotify reload use real kernel I/O
+func TestStoreKeepsWritePendingAcrossWatchReinstall(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "etc")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "permissions")
+	exe := realExe(t, root, "app")
+	mustWrite(t, path, exe+" read\n", 0o644)
+	s := newTestStore(t, path, testLog(&logBuf{}))
+	reloaded := watchReloads(s)
+	invalidated := make(chan struct{}, 1)
+	s.OnChange(func() {
+		if s.Policy() == nil {
+			select {
+			case invalidated <- struct{}{}:
+			default:
+			}
+		}
+	})
+	watches := newMockwatchInstaller(t)
+	initial := watches.EXPECT().AddWatch(mock.Anything, dir, uint32(watchMask)).RunAndReturn(unix.InotifyAddWatch).Once()
+	reinstalled := make(chan error, 1)
+	watches.EXPECT().AddWatch(mock.Anything, dir, uint32(watchMask)).RunAndReturn(func(fd int, path string, mask uint32) (int, error) {
+		// Restore the same directory and file before installing the new watch.
+		if err := os.Rename(dir+".old", dir); err != nil {
+			reinstalled <- err
+			return -1, err
+		}
+		wd, err := unix.InotifyAddWatch(fd, path, mask)
+		reinstalled <- err
+		return wd, err
+	}).NotBefore(initial).Once()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.run(ctx, watches) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-reloaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial watch not installed")
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	// Use a syntactically valid prefix so the newline rule cannot mask a
+	// regression in preserving the observed write state across watch loss.
+	if _, err := f.WriteString(exe + " admin\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitForInvalidation(t, invalidated)
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-reinstalled:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("watch not reinstalled")
+	}
+	select {
+	case <-reloaded:
+		t.Fatal("watch reinstall reloaded an open file")
+	case <-time.After(200 * time.Millisecond):
+	}
+	tmp := path + ".tmp"
+	mustWrite(t, tmp, exe+" act\n", 0o644)
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, reloaded, "atomic replacement", func() bool { return s.Caps(peer(exe)) == domain.CapAct })
+}

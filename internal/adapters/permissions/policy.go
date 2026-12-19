@@ -228,6 +228,9 @@ func policyScanner(data []byte) *bufio.Scanner {
 
 // parsePolicyBytes parses data already bounded by readPolicyBytes.
 func parsePolicyBytes(data []byte) (*Policy, error) {
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		return nil, &ParseError{Line: bytes.Count(data, []byte{'\n'}) + 1, Msg: "file must end with a newline"}
+	}
 	p := &Policy{rules: map[string][]rule{}}
 	sc := policyScanner(data)
 	n := 0

@@ -398,7 +398,8 @@ func (s *Store) expire(ctx context.Context) {
 // Run keeps the policy current until ctx is done: it reloads the file
 // whenever it changes and replaces the policy when a grant expires. It
 // watches the parent directory, so an atomic replacement is seen; a
-// symlinked file's target is not watched. While the directory is missing it
+// symlinked file's target is not watched. Writers must use atomic replacement;
+// in-place write detection is a fail-closed precaution, not a writer protocol. While the directory is missing it
 // retries every two seconds. When the watch cannot be set up, the error is
 // logged, the policy stays as loaded ("restart to apply"), grants keep
 // expiring, and Run returns the error once ctx is done.
@@ -466,7 +467,14 @@ func (s *Store) watch(ctx context.Context, watches watchInstaller) (err error) {
 			case err == nil:
 				wd = w
 				// The file may have changed before the watch existed.
-				pending, quiet, writing = true, true, false
+				pending, quiet = true, true
+				// Losing the watch is not evidence that an in-place write
+				// finished. Only observed completion or absence clears it.
+				if writing {
+					if _, err := os.Lstat(s.path); errors.Is(err, fs.ErrNotExist) {
+						writing = false
+					}
+				}
 			case errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR):
 				s.invalidate()
 				retry = s.clock.Now().Add(s.retryInterval)

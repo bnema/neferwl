@@ -37,6 +37,7 @@ func TestParse(t *testing.T) {
 		{name: "input with admin", in: "/a input,admin\n", want: []Entry{{Exe: "/a", Caps: domain.CapInput | domain.CapAdmin}}},
 		{name: "windows newline", in: "/a/b read\r\n", want: []Entry{{Exe: "/a/b", Caps: domain.CapRead}}},
 		{name: "empty file", in: "", want: []Entry{}},
+		{name: "incomplete timed rule", in: "# policy\n/a admin", errLine: 2, errMsg: "file must end with a newline"},
 		{name: "relative", in: "/ok read\ngrim read\n", errLine: 2, errMsg: "absolute"},
 		{name: "dot relative", in: "./grim read\n", errLine: 1, errMsg: "absolute"},
 		{name: "nul in path", in: "# c\n/usr/g\x00rim read\n", errLine: 2, errMsg: "absolute"},
