@@ -110,6 +110,7 @@ revived by moving the clock backward or reloading the file during that run.
 sudo neferwl permission list
 sudo neferwl permission add --for 1h -- /usr/bin/wtype keyboard
 sudo neferwl permission add -- /usr/bin/grim capture,windows
+sudo neferwl permission add -- /usr/bin/wl-copy clipboard /usr/bin/wl-paste clipboard
 sudo neferwl permission why /usr/bin/wtype keyboard
 sudo neferwl permission why --pid 1234 keyboard  # use the client's PID
 sudo neferwl permission rm -- /usr/bin/grim windows
@@ -143,14 +144,22 @@ users after an edit, even if the previous policy had a more restrictive mode.
 Denial notifications are best-effort, on the DRM desktop only. They require
 a trusted `notify-send`; headless sessions log denials instead. Denials for the same
 executable (path, device and inode) within a 3-second window are grouped into
-one notification. Repeat prompts for that executable are suppressed for
+one notification. During the first 10 seconds of the session, denials wait
+until the end of that window and every program blocked at startup shares a
+single notification. Its buttons grant all listed programs in one `pkexec`
+call. Repeat prompts for an executable are suppressed for
 10 minutes. At most six prompts start per minute and three can be active at
 once. Wayland also suppresses repeat reports per connection and cap under the
 same policy; excess reports can be dropped.
 
 **Allow for 1 hour**, **Allow for 24 hours**, and **Always allow** grant the
-listed caps together and require a trusted `pkexec`. The packaged polkit policy requires
-administrator authentication in an active session. Timed grants are separate:
+listed caps together and require a trusted `pkexec` and a running polkit
+authentication agent. The packaged polkit policy requires administrator
+authentication in an active session. NeferWL does not start an agent: start
+one from your config, for example
+`startup = /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1`
+(package `polkit-gnome`). Without an agent, `pkexec` exits 127 and NeferWL
+shows the `sudo` command instead. Timed grants are separate:
 for example, granting `keyboard` for one hour leaves an existing permanent
 `capture` grant unchanged. `input` and `admin` get a command instead of buttons.
 A program whose path is not its canonical file also gets a command and a

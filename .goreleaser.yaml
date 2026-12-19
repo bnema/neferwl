@@ -85,6 +85,7 @@ nfpms:
       - pipewire
       - polkitd
       - pkexec
+      - policykit-1-gnome
       - libnotify-bin
     scripts:
       postinstall: packaging/deb/postinst

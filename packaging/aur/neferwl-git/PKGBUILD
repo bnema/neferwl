@@ -20,6 +20,7 @@ optdepends=('xorg-xwayland: X11 apps (built-in window manager)'
 	'pipewire: screen sharing streams'
 	'nefercap: screenshots and screen recording'
 	'polkit: grant permissions from the denial notification'
+	'polkit-gnome: polkit authentication agent for the denial notification buttons'
 	'libnotify: denial notifications (notify-send)')
 provides=('neferwl')
 conflicts=('neferwl' 'neferwl-bin')
