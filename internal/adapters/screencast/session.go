@@ -190,6 +190,9 @@ func (s *Service) checkSessionPermission(sess *session) bool {
 		if p != nil && p == sess.checkedPolicy && c.exe == sess.checkedExe && (sess.captureUntil.IsZero() || now.Before(sess.captureUntil)) {
 			return true
 		}
+		if !s.recheckIdentity(c) {
+			return false // all sessions of this caller were closed
+		}
 		if p.Allows(c.exe.Path, c.exe.Dev, c.exe.Ino, domain.CapCapture, now) {
 			sess.checkedPolicy, sess.checkedExe = p, c.exe
 			// A conservative deadline is enough: if another rule expires first,

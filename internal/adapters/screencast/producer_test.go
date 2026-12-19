@@ -12,6 +12,7 @@ import (
 
 	"bnema.dev/purego-pipewire/pipewire"
 	"bnema.dev/zerobus"
+	"github.com/bnema/neferwl/internal/adapters/peerexe"
 	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
@@ -52,6 +53,10 @@ func (p *producer) lend(idx int, format uint32) {
 }
 
 func newProducer(t *testing.T) *producer {
+	return newProducerWithResolver(t, nil)
+}
+
+func newProducerWithResolver(t *testing.T, resolver *mockpeerResolver) *producer {
 	t.Helper()
 	cmds := make(chan domain.CastCommand, 16)
 	p := &producer{t: t, now: time.Unix(1000, 0), cmds: cmds}
@@ -74,7 +79,12 @@ func newProducer(t *testing.T) *producer {
 
 	sess := &p.s.sessions[0]
 	*sess = session{used: true, id: 1, owner: ":1.7", path: prefixSession + "1", started: true}
-	p.s.callers[0] = caller{state: callerKnown, name: sess.owner, exe: exe}
+	p.s.callers[0] = caller{state: callerKnown, name: sess.owner, exe: exe, pid: 7}
+	if resolver == nil {
+		resolver = newMockpeerResolver(t)
+		resolver.EXPECT().Exe((*os.File)(nil)).Return(exe, 7, nil).Maybe()
+	}
+	p.s.peers = resolver
 	st := &sess.streams[0]
 	*st = stream{used: true, sess: sess, id: 1, cast: 1, path: prefixStream + "1", output: "HEADLESS-1", maxFPS: 60, pwState: -2, needOpen: true}
 	st.h2 = streamHandler{st: st}
@@ -344,7 +354,7 @@ func TestCastProducerAllocations(t *testing.T) {
 			p.s.onCastEvent(&evs[i])
 		}
 		now = now.Add(time.Second)
-		if !p.s.frameDue(st, now) || !p.s.issueFrame(st, b, now) {
+		if !p.s.frameDue(st, now) || !p.s.checkSessionPermission(st.sess) || !p.s.issueFrame(st, b, now) {
 			t.Fatal("no frame")
 		}
 		<-cmds
@@ -529,7 +539,11 @@ func TestPermissionsChangedClosesOnlyRevokedSessions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newProducer(t)
 		retained := tempExe(t, "retained")
-		p.s.callers[1] = caller{state: callerKnown, name: ":1.8", exe: retained}
+		p.s.callers[1] = caller{state: callerKnown, name: ":1.8", exe: retained, pid: 8}
+		resolver := newMockpeerResolver(t)
+		resolver.EXPECT().Exe((*os.File)(nil)).Return(p.s.callers[0].exe, 7, nil).Once()
+		resolver.EXPECT().Exe((*os.File)(nil)).Return(retained, 8, nil).Once()
+		p.s.peers = resolver
 		p.s.sessions[1] = session{used: true, id: 2, owner: ":1.8"}
 		policy := parsePermissions(t, retained.Path+" capture\n")
 		p.s.policy = func() *permissions.Policy { return policy }
@@ -582,5 +596,60 @@ func TestCaptureExpiryAtFrameBoundary(t *testing.T) {
 				p.none()
 			})
 		})
+	}
+}
+
+func TestCallerIdentityLossClosesSessions(t *testing.T) {
+	for _, trigger := range []string{"policy swap", "deadline", "explicit"} {
+		for _, failure := range []string{"resolution failure", "pid mismatch", "executable changed"} {
+			t.Run(trigger+"/"+failure, func(t *testing.T) {
+				resolver := newMockpeerResolver(t)
+				p := newProducerWithResolver(t, resolver)
+				c := &p.s.callers[0]
+				name, pid, exe := c.name, c.pid, c.exe
+				pidfd, err := os.CreateTemp(t.TempDir(), "pidfd")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = pidfd.Close() })
+				c.pidfd = pidfd
+				p.s.sessions[1] = session{used: true, id: 2, owner: name}
+				other := tempExe(t, "other")
+				rules := exe.Path + " capture until=" + p.now.Add(time.Second).UTC().Format(time.RFC3339) + "\n" + other.Path + " capture\n"
+				policy := parsePermissions(t, rules)
+				p.s.policy = func() *permissions.Policy { return policy }
+				clk := portsmocks.NewMockClock(t)
+				clk.EXPECT().Now().RunAndReturn(func() time.Time { return p.now })
+				p.s.clock = clk
+				resolver.EXPECT().Exe(pidfd).Return(exe, pid, nil).Once()
+				for range 2 {
+					if !p.s.checkSessionPermission(p.st.sess) {
+						t.Fatal("original identity was not allowed and cached")
+					}
+				}
+				switch failure {
+				case "resolution failure":
+					resolver.EXPECT().Exe(pidfd).Return(peerexe.ExeFile{}, 0, errors.New("identity unavailable")).Once()
+				case "pid mismatch":
+					resolver.EXPECT().Exe(pidfd).Return(exe, pid+1, nil).Once()
+				case "executable changed":
+					resolver.EXPECT().Exe(pidfd).Return(other, pid, nil).Once()
+				}
+				var allowed bool
+				switch trigger {
+				case "explicit":
+					allowed = p.s.recheck(c)
+				case "policy swap":
+					policy = parsePermissions(t, rules)
+					allowed = p.s.checkSessionPermission(p.st.sess)
+				case "deadline":
+					p.now = p.now.Add(time.Second)
+					allowed = p.s.checkSessionPermission(p.st.sess)
+				}
+				if allowed || p.s.callerOf(name) != nil || p.s.sessionByID(1) != nil || p.s.sessionByID(2) != nil || !pidfdClosed(pidfd) {
+					t.Fatal("identity loss did not invalidate the caller and close all its sessions")
+				}
+			})
+		}
 	}
 }

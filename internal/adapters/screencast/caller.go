@@ -233,9 +233,13 @@ func (s *Service) onGone(name string) {
 			s.pending[i] = pending{}
 		}
 	}
+	s.closeCallerSessions(name, false)
+}
+
+func (s *Service) closeCallerSessions(name string, signal bool) {
 	for i := range s.sessions {
 		if sess := &s.sessions[i]; sess.used && sess.owner == name {
-			s.closeSession(sess, false)
+			s.closeSession(sess, signal)
 		}
 	}
 }
@@ -249,14 +253,33 @@ func (s *Service) allowed(exe peerexe.ExeFile) bool {
 // recheck reads the executable behind the pidfd again, so an exec after the
 // first check is caught, and checks its capture permission.
 func (s *Service) recheck(c *caller) bool {
+	if !s.recheckIdentity(c) {
+		return false
+	}
+	if !s.allowed(c.exe) {
+		s.invalidateCaller(c)
+		return false
+	}
+	return true
+}
+
+func (s *Service) invalidateCaller(c *caller) {
+	name := c.name
+	s.failCaller(c, "")
+	s.closeCallerSessions(name, true)
+}
+
+func (s *Service) recheckIdentity(c *caller) bool {
 	exe, pid, err := s.peers.Exe(c.pidfd)
 	if err != nil || pid != c.pid {
 		s.log.Info().Err(err).Str("sender", c.name).Msg("caller refused: executable not proven")
+		s.invalidateCaller(c)
 		return false
 	}
 	if exe != c.exe {
 		s.log.Info().Str("sender", c.name).Str("was", c.exe.Path).Str("now", exe.Path).Msg("caller executable changed")
-		c.exe = exe
+		s.invalidateCaller(c)
+		return false
 	}
-	return s.allowed(exe)
+	return true
 }
