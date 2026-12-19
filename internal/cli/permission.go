@@ -254,7 +254,21 @@ func ruleLines(rs *permissions.Rules, exe string) string {
 
 func (p permCmd) add(argv []string) error {
 	set, file := p.flags("add")
-	dur := set.Duration("for", 0, "Grant for this long (Go duration, e.g. 1h, 24h); 0 grants permanently; positive durations add a separate line.")
+	var dur time.Duration
+	set.Func("for", "Grant for this long (Go duration, e.g. 1h, 24h); 0 or 0s grants permanently; positive durations add a separate line.", func(value string) error {
+		d, err := time.ParseDuration(value)
+		if err != nil {
+			return err
+		}
+		if d < 0 {
+			return errors.New("duration must not be negative")
+		}
+		if d == 0 && value != "0" && value != "0s" {
+			return errors.New("duration must be at least 1ns or exactly 0 or 0s for a permanent grant")
+		}
+		dur = d
+		return nil
+	})
 	var expectDev, expectIno uint64
 	var expectID bool
 	set.Func("expect-id", "Require the executable's device and inode to match DEV:INO (decimal).", func(value string) error {
@@ -273,9 +287,6 @@ func (p permCmd) add(argv []string) error {
 	if set.NArg() != 2 {
 		return usagef("expected -- EXE CAPS")
 	}
-	if *dur < 0 {
-		return usagef("--for must not be negative")
-	}
 	exe := set.Arg(0)
 	if err := permissions.ValidExe(exe); err != nil {
 		return err
@@ -293,7 +304,7 @@ func (p permCmd) add(argv []string) error {
 	}
 	var line string
 	err = p.edit(*file, expected, func(rs *permissions.Rules) error {
-		if err := rs.Add(exe, caps, *dur, p.now); err != nil {
+		if err := rs.Add(exe, caps, dur, p.now); err != nil {
 			return err
 		}
 		for _, l := range rs.Lines {
@@ -302,7 +313,7 @@ func (p permCmd) add(argv []string) error {
 				break
 			}
 		}
-		if *dur > 0 {
+		if dur > 0 {
 			line = displayPath(rs.Lines[len(rs.Lines)-1].String())
 		}
 		return nil

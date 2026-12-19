@@ -236,6 +236,9 @@ func TestPermissionAddRejects(t *testing.T) {
 		{[]string{"--", "rel", "read"}, 1, "clean absolute"},
 		{[]string{"--", "/a"}, 2, "expected -- EXE CAPS"},
 		{[]string{"--for", "-1h", "--", "/a", "read"}, 2, "negative"},
+		{[]string{"--for", "0.1ns", "--", "/a", "capture"}, 2, "at least 1ns"},
+		{[]string{"--for", "-0.1ns", "--", "/a", "capture"}, 2, "at least 1ns"},
+		{[]string{"--for", "0ms", "--", "/a", "capture"}, 2, "at least 1ns"},
 		{[]string{"--for", "soon", "--", "/a", "read"}, 2, "invalid value"},
 	} {
 		args := append([]string{"add", "--file", path}, tc.args...)
@@ -460,6 +463,18 @@ func TestPermissionEditsIgnoreUnrelatedExpiredAdmin(t *testing.T) {
 			}
 			if got := readFile(t, path); got != tc.want {
 				t.Fatalf("policy = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPermissionAddExplicitPermanentDuration(t *testing.T) {
+	for _, value := range []string{"0", "0s"} {
+		t.Run(value, func(t *testing.T) {
+			path := permFile(t, "", 0o644)
+			code, out, errOut := runPermission(t, asUser(t, 0), "add", "--file", path, "--for", value, "--", "/a", "read")
+			if code != 0 || out != "/a read\n" || readFile(t, path) != out {
+				t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
 			}
 		})
 	}
