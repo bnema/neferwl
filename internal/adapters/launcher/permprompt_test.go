@@ -514,7 +514,7 @@ func TestPermissionPromptPolkitPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := policy.Action
-	if a.ID != "dev.bnema.neferwl.permission" || a.Active != "auth_admin_keep" {
+	if a.ID != "dev.bnema.neferwl.permission" || a.Active != "auth_admin" {
 		t.Fatalf("unexpected polkit action: %+v", a)
 	}
 	values := make(map[string]string)
