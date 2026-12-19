@@ -96,9 +96,9 @@ func TestPermissionProbeDiagnostic(t *testing.T) {
 
 	var table strings.Builder
 	table.WriteString("tool\tresolved exe\toutcome\tcaps denied\n")
-	probe := func(label, exe string, args ...string) {
+	probe := func(label, exe string, longRunning bool, args ...string) {
 		before := len(logs.String())
-		outcome := runPermissionProbe(t, ctx, env, exe, args...)
+		outcome, timedOut := runPermissionProbe(t, ctx, env, exe, args...)
 		var caps []string
 		for _, line := range strings.Split(logs.String()[before:], "\n") {
 			var entry struct{ Level, Message, Exe, Cap string }
@@ -113,21 +113,25 @@ func TestPermissionProbeDiagnostic(t *testing.T) {
 		denied := strings.Join(slices.Compact(caps), ",")
 		if denied == "" {
 			denied = "(none)"
-			t.Errorf("%s: no permission denial for %s (%s)", label, exe, outcome)
+			if timedOut && !longRunning {
+				t.Errorf("%s: %s timed out without a recorded permission denial", label, exe)
+			} else {
+				t.Errorf("%s: no permission denial for %s (%s)", label, exe, outcome)
+			}
 		}
 		table.WriteString(label + "\t" + exe + "\t" + outcome + "\t" + denied + "\n")
 	}
-	probe("grim", grim, filepath.Join(home, "x.png"))
+	probe("grim", grim, false, filepath.Join(home, "x.png"))
 	if strings.Contains(string(usage), "-T <") {
-		probe("grim -T", grim, "-T", toplevel, filepath.Join(home, "window.png"))
+		probe("grim -T", grim, false, "-T", toplevel, filepath.Join(home, "window.png"))
 	} else {
 		t.Log("grim -T unsupported")
 	}
-	probe("nefercap screenshot", permissionProbeExe(t, "nefercap"), "screenshot", "-file", filepath.Join(home, "nefercap.png"))
-	probe("wayvnc", permissionProbeExe(t, "wayvnc"), "-L", "info", "-S", filepath.Join(runtime, "wayvncctl"), "127.0.0.1", port)
-	probe("wtype", permissionProbeExe(t, "wtype"), "a")
-	probe("wl-copy", permissionProbeExe(t, "wl-copy"), "--foreground", "permission probe")
-	probe("wl-paste --watch", permissionProbeExe(t, "wl-paste"), "--watch", "true")
+	probe("nefercap screenshot", permissionProbeExe(t, "nefercap"), false, "screenshot", "-file", filepath.Join(home, "nefercap.png"))
+	probe("wayvnc", permissionProbeExe(t, "wayvnc"), false, "-L", "info", "-S", filepath.Join(runtime, "wayvncctl"), "127.0.0.1", port)
+	probe("wtype", permissionProbeExe(t, "wtype"), false, "a")
+	probe("wl-copy", permissionProbeExe(t, "wl-copy"), true, "--foreground", "permission probe")
+	probe("wl-paste --watch", permissionProbeExe(t, "wl-paste"), true, "--watch", "true")
 	t.Logf("\n%s", table.String())
 }
 
@@ -149,7 +153,7 @@ func permissionProbeExe(t *testing.T, name string) string {
 }
 
 //testpolicy:realtime bounds a real external probe and stops wayvnc once listening
-func runPermissionProbe(t *testing.T, parent context.Context, env []string, exe string, args ...string) string {
+func runPermissionProbe(t *testing.T, parent context.Context, env []string, exe string, args ...string) (outcome string, timedOut bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
@@ -163,17 +167,21 @@ func runPermissionProbe(t *testing.T, parent context.Context, env []string, exe 
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	stoppedAfterListening := false
 	for {
-		if filepath.Base(exe) == "wayvnc" && strings.Contains(out.String(), "Listening") {
+		if !stoppedAfterListening && filepath.Base(exe) == "wayvnc" && ctx.Err() == nil && strings.Contains(out.String(), "Listening") {
+			stoppedAfterListening = true
 			cancel()
 		}
 		select {
 		case err := <-done:
-			outcome := "exited successfully"
+			outcome = "exited successfully"
 			var exit *exec.ExitError
 			switch {
+			case stoppedAfterListening && errors.Is(ctx.Err(), context.Canceled):
+				outcome = "stopped after Listening"
 			case errors.Is(ctx.Err(), context.DeadlineExceeded):
-				outcome = "timed out"
+				outcome, timedOut = "timed out", true
 			case ctx.Err() != nil:
 				outcome = "canceled"
 			case errors.As(err, &exit):
@@ -183,7 +191,7 @@ func runPermissionProbe(t *testing.T, parent context.Context, env []string, exe 
 				t.Errorf("%s: %v", exe, err)
 			}
 			t.Logf("%s %v: %s (%v)\n%s", exe, args, outcome, err, out.String())
-			return outcome
+			return outcome, timedOut
 		case <-out.changed:
 		}
 	}
