@@ -219,6 +219,7 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 		X11Clients:    lateX11{&s.xdisplay},
 		Permissions:   s.permissions,
 		Denials:       s.denials,
+		AllowAll:      waylandAllowAll(s.plan, opts.permissionsPath),
 		Clock:         s.clock,
 		Casts:         casts,
 		WorkspaceIDs:  s.wsIDs,
@@ -638,6 +639,11 @@ func (s *session) openControl() (string, error) {
 		return "", nil
 	}
 	return path, nil
+}
+
+func waylandAllowAll(plan core.BackendPlan, permissionsPath string) bool {
+	// Tests that set a permissions file exercise the gates, so keep them.
+	return plan.UngatedWayland && permissionsPath == ""
 }
 
 func renderNodeForDevice(dev ports.RenderDevice) string {
