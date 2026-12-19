@@ -94,14 +94,26 @@ func (s *Server) revalidateToplevelManagers() {
 	})
 }
 
+// mayEmit checks the live grant and retires the inventory on denial.
+func (m *toplevelManager) mayEmit() bool {
+	if !m.res.Alive() {
+		return false
+	}
+	if m.s.mayUseCached(m.res.Client(), domain.CapWindows) {
+		return true
+	}
+	m.finish()
+	return false
+}
+
 // refresh announces w or sends what changed since the last done.
 func (m *toplevelManager) refresh(w *window) {
-	if m.s.protected() || !m.res.Alive() {
+	if m.s.protected() || !m.mayEmit() {
 		return
 	}
 	h := m.handles[w.id]
 	if h != nil && h.req.closed {
-		m.closed(w.id)
+		m.retireHandle(w.id, h)
 		h = nil
 	}
 	fresh := h == nil
@@ -152,7 +164,7 @@ func (m *toplevelManager) closed(id domain.WindowID) {
 	// inert immediately, but defer the wire event to avoid leaking lock-time
 	// unmap/disconnect timing. Keep the handle for the unlock refresh.
 	h.req.closed = true
-	if m.s.protected() {
+	if m.s.protected() || !m.mayEmit() {
 		return
 	}
 	m.retireHandle(id, h)
@@ -229,20 +241,24 @@ func (s *Server) toplevelChanged(w *window) {
 	if !w.isToplevel() || !w.mapped {
 		return
 	}
-	for _, m := range s.toplevelManagers {
+	for i := len(s.toplevelManagers) - 1; i >= 0; i-- {
+		m := s.toplevelManagers[i]
 		m.refresh(w)
 	}
-	for _, l := range s.extToplevelLists {
+	for i := len(s.extToplevelLists) - 1; i >= 0; i-- {
+		l := s.extToplevelLists[i]
 		l.refresh(w)
 	}
 }
 
 // toplevelClosed tells every manager that w unmapped.
 func (s *Server) toplevelClosed(id domain.WindowID) {
-	for _, m := range s.toplevelManagers {
+	for i := len(s.toplevelManagers) - 1; i >= 0; i-- {
+		m := s.toplevelManagers[i]
 		m.closed(id)
 	}
-	for _, l := range s.extToplevelLists {
+	for i := len(s.extToplevelLists) - 1; i >= 0; i-- {
+		l := s.extToplevelLists[i]
 		l.closed(id)
 	}
 	s.windowCaptureGone(id)
@@ -257,7 +273,8 @@ func (s *Server) refreshToplevels() {
 		return
 	}
 	ids := s.mappedToplevels()
-	for _, l := range s.extToplevelLists {
+	for i := len(s.extToplevelLists) - 1; i >= 0; i-- {
+		l := s.extToplevelLists[i]
 		for id, h := range l.handles {
 			w := s.windows[id]
 			if h.closed || w == nil || !w.isToplevel() || !w.mapped {
@@ -268,7 +285,8 @@ func (s *Server) refreshToplevels() {
 			l.refresh(s.windows[id])
 		}
 	}
-	for _, m := range s.toplevelManagers {
+	for i := len(s.toplevelManagers) - 1; i >= 0; i-- {
+		m := s.toplevelManagers[i]
 		for id, h := range m.handles {
 			w := s.windows[id]
 			if h.req.closed || w == nil || !w.isToplevel() || !w.mapped {

@@ -23,6 +23,7 @@ type extToplevelList struct {
 	s       *Server
 	res     *ext.ExtForeignToplevelListV1
 	stopped bool
+	revoked bool
 	handles map[domain.WindowID]*extToplevelHandle
 }
 
@@ -85,17 +86,30 @@ func (s *Server) revalidateExtToplevelLists() {
 			return false
 		}
 		// The compaction owns removal; do not mutate the slice on destroy.
+		l.revoke()
 		l.res.OnDestroy = nil
-		for id, h := range l.handles {
-			h.closed = true
-			delete(l.handles, id)
-			if h.res.Alive() {
-				h.res.SendClosed()
-			}
-		}
-		l.Stop(l.res)
 		return true
 	})
+}
+
+func (l *extToplevelList) revoke() {
+	l.revoked = true
+	for id, h := range l.handles {
+		l.retireHandle(id, h)
+	}
+	l.Stop(l.res)
+}
+
+func (l *extToplevelList) mayEmit() bool {
+	if l.revoked || !l.res.Alive() {
+		return false
+	}
+	if l.s.mayUseCached(l.res.Client(), domain.CapWindows) {
+		return true
+	}
+	l.revoke()
+	l.s.extToplevelLists = removeItem(l.s.extToplevelLists, l)
+	return false
 }
 
 // Stop ends the list: finished, and no more toplevel events.
@@ -124,12 +138,12 @@ func (s *Server) mappedToplevels() []domain.WindowID {
 // refresh announces w or sends what changed since the last done. After
 // stop no new toplevel is announced; the handles already sent stay live.
 func (l *extToplevelList) refresh(w *window) {
-	if l.s.protected() || !l.res.Alive() {
+	if l.s.protected() || !l.mayEmit() {
 		return
 	}
 	h := l.handles[w.id]
 	if h != nil && (h.closed || h.gen != w.gen) {
-		l.closed(w.id)
+		l.retireHandle(w.id, h)
 		h = nil
 	}
 	fresh := h == nil
@@ -174,9 +188,14 @@ func (l *extToplevelList) closed(id domain.WindowID) {
 		return
 	}
 	h.closed = true
-	if l.s.protected() {
+	if l.s.protected() || !l.mayEmit() {
 		return
 	}
+	l.retireHandle(id, h)
+}
+
+func (l *extToplevelList) retireHandle(id domain.WindowID, h *extToplevelHandle) {
+	h.closed = true
 	delete(l.handles, id)
 	if h.res.Alive() {
 		h.res.SendClosed()

@@ -82,6 +82,17 @@ func (s *Server) revalidateWorkspaceManagers() {
 		s.updateWorkspaceFrames()
 	}
 }
+func (m *workspaceManager) mayEmit() bool {
+	if !m.res.Alive() {
+		return false
+	}
+	if m.s.mayUseCached(m.res.Client(), domain.CapWindows) {
+		return true
+	}
+	m.finish()
+	return false
+}
+
 func (m *workspaceManager) Commit(r *ext.ExtWorkspaceManagerV1) {
 	if !m.res.Alive() || m.s.protected() || !m.s.mayUseCached(r.Client(), domain.CapWindows) {
 		m.pending = nil
@@ -192,8 +203,8 @@ func (s *Server) updateWorkspaces(snapshot domain.Workspaces) {
 // Keep the last sent state while protected: old client knowledge cannot be
 // revoked, but an unlock refresh must compare against it, not suppressed updates.
 func (s *Server) updateWorkspaceManagers(snapshot domain.Workspaces) {
-	for _, m := range s.workspaceManagers {
-		m.update(snapshot)
+	for i := len(s.workspaceManagers) - 1; i >= 0; i-- {
+		s.workspaceManagers[i].update(snapshot)
 	}
 	s.updateWorkspaceFrames()
 	s.refreshSessions()
@@ -245,10 +256,10 @@ func (s *Server) updateWorkspaceFrames() {
 		if id, ok := s.workspaceIDOf(f.handle); !ok || id != f.id {
 			continue
 		}
-		kept = append(kept, f)
-		if !f.res.Alive() {
+		if !f.res.Alive() || !s.mayUseCached(f.res.Client(), domain.CapWindows) {
 			continue
 		}
+		kept = append(kept, f)
 		_, w, ok := s.workspaceInfo(f.id)
 		if !ok || (f.sent && f.last == w.Frame) {
 			continue
@@ -280,7 +291,7 @@ func (m *workspaceManager) update(snapshot domain.Workspaces) {
 		m.pending = nil
 		return
 	}
-	if !m.res.Alive() {
+	if !m.mayEmit() {
 		return
 	}
 	wanted := map[string]bool{}

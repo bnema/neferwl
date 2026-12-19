@@ -11,6 +11,7 @@ import (
 	wlrtop "github.com/bnema/go-wayland-bindings/server/wlrforeigntoplevelmanagement"
 	wlrout "github.com/bnema/go-wayland-bindings/server/wlroutputmanagement"
 	"github.com/bnema/neferwl/internal/domain"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"
 )
 
@@ -186,5 +187,101 @@ func TestRemoveItemClearsDiscardedSlot(t *testing.T) {
 	kept := removeItem(list, a)
 	if len(kept) != 1 || kept[0] != b || list[1] != nil {
 		t.Fatal("removal did not preserve the survivor and clear the discarded slot")
+	}
+}
+
+func TestWindowInventoriesCheckCurrentPermissionBeforeSending(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		shape := "policy swap"
+		if expire {
+			shape = "grant expiry"
+		}
+		t.Run(shape, func(t *testing.T) {
+			for _, g := range gatedManagers {
+				if g.cap == domain.CapWindows {
+					t.Run(g.iface, func(t *testing.T) { testWindowInventoryRevocation(t, g, expire) })
+				}
+			}
+		})
+	}
+}
+
+func testWindowInventoryRevocation(t *testing.T, g gatedManager, expire bool) {
+	t.Helper()
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	s, c := gateServer(t, g, selfExe(t)+" windows until="+until.Format(time.RFC3339)+"\n")
+	clk := portsmocks.NewMockClock(t)
+	now := until.Add(-time.Minute)
+	clk.EXPECT().Now().RunAndReturn(func() time.Time { return now }).Maybe()
+	onDisplay(t, s, func() { s.clock = clk })
+	p := bindGated(t, c, g)
+	var handle uint32
+	for len(p.events) > 0 {
+		if e := <-p.events; e[0] == g.announce {
+			handle = e[1]
+		}
+	}
+	if handle == 0 {
+		t.Fatal("no initial handle")
+	}
+	workspace := g.iface == "ext_workspace_manager_v1"
+	var rects chan [4]int32
+	var child *eventProxy
+	if workspace {
+		cc := &cclient{c: c, extra: bindProtocol(t, c, "neferwl_image_capture_source_manager_v1")}
+		_, rects = cc.workspaceFrame(t, handle)
+		wantFrame(t, rects, [4]int32{})
+	} else {
+		child = &eventProxy{events: make(chan [2]uint32, 32)}
+		child.SetID(handle)
+		registerWireProxy(c, child)
+	}
+
+	if !expire {
+		setPermissions(t, s, permStore(t, ""), false)
+	}
+	onDisplay(t, s, func() {
+		policy, generation := s.permissions.Policy(), s.permissionGeneration
+		if expire {
+			now = until.Add(time.Minute)
+		}
+		if workspace {
+			ws := domain.WorkspaceInfo{ID: 42, Name: "1", Frame: domain.Rect{W: 40, H: 30}}
+			snapshot := domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{ws}}}}
+			s.workspaceSnapshot = snapshot
+			// Check the frame guard independently, while its manager is live.
+			s.updateWorkspaceFrames()
+			if len(s.workspaceFrames) != 0 {
+				t.Error("revoked frame still tracked")
+			}
+			s.updateWorkspaces(snapshot)
+		} else {
+			for _, id := range s.mappedToplevels() {
+				w := s.windows[id]
+				w.title, w.appID = "revoked title", "revoked app"
+				s.toplevelChanged(w)
+			}
+		}
+		if s.permissions.Policy() != policy || s.permissionGeneration != generation {
+			t.Error("unexpected policy change or watcher pass during update")
+		}
+	})
+	roundtripWithin(t, c, 2*time.Second)
+	if got := opcodes(p); !slices.Equal(got, []uint32{g.finished}) {
+		t.Errorf("manager events %v, want only finished (%d)", got, g.finished)
+	}
+	if workspace {
+		noFrame(t, rects)
+	} else {
+		closed := uint32(wlrtop.ZwlrForeignToplevelHandleV1EventClosed)
+		if g.iface == "ext_foreign_toplevel_list_v1" {
+			closed = extlist.ExtForeignToplevelHandleV1EventClosed
+		}
+		if got := opcodes(child); !slices.Equal(got, []uint32{closed}) {
+			t.Errorf("handle events %v, want only closed (%d)", got, closed)
+		}
+	}
+	if n := listedOn(t, s, g); n != 0 {
+		t.Errorf("revoked manager still listed: %d", n)
 	}
 }

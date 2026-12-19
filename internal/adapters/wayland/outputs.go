@@ -463,8 +463,9 @@ func (s *Server) outputGlobal(o *output, private bool) *server.Global {
 				}
 			}
 		}
-		for _, m := range s.workspaceManagers {
-			if m.outputBound(o.name()) {
+		for i := len(s.workspaceManagers) - 1; i >= 0; i-- {
+			m := s.workspaceManagers[i]
+			if !s.protected() && m.mayEmit() && m.outputBound(o.name()) {
 				m.res.SendDone()
 			}
 		}
