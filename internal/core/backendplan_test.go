@@ -8,7 +8,7 @@ import (
 
 func TestPlanBackend(t *testing.T) {
 	drm := BackendPlan{KMS: true, RequireRenderNode: true, FixedHeads: HeadsConnectors, IsolateVirtuals: true, Input: InputLibinputLibseat, SessionDBus: SessionDBusAlways, LogindPowerKeys: true, PersistScales: true, AutoTerminal: true, Control: true, ControlKind: domain.KindDesktop}
-	ephemeral := BackendPlan{FixedHeads: HeadsSized, IsolateVirtuals: true, SessionDBus: SessionDBusFlagOnly, AutoTerminal: true, Control: true, ControlKind: domain.KindEphemeral}
+	ephemeral := BackendPlan{FixedHeads: HeadsSized, IsolateVirtuals: true, SessionDBus: SessionDBusFlagOnly, AutoTerminal: true, Control: true, ControlKind: domain.KindEphemeral, UngatedWayland: true}
 	persistent := BackendPlan{RequireRenderNode: true, FixedHeads: HeadsNone, Input: InputLibinputDirect, SessionDBus: SessionDBusAlways, PersistScales: true, Control: true, ControlKind: domain.KindPersistent}
 	for _, b := range []domain.Backend{domain.BackendDRM, domain.BackendHeadless, "server", "bogus"} {
 		for _, p := range []domain.Profile{domain.ProfileEphemeral, domain.ProfilePersistent} {

@@ -28,7 +28,6 @@ const (
 	SessionDBusAlways                          // always
 )
 
-
 // BackendPlan is the per-backend decision table consumed by wiring.
 type BackendPlan struct {
 	KMS               bool
@@ -39,6 +38,9 @@ type BackendPlan struct {
 	SessionDBus       SessionDBusMode
 	LogindPowerKeys   bool
 	PersistScales     bool
+	// UngatedWayland allows skipping Wayland permission gates in a throwaway
+	// session whose socket is private to the session runner.
+	UngatedWayland bool
 	// AutoTerminal spawns the configured terminal at startup.
 	AutoTerminal bool
 	// Control registers the run in the session registry and serves the
@@ -77,7 +79,7 @@ func PlanBackend(b domain.Backend, p domain.Profile, o PlanOverrides) BackendPla
 	var plan BackendPlan
 	switch p {
 	case domain.ProfileEphemeral:
-		plan = BackendPlan{FixedHeads: HeadsSized, IsolateVirtuals: true, Input: InputNone, SessionDBus: SessionDBusFlagOnly, AutoTerminal: true, Control: true, ControlKind: domain.KindEphemeral}
+		plan = BackendPlan{FixedHeads: HeadsSized, IsolateVirtuals: true, Input: InputNone, SessionDBus: SessionDBusFlagOnly, AutoTerminal: true, Control: true, ControlKind: domain.KindEphemeral, UngatedWayland: true}
 	case domain.ProfilePersistent:
 		plan = BackendPlan{RequireRenderNode: true, FixedHeads: HeadsNone, Input: InputLibinputDirect, SessionDBus: SessionDBusAlways, PersistScales: true, Control: true, ControlKind: domain.KindPersistent}
 	default:
