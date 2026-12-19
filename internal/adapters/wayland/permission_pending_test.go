@@ -76,8 +76,21 @@ func TestStoppedWaitingListForgotten(t *testing.T) {
 }
 
 // A power object waiting for a grant fails if its output went, even when
-// another output of that name came back.
+// another output of that name came back; a mere placement change keeps it.
 func TestWaitingOutputPowerReplugFails(t *testing.T) {
+	moved := append(domain.Layout(nil), testOutputs...)
+	moved[0].X = 100
+	focus := testOutputs[0].Info.Name
+	t.Run("replugged", func(t *testing.T) {
+		waitingOutputPower(t, uint32(power.ZwlrOutputPowerV1EventFailed), ports.SetOutputs{}, ports.SetOutputs{Outputs: testOutputs, Focused: focus})
+	})
+	t.Run("moved", func(t *testing.T) {
+		waitingOutputPower(t, uint32(power.ZwlrOutputPowerV1EventMode), ports.SetOutputs{Outputs: moved, Focused: focus})
+	})
+}
+
+func waitingOutputPower(t *testing.T, want uint32, changes ...ports.SetOutputs) {
+	t.Helper()
 	self := selfExe(t)
 	s, _, _, dir := lifecycleServer(t)
 	setPermissions(t, s, permStore(t, permLine(self, domain.CapCapture)), false)
@@ -90,17 +103,22 @@ func TestWaitingOutputPowerReplugFails(t *testing.T) {
 	requestProtocol(t, c, mgr, power.ZwlrOutputPowerManagerV1RequestGetOutputPower, id, output)
 	p.none(t, c)
 	if !s.display.Do(func() {
-		s.setOutputs(ports.SetOutputs{})
-		s.setOutputs(ports.SetOutputs{Outputs: testOutputs, Focused: testOutputs[0].Info.Name})
+		for _, ch := range changes {
+			s.setOutputs(ch)
+		}
 	}) {
 		t.Fatal("display stopped")
 	}
 	setPermissions(t, s, permStore(t, permLine(self, domain.CapOutputs)), true)
-	if e := p.next(t, c); e[0] != uint32(power.ZwlrOutputPowerV1EventFailed) {
-		t.Fatalf("replugged output's waiting object got %v, want failed", e)
+	if e := p.next(t, c); e[0] != want {
+		t.Fatalf("waiting object got %v, want event %d", e, want)
 	}
-	if n := powersOf(t, s); n != 0 {
-		t.Fatalf("failed object tracked: %d", n)
+	tracked := 0
+	if want == uint32(power.ZwlrOutputPowerV1EventMode) {
+		tracked = 1
+	}
+	if n := powersOf(t, s); n != tracked {
+		t.Fatalf("tracked %d, want %d", n, tracked)
 	}
 }
 
@@ -139,8 +157,9 @@ func TestWaitingKeyboardKeymapBudget(t *testing.T) {
 	for len(big) < maxHeldKeymapClient/2 {
 		big += "\n" + keymap
 	}
+	var extra uint32
 	for range 3 {
-		extra := typer.AllocateID()
+		extra = typer.AllocateID()
 		registerProtocol(t, typer, extra)
 		requestProtocol(t, typer, manager, virtualkeyboard.ZwpVirtualKeyboardManagerV1RequestCreateVirtualKeyboard, seat, extra)
 		sendVirtualKeymap(t, typer, extra, big)
@@ -165,5 +184,19 @@ func TestWaitingKeyboardKeymapBudget(t *testing.T) {
 	}
 	if n := pendingOn(t, s); n != 0 {
 		t.Fatalf("pending after the grant: %d", n)
+	}
+	// The last keyboard's keymap went over budget: its keys are ignored,
+	// without a no_keymap error, until it sends a new keymap.
+	proxy.keys = nil
+	requestProtocol(t, typer, extra, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(5), uint32(32), uint32(1))
+	roundtrip(t, typer, target)
+	if len(proxy.keys) != 0 {
+		t.Fatalf("keyboard without keymap typed %v", proxy.keys)
+	}
+	sendVirtualKeymap(t, typer, extra, keymap)
+	requestProtocol(t, typer, extra, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(6), uint32(33), uint32(1))
+	roundtrip(t, typer, target)
+	if want := [][2]uint32{{33, 1}}; !slices.Equal(proxy.keys, want) {
+		t.Fatalf("keys after a new keymap %v, want %v", proxy.keys, want)
 	}
 }

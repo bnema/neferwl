@@ -37,15 +37,18 @@ type virtualKeyboard struct {
 	server *Server
 	client server.Client
 	live   virtualKeyboards // the granted keyboards; k leaves it when revoked
-	inert  bool             // refused or revoked: every request is ignored
+	inert  bool             // waiting or revoked: no request acts
 	// waiting: refused at creation, kept until a grant (deferGrant); it
 	// holds its keymap text (holdKeymap) so the first key after the grant
 	// has one.
 	waiting bool
-	fd      int // sealed copy of the client keymap, -1 before one
-	size    uint32
-	text    string          // the keymap, compared with the active one
-	mods    domain.ModState // last modifiers request, zero before one
+	// lostKeymap: the keymap sent while waiting was dropped (budget or copy
+	// failure). Keys are ignored, not a no_keymap error, until a new one.
+	lostKeymap bool
+	fd         int // sealed copy of the client keymap, -1 before one
+	size       uint32
+	text       string          // the keymap, compared with the active one
+	mods       domain.ModState // last modifiers request, zero before one
 	// pressed are keys held on focus; a focus change releases them by leave.
 	pressed      map[uint32]bool
 	focus        domain.WindowID
@@ -99,6 +102,7 @@ func (m virtualKeyboardManager) CreateVirtualKeyboard(r *virtualkeyboard.ZwpVirt
 		if text != "" {
 			if fd, size, err := keymapFile(text); err != nil {
 				s.log.Warn().Err(err).Msg("virtual keymap copy failed")
+				k.lostKeymap = true
 			} else {
 				k.fd, k.size, k.text = fd, size, text
 			}
@@ -190,7 +194,7 @@ func (k *virtualKeyboard) Keymap(_ *virtualkeyboard.ZwpVirtualKeyboardV1, format
 	if k.fd >= 0 {
 		logging.CloseFD(k.server.log, k.fd, "virtual keymap")
 	}
-	k.fd, k.size = copyFD, copySize
+	k.fd, k.size, k.lostKeymap = copyFD, copySize, false
 	old := k.server.activeKeymapText()
 	k.text = text
 	if s := k.server; s.seat.keymapOwner == k && text != old {
@@ -199,21 +203,23 @@ func (k *virtualKeyboard) Keymap(_ *virtualkeyboard.ZwpVirtualKeyboardV1, format
 	}
 }
 
-// holdKeymap keeps text as the keymap of waiting k, within the budgets: a
-// keymap over them is dropped and the previous one stays.
+// holdKeymap keeps text as the keymap of waiting k, within the budgets. A
+// keymap over them is dropped with the previous one: k then has none
+// (lostKeymap) until the client sends a new one.
 func (k *virtualKeyboard) holdKeymap(text string) {
 	s := k.server
-	grow := len(text) - len(k.text)
-	if s.heldKeymap[k.client]+grow > maxHeldKeymapClient || s.heldKeymaps+grow > maxHeldKeymaps {
+	k.dropHeldKeymap()
+	if s.heldKeymap[k.client]+len(text) > maxHeldKeymapClient || s.heldKeymaps+len(text) > maxHeldKeymaps {
+		k.lostKeymap = true
 		s.log.Debug().Int("pid", k.client.PID()).Msg("virtual keymap dropped: waiting keymaps over budget")
 		return
 	}
 	if s.heldKeymap == nil {
 		s.heldKeymap = make(map[server.Client]int)
 	}
-	s.heldKeymap[k.client] += grow
-	s.heldKeymaps += grow
-	k.text = text
+	s.heldKeymap[k.client] += len(text)
+	s.heldKeymaps += len(text)
+	k.text, k.lostKeymap = text, false
 }
 
 // dropHeldKeymap gives back the budget of waiting k's keymap.
@@ -258,6 +264,9 @@ func (k *virtualKeyboard) keyboards(r *virtualkeyboard.ZwpVirtualKeyboardV1) []*
 		return nil
 	}
 	if k.fd < 0 {
+		if k.lostKeymap {
+			return nil // its keymap was dropped: wait for a new one
+		}
 		r.PostError(uint32(virtualkeyboard.ZwpVirtualKeyboardV1ErrorNoKeymap), "no keymap")
 		return nil
 	}
