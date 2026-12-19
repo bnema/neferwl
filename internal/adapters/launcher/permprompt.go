@@ -314,6 +314,10 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 			log.Debug().Msg("permission denied; prompt rate limit reached")
 			return
 		}
+		if !p.matchesIdentity(group.key) {
+			log.Warn().Msg("permission prompt dropped: executable identity changed or could not be verified")
+			return
+		}
 		if notifySend == "" {
 			path, err := p.runner.Resolve("notify-send")
 			if err != nil {
@@ -440,10 +444,6 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 	}
 	manualHint := ""
 	if manual != "" {
-		if !p.matchesIdentity(group.key) {
-			log.Warn().Msg("permission prompt dropped: executable identity changed or could not be verified")
-			return
-		}
 		manualHint = "\nFor other denied permissions, run: " + sudoHint(grantArgs(group.key, manual, ""))
 	}
 	if grantable == 0 {

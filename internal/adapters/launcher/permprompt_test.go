@@ -228,7 +228,12 @@ func TestPermissionPromptCapDescriptions(t *testing.T) {
 
 func TestPermissionPromptDedupe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newPromptHarness(t, answer(""))
+		exe := newMockpromptExecutables(t)
+		exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted, "").Times(3)
+		first := exe.EXPECT().Identity(testExe).Return(1, 2, true).Once()
+		second := exe.EXPECT().Identity(testExe).Return(1, 3, true).NotBefore(first).Once()
+		exe.EXPECT().Identity(testExe).Return(1, 2, true).NotBefore(second).Once()
+		h := newPromptHarness(t, answer(""), func(p *PermissionPrompter) { p.executables = exe })
 		h.lookPath("notify-send", testNotifySend, nil)
 		h.deny(testExe, domain.CapCapture)
 		<-time.After(promptGroupWindow)
@@ -426,15 +431,22 @@ func TestPermissionPromptExecutableTrust(t *testing.T) {
 		t.Run(filepath.Base(tc.path), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h := newPromptHarness(t, answer(""), func(p *PermissionPrompter) { p.executables = diskPromptExecutables{} })
-				h.lookPath("notify-send", testNotifySend, nil)
-				h.deny(tc.path, domain.CapCapture)
+				if tc.actionable {
+					h.lookPath("notify-send", testNotifySend, nil)
+				}
+				dev, ino, _ := (diskPromptExecutables{}).Identity(tc.path)
+				if !tc.actionable {
+					dev, ino = 1, 2
+				}
+				h.denials <- domain.PermissionDenial{Exe: tc.path, Dev: dev, Ino: ino, Cap: domain.CapCapture}
+				synctest.Wait()
 				<-time.After(promptGroupWindow)
 				synctest.Wait()
 				shown := filepath.Base(tc.path) + " (" + tc.path + ")"
 				if tc.actionable {
 					assertCalls(t, h.stop(), call{testNotifySend, promptArgv(shown + " was denied access to: screen capture.\n" + writableWarning)})
 				} else {
-					assertCalls(t, h.stop(), call{testNotifySend, plainArgv(shown + " was blocked. The executable could not be verified; no grant was offered.")})
+					assertCalls(t, h.stop())
 				}
 			})
 		})
@@ -698,6 +710,7 @@ func TestPermissionPromptRestatsBeforeGrant(t *testing.T) {
 				h := newPromptHarness(t, answer("1h"), func(p *PermissionPrompter) { p.executables = exe })
 				h.lookPath("notify-send", testNotifySend, nil)
 				resolve := h.runner.EXPECT().Resolve("pkexec").Return(testPkexec, nil).Once()
+				exe.EXPECT().Identity(testExe).Return(1, 2, true).Once()
 				exe.EXPECT().Identity(testExe).Return(tc.dev, tc.ino, tc.ok).NotBefore(resolve).Once()
 				h.deny(testExe, domain.CapCapture)
 				<-time.After(promptGroupWindow)
@@ -732,5 +745,27 @@ func TestPermissionPromptPathOnlyAtDebug(t *testing.T) {
 		if !sawDebug || !sawInfo {
 			t.Fatalf("missing escaped debug path or routine basename: %s", h.log)
 		}
+	})
+}
+
+func TestPermissionPromptIdentityMismatchDoesNotChargeLimits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		exe := newMockpromptExecutables(t)
+		h := newPromptHarness(t, answer(""), func(p *PermissionPrompter) { p.executables = exe })
+		exe.EXPECT().Identity(testExe).Return(1, 3, true).Times(promptRateLimit)
+		for range promptRateLimit {
+			h.deny(testExe, domain.CapAdmin)
+			<-time.After(promptGroupWindow)
+			synctest.Wait()
+		}
+		assertCalls(t, h.recorded())
+
+		h.lookPath("notify-send", testNotifySend, nil)
+		exe.EXPECT().Identity(testExe).Return(1, 2, true).Once()
+		exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted, "").Once()
+		h.deny(testExe, domain.CapCapture)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")})
 	})
 }
