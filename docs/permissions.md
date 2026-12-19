@@ -45,6 +45,7 @@ Sandboxed apps use the desktop portal for capture.
   (`0001-01-01T00:00:00Z`) is invalid. The executable receives the union
   of its unexpired lines. `input` is suppressed whenever that union lacks
   `admin`, including when the last active `admin` line expires.
+- A non-empty file must end with a newline, so a truncated write is invalid.
 - The file must be a regular file of at most 1 MiB. It and every parent
   directory must be root-owned and not symlinks. Group or world write access
   is forbidden, except on directories with the sticky bit set.
@@ -63,19 +64,20 @@ invalidates the entire file.
 | `admin` | Run administrative control commands, including actions that spawn programs | `neferwl -s desktop do spawn foot` (also needs `act`) |
 | `keyboard` | Use a Wayland virtual keyboard | `wtype`, `wayvnc` |
 | `pointer` | Use a Wayland virtual pointer | `neferwl pointer`, `wayvnc` |
-| `input-method` | Act as a Wayland input method | IBus |
+| `input-method` | Act as a Wayland input method: read text around the cursor and intercept keyboard input | IBus |
 | `clipboard` | Access the clipboard through Wayland data-control | `wl-copy`, `wl-paste`, `cliphist` |
 | `windows` | List toplevel windows and workspaces, and use supported management requests | `grim`, `nefercap` |
 | `outputs` | Manage output configuration and power | `wayvnc`, `wlr-randr` |
 
 ## Live reload and expiry
 
-Update the file by atomic replacement (as `neferwl permission` does). While
-an in-place write is in progress, the policy grants nothing; the completed
-file is checked when the writer closes it. If the watched directory disappears
-or moves, the policy grants nothing until NeferWL can watch the configured
-path and reload it. If the watch cannot be set up, the log asks for a restart
-to apply edits; timed grants still expire.
+Change the file only by atomic replacement: use `neferwl permission`, or
+`sudoedit` for a manual fix. As a precaution, an observed in-place write makes
+the policy grant nothing until the file is closed or replaced. If the watched
+directory disappears or moves, or the watch fails, the policy grants nothing
+until NeferWL watches the configured path again and reloads it. If the watch
+cannot be set up, the log asks for a restart to apply edits; timed grants
+still expire.
 
 When a client loses a cap, NeferWL handles its live objects as follows:
 
@@ -86,7 +88,7 @@ When a client loses a cap, NeferWL handles its live objects as follows:
 | `clipboard` | Data-control devices receive `finished`, their clipboard and primary selections are withdrawn, and their offers refuse further `receive` requests. |
 | `input-method` | The input method receives `unavailable`, becomes inert and loses its seat slot and keyboard grab. |
 | `windows` | Toplevel managers and lists receive `finished` and close their handles. Workspace managers receive `finished` and discard pending changes. |
-| `outputs` | Output managers receive `finished` and cancel outstanding configurations. Output-power objects receive `failed` and become inert. |
+| `outputs` | Output managers receive `finished` and cancel configurations not yet applied. A configuration already applied runs to completion and reports its real result. Output-power objects receive `failed` and become inert. |
 | `capture` | Ext-image-copy capture sessions receive `stopped`, capture exclusions are removed, and D-Bus screencast sessions close. |
 
 Capture frames already handed to the renderer can complete, but retries and
@@ -116,12 +118,17 @@ or use `--for 0` to merge caps into a permanent line or create one. A positive
 Go duration (for example `--for 1h`) appends a separate timed line without
 changing other grants. Successful edits prune expired lines across the file
 and validate the resulting policy before replacing it.
-Notification buttons pass `--expect-id DEV:INO` to `add`, which refuses the grant if the executable identity no longer matches.
+With `--expect-id DEV:INO`, `add` checks the executable's device and inode
+before editing and again just before replacing the file, and refuses the
+grant on a mismatch. An explicit `--for` must be `0`, `0s` or a positive
+duration; a value that rounds down to zero is refused.
 
 `rm` revokes the named caps across every line for the executable and drops
 empty lines. Omit the caps to remove all its lines. An edit must not leave
-active `input` without active `admin`; remove `input` too if revoking the last
-active `admin` grant. `why` exits with status 0 only when the cap is allowed.
+the edited executable with active `input` but no active `admin`; remove
+`input` too if revoking its last active `admin` grant. Other executables are
+not checked, so an expired `admin` elsewhere never blocks an edit. `why`
+exits with status 0 only when the cap is allowed.
 Only `add` and `rm` require root.
 
 Edits write the policy with mode `0644` so the compositor and unprivileged
@@ -143,6 +150,10 @@ listed caps together and require a trusted `pkexec`. The packaged polkit policy 
 administrator authentication in an active session. Timed grants are separate:
 for example, granting `keyboard` for one hour leaves an existing permanent
 `capture` grant unchanged. `input` and `admin` get a command instead of buttons.
+A program whose path is not its canonical file also gets a command and a
+warning. Every button and suggested command carries `--expect-id`. NeferWL
+checks the executable identity before showing a notification and checks
+identity and path trust again before running `pkexec`.
 If `pkexec` is missing or the grant fails, a fallback notification can show
 the `sudo` command with the selected duration. You can also grant from a terminal:
 
