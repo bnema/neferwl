@@ -304,6 +304,65 @@ func TestStoreReloads(t *testing.T) {
 	}
 }
 
+//testpolicy:realtime waits for the kernel inotify watch and the editor's atomic rename
+func TestStoreKeepsGrantsDuringEdit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "permissions")
+	x := peer(realExe(t, dir, "x"))
+	y := peer(realExe(t, dir, "y"))
+	mustWrite(t, path, x.Exe+" read\n", 0o644)
+	s := newTestStore(t, path, testLog(&logBuf{}))
+	if s.Caps(x) != domain.CapRead {
+		t.Fatal("startup grant missing")
+	}
+
+	reloaded := watchReloads(s)
+	var published []*Policy // written by the watcher; read only after Run returns
+	added := make(chan struct{}, 1)
+	s.OnChange(func() {
+		p := s.Policy()
+		published = append(published, p)
+		if p.Allows(y.Exe, y.Dev, y.Ino, domain.CapAct, t0) {
+			select {
+			case added <- struct{}{}:
+			default:
+			}
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("run: %v", err)
+		}
+		for i, p := range published {
+			if !p.Allows(x.Exe, x.Dev, x.Ino, domain.CapRead, t0) {
+				t.Errorf("policy publication %d lost the original grant: %+v", i, p.Entries())
+			}
+		}
+	})
+
+	deadline := time.After(5 * time.Second)
+	// The initial reconciliation runs after inotify installs the watch.
+	select {
+	case <-reloaded:
+	case <-deadline:
+		t.Fatal("watch did not reconcile the initial policy")
+	}
+	if err := Edit(path, uid, t0, func(rs *Rules) error {
+		return rs.Add(y.Exe, domain.CapAct, 0, t0)
+	}); err != nil {
+		t.Fatalf("Edit: %v", err)
+	}
+	select {
+	case <-added:
+	case <-deadline:
+		t.Fatal("watch did not publish the added grant")
+	}
+}
+
 //testpolicy:realtime inotify watch retry on a directory that appears later
 func TestStoreWaitsForMissingDirectory(t *testing.T) {
 	root := t.TempDir()
