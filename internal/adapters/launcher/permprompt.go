@@ -187,7 +187,7 @@ var capPrompts = map[domain.Caps]capPrompt{
 	domain.CapCapture:     {desc: "screen capture", grantable: true},
 	domain.CapKeyboard:    {desc: "type as a virtual keyboard", grantable: true},
 	domain.CapPointer:     {desc: "move and click as a virtual pointer", grantable: true},
-	domain.CapInputMethod: {desc: "act as an input method (sees text around the cursor)", grantable: true},
+	domain.CapInputMethod: {desc: "act as an input method: read text around the cursor and intercept keyboard input", grantable: true},
 	domain.CapClipboard:   {desc: "read and set the clipboard of every app", grantable: true},
 	domain.CapWindows:     {desc: "list, focus and close windows and switch workspaces", grantable: true},
 	domain.CapOutputs:     {desc: "output configuration and power", grantable: true},

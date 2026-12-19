@@ -206,7 +206,7 @@ func TestPermissionPromptCapDescriptions(t *testing.T) {
 		domain.CapCapture:     "screen capture",
 		domain.CapKeyboard:    "type as a virtual keyboard",
 		domain.CapPointer:     "move and click as a virtual pointer",
-		domain.CapInputMethod: "act as an input method (sees text around the cursor)",
+		domain.CapInputMethod: "act as an input method: read text around the cursor and intercept keyboard input",
 		domain.CapClipboard:   "read and set the clipboard of every app",
 		domain.CapWindows:     "list, focus and close windows and switch workspaces",
 		domain.CapOutputs:     "output configuration and power",
