@@ -96,9 +96,9 @@ func (m virtualKeyboardManager) CreateVirtualKeyboard(r *virtualkeyboard.ZwpVirt
 	activate := func() {
 		text := k.text
 		k.dropHeldKeymap()
-		k.inert, k.waiting = false, false
 		// A release whose press came while it waited is dropped.
-		k.dropReleases = true
+		k.dropReleases = k.waiting
+		k.inert, k.waiting = false, false
 		if text != "" {
 			if fd, size, err := keymapFile(text); err != nil {
 				s.log.Warn().Err(err).Msg("virtual keymap copy failed")

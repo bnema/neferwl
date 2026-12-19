@@ -122,8 +122,58 @@ func waitingOutputPower(t *testing.T, want uint32, changes ...ports.SetOutputs) 
 	}
 }
 
+// heldKeymapBytes returns the waiting keymap bytes per client, summed, and
+// in all.
+func heldKeymapBytes(t *testing.T, s *Server) (client, all int) {
+	t.Helper()
+	if !s.display.Do(func() {
+		all = s.heldKeymaps
+		for _, n := range s.heldKeymap {
+			client += n
+		}
+	}) {
+		t.Fatal("display stopped")
+	}
+	return client, all
+}
+
+// A waiting keyboard gives its keymap budget back when destroyed. A client
+// disconnect destroys its resources through the same OnDestroy.
+func TestWaitingKeyboardKeymapReleased(t *testing.T) {
+	s, _, _, dir := keyboardServer(t, withCaps(t, domain.CapCapture))
+	typer, kb := virtualTyper(t, s, dir)
+	sendVirtualKeymap(t, typer, kb, keymapText(t))
+	if err := typer.Roundtrip(); err != nil {
+		t.Fatal(err)
+	}
+	if client, _ := heldKeymapBytes(t, s); client == 0 {
+		t.Fatal("waiting keymap not held")
+	}
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestDestroy)
+	if err := typer.Roundtrip(); err != nil {
+		t.Fatal(err)
+	}
+	if client, all := heldKeymapBytes(t, s); client != 0 || all != 0 {
+		t.Fatalf("%d/%d bytes still held", client, all)
+	}
+	if n := pendingOn(t, s); n != 0 {
+		t.Fatalf("%d still pending", n)
+	}
+}
+
+// An immediately granted keyboard keeps the no_keymap error for a release
+// sent before any keymap: release filtering is for waiting keyboards only.
+func TestGrantedKeyboardReleaseNeedsKeymap(t *testing.T) {
+	s, _, _, dir := keyboardServer(t, withCaps(t, domain.CapKeyboard))
+	typer, kb := virtualTyper(t, s, dir)
+	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), uint32(0))
+	if err := typer.Roundtrip(); err == nil {
+		t.Fatal("release before a keymap got no protocol error")
+	}
+}
+
 // Waiting keyboards hold keymap text within the client budget, give it back
-// when they die, and a release whose press came while waiting is dropped.
+// on activation, and a release whose press came while waiting is dropped.
 func TestWaitingKeyboardKeymapBudget(t *testing.T) {
 	s, events, commands, dir := keyboardServer(t, withCaps(t, domain.CapCapture))
 	target, proxy := focusedTarget(t, s, events, commands, dir)
@@ -132,18 +182,7 @@ func TestWaitingKeyboardKeymapBudget(t *testing.T) {
 	sendVirtualKeymap(t, typer, kb, keymap)
 	requestProtocol(t, typer, kb, virtualkeyboard.ZwpVirtualKeyboardV1RequestKey, uint32(1), uint32(30), uint32(1))
 	roundtrip(t, typer, target)
-	held := func() (client, all int) {
-		t.Helper()
-		if !s.display.Do(func() {
-			all = s.heldKeymaps
-			for _, n := range s.heldKeymap {
-				client += n
-			}
-		}) {
-			t.Fatal("display stopped")
-		}
-		return client, all
-	}
+	held := func() (int, int) { t.Helper(); return heldKeymapBytes(t, s) }
 	if client, all := held(); client == 0 || client != all || client > maxHeldKeymapClient {
 		t.Fatalf("held %d for the client, %d in all", client, all)
 	}

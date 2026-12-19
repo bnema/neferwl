@@ -73,8 +73,9 @@ func (s *Server) mayCaptureFrame(c server.Client) bool {
 }
 
 // mayUseWith reuses a matching cached grant, or refreshes the peer identity.
-// A watcher pass always refreshes once per client and shares the result
-// across capabilities, including denied or unresolved decisions.
+// A watcher pass refreshes once per client and shares the result across
+// capabilities, including denied or unresolved decisions, unless the policy
+// changes or a grant expires during the pass.
 func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool {
 	if s.permissionTarget != (server.Client{}) && c != s.permissionTarget {
 		return true // Leave other clients' objects alone during targeted revocation.
