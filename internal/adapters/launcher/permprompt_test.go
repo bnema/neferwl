@@ -106,6 +106,8 @@ func newPromptHarness(t *testing.T, reply func(ctx context.Context, h *promptHar
 	exe.EXPECT().Trust(mock.Anything).Return(permissions.TrustTrusted, "").Maybe()
 	exe.EXPECT().Identity(mock.Anything).Return(1, 2, true).Maybe()
 	p.executables = exe
+	// Most tests exercise steady state; startup tests set the window back.
+	p.startupWindow = 0
 	for _, option := range options {
 		option(p)
 	}
@@ -310,7 +312,7 @@ func TestPermissionPromptTimeout(t *testing.T) {
 func TestPermissionPromptGrantFailures(t *testing.T) {
 	prompt := call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: screen capture.")}
 	grant := call{testPkexec, []string{"/usr/bin/neferwl", "permission", "add", "--expect-id", "1:2", "--", testExe, "capture"}}
-	fallback := call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '" + testExe + "' 'capture'")}
+	fallback := call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant. Is a polkit authentication agent running? Run: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '" + testExe + "' 'capture'")}
 	for _, tc := range []struct {
 		name    string
 		code    int
@@ -488,7 +490,7 @@ func TestPermissionPromptTimedFallbackQuotesArgv(t *testing.T) {
 		assertCalls(t, h.stop(),
 			call{testNotifySend, promptArgv(`a '$(not-a-command);\\074&lt;&amp; (/usr/bin/a '$(not-a-command);\\074&lt;&amp;) was denied access to: screen capture.`)},
 			call{testNotifySend, plainArgv(`a '$(not-a-command);\\074&lt;&amp; (/usr/bin/a '$(not-a-command);\\074&lt;&amp;) was blocked.` + "\n" +
-				`Could not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '24h' '--expect-id' '1:2' '--' '/usr/bin/a '\\''$(not-a-command);\\074&lt;&amp;' 'capture'`)},
+				`Could not grant. Is a polkit authentication agent running? Run: sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '24h' '--expect-id' '1:2' '--' '/usr/bin/a '\\''$(not-a-command);\\074&lt;&amp;' 'capture'`)},
 		)
 	})
 }
@@ -548,7 +550,7 @@ func TestPermissionPromptGroupsDenials(t *testing.T) {
 		assertCalls(t, h.stop(),
 			call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to:\n• screen capture\n• type as a virtual keyboard\nFor other denied permissions, run: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '" + testExe + "' 'input,admin'")},
 			call{testPkexec, []string{neferwlBin, "permission", "add", "--for", "1h", "--expect-id", "1:2", "--", testExe, "capture,keyboard"}},
-			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--expect-id' '1:2' '--' '" + testExe + "' 'capture,keyboard'")},
+			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant. Is a polkit authentication agent running? Run: sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--expect-id' '1:2' '--' '" + testExe + "' 'capture,keyboard'")},
 		)
 	})
 }
@@ -807,6 +809,56 @@ func TestPermissionPromptRejectsActionWhenTrustDeteriorates(t *testing.T) {
 		h.lookPath("notify-send", testNotifySend, nil)
 		resolve := h.runner.EXPECT().Resolve("pkexec").Return(testPkexec, nil).Once()
 		exe.EXPECT().Trust(testExe).Return(permissions.TrustReplaceable, "").NotBefore(initial, resolve).Once()
+		h.deny(testExe, domain.CapCapture)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")})
+	})
+}
+
+// Denials during the startup window share one notification whose buttons
+// grant every program in a single pkexec call.
+func TestPermissionPromptStartupBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, func(_ context.Context, _ *promptHarness, path string, args []string) (string, int, error) {
+			if path == testPkexec {
+				return "", 127, nil
+			}
+			if args[1] == "--wait" {
+				return "always", 0, nil
+			}
+			return "", 0, nil
+		}, func(p *PermissionPrompter) { p.startupWindow = promptStartupWindow })
+		h.lookPath("notify-send", testNotifySend, nil)
+		h.lookPath("pkexec", testPkexec, nil)
+		h.deny("/usr/bin/a", domain.CapClipboard)
+		<-time.After(5 * time.Second)
+		h.deny("/usr/bin/b", domain.CapKeyboard)
+		h.deny("/usr/bin/b", domain.CapInput)
+		<-time.After(promptStartupWindow - 5*time.Second - time.Nanosecond)
+		synctest.Wait()
+		assertCalls(t, h.recorded())
+		<-time.After(time.Nanosecond)
+		synctest.Wait()
+		args := []string{neferwlBin, "permission", "add", "--expect-id", "1:2", "--expect-id", "1:2", "--", "/usr/bin/a", "clipboard", "/usr/bin/b", "keyboard"}
+		assertCalls(t, h.stop(),
+			call{testNotifySend, []string{"--app-name=neferwl", "--wait", "-A", "1h=Allow all for 1 hour", "-A", "24h=Allow all for 24 hours", "-A", "always=Always allow all", "--", "NeferWL blocked a program",
+				"2 programs were denied access:\n• a (/usr/bin/a): read and set the clipboard of every app\n• b (/usr/bin/b): type as a virtual keyboard\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '/usr/bin/b' 'input,admin'"}},
+			call{testPkexec, args},
+			call{testNotifySend, plainArgv("Programs were blocked.\nCould not grant. Is a polkit authentication agent running? Run: " + sudoHint(args))},
+		)
+		if logs := h.log.String(); !strings.Contains(logs, "no polkit authentication agent") {
+			t.Fatalf("missing polkit hint:\n%s", logs)
+		}
+	})
+}
+
+// After the startup window, denials go back to one notification per program.
+func TestPermissionPromptAfterStartupWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer(""), func(p *PermissionPrompter) { p.startupWindow = promptStartupWindow })
+		h.lookPath("notify-send", testNotifySend, nil)
+		<-time.After(promptStartupWindow)
 		h.deny(testExe, domain.CapCapture)
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
