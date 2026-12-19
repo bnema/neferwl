@@ -38,6 +38,11 @@ const (
 // ancestors. This is diagnostic only: the filesystem may change afterwards.
 // A sticky writable directory is allowed if the checked child is root-owned.
 func ExeTrust(path string) (Trust, string) {
+	return ExeTrustOwnedBy(path, 0)
+}
+
+// ExeTrustOwnedBy checks executable trust against owner instead of root.
+func ExeTrustOwnedBy(path string, owner uint32) (Trust, string) {
 	if err := ValidExe(path); err != nil {
 		return TrustUnverifiable, "unverifiable: " + err.Error()
 	}
@@ -60,7 +65,7 @@ func ExeTrust(path string) (Trust, string) {
 		}
 		if reason == "" {
 			switch {
-			case st.Uid != 0:
+			case st.Uid != owner:
 				reason = fmt.Sprintf("%s is owned by uid %d: any program running as that user can replace it", p, st.Uid)
 			case fi.Mode().Perm()&0o022 != 0 && (!fi.IsDir() || fi.Mode()&fs.ModeSticky == 0):
 				reason = fmt.Sprintf("%s is writable by group or others (mode %04o): any program running as such a user can replace it", p, fi.Mode().Perm())

@@ -44,6 +44,50 @@ func (_m *mockprivilege) EXPECT() *mockprivilege_Expecter {
 	return &mockprivilege_Expecter{mock: &_m.Mock}
 }
 
+// ExeOwner provides a mock function for the type mockprivilege
+func (_mock *mockprivilege) ExeOwner() uint32 {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for ExeOwner")
+	}
+
+	var r0 uint32
+	if returnFunc, ok := ret.Get(0).(func() uint32); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(uint32)
+	}
+	return r0
+}
+
+// mockprivilege_ExeOwner_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ExeOwner'
+type mockprivilege_ExeOwner_Call struct {
+	*mock.Call
+}
+
+// ExeOwner is a helper method to define mock.On call
+func (_e *mockprivilege_Expecter) ExeOwner() *mockprivilege_ExeOwner_Call {
+	return &mockprivilege_ExeOwner_Call{Call: _e.mock.On("ExeOwner")}
+}
+
+func (_c *mockprivilege_ExeOwner_Call) Run(run func()) *mockprivilege_ExeOwner_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *mockprivilege_ExeOwner_Call) Return(v uint32) *mockprivilege_ExeOwner_Call {
+	_c.Call.Return(v)
+	return _c
+}
+
+func (_c *mockprivilege_ExeOwner_Call) RunAndReturn(run func() uint32) *mockprivilege_ExeOwner_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // FileOwner provides a mock function for the type mockprivilege
 func (_mock *mockprivilege) FileOwner() uint32 {
 	ret := _mock.Called()

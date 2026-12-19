@@ -28,6 +28,8 @@ func asUser(t *testing.T, euid int) *mockprivilege {
 	m := newMockprivilege(t)
 	m.EXPECT().Geteuid().Return(euid).Maybe()
 	m.EXPECT().FileOwner().Return(testUID).Maybe()
+	// Keep fixture executables untrusted even when the test runs as root.
+	m.EXPECT().ExeOwner().Return(testUID + 1).Maybe()
 	return m
 }
 
@@ -123,6 +125,18 @@ func TestPermissionListFileProblems(t *testing.T) {
 		code, out, errOut := runPermission(t, asUser(t, 1000), "list", "--file", path)
 		if code != 0 || !strings.Contains(out, "/usr/bin/sh  read  permanent") ||
 			!strings.Contains(errOut, "writable by group or others") || !strings.Contains(errOut, "denies every privileged feature") {
+			t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
+		}
+	})
+	t.Run("wrong owner", func(t *testing.T) {
+		path := permFile(t, "/missing-tool read\n", 0o644)
+		owner := testUID + 1
+		priv := newMockprivilege(t)
+		priv.EXPECT().FileOwner().Return(owner).Once()
+		priv.EXPECT().ExeOwner().Return(owner).Once()
+		code, out, errOut := runPermission(t, priv, "list", "--file", path)
+		want := fmt.Sprintf("owned by uid %d, want ", testUID)
+		if code != 0 || !strings.Contains(out, "/missing-tool  read  permanent") || !strings.Contains(errOut, want) {
 			t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
 		}
 	})
@@ -373,9 +387,9 @@ func TestExplainIdentityMismatch(t *testing.T) {
 // TestPermissionRegistered runs the registered command through Execute.
 func TestPermissionRegistered(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "permissions")
+	// Directory trust can affect stderr, but not dispatch or the missing-file result.
 	code, out, errOut := execute(t, "permission", "list", "--file", path)
-	// Production trust checks: the test directories are not root-owned.
-	if code != 0 || !strings.Contains(out, "no permissions file at "+path) || !strings.Contains(errOut, "want root") {
+	if code != 0 || !strings.Contains(out, "no permissions file at "+path) {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	if code, _, errOut := execute(t, "permission", "bogus"); code != 2 || !strings.Contains(errOut, "unknown permission verb") {

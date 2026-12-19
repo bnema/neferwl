@@ -26,13 +26,14 @@ import (
 )
 
 // privilege tells who runs the permission command and who must own the
-// permissions file: root for both in production. Tests use a generated mock
-// that claims root (or not) and names their own uid as the file owner.
+// permissions file and executables: root in production.
 type privilege interface {
 	// Geteuid is the effective uid of this process.
 	Geteuid() int
 	// FileOwner is the uid that owns the permissions file and its directories.
 	FileOwner() uint32
+	// ExeOwner is the trusted uid for executables and their ancestors.
+	ExeOwner() uint32
 }
 
 // osPrivilege is the production privilege: the real euid, root-owned file.
@@ -40,6 +41,7 @@ type osPrivilege struct{}
 
 func (osPrivilege) Geteuid() int      { return os.Geteuid() }
 func (osPrivilege) FileOwner() uint32 { return 0 }
+func (osPrivilege) ExeOwner() uint32  { return 0 }
 
 var permissionCmd = newPermissionCmd(osPrivilege{})
 
@@ -166,7 +168,7 @@ func (p permCmd) list(argv []string) error {
 		return err
 	}
 	for _, e := range entries {
-		for _, msg := range exeWarnings(e.Exe) {
+		for _, msg := range p.exeWarnings(e.Exe) {
 			p.warn("%s", msg)
 		}
 	}
@@ -208,13 +210,13 @@ func readUntrusted(path string) (*permissions.Policy, error) {
 }
 
 // exeWarnings describes why the listed executable exe is unsafe or useless.
-func exeWarnings(exe string) []string {
+func (p permCmd) exeWarnings(exe string) []string {
 	var out []string
 	shown := displayPath(exe)
 	if fi, err := os.Lstat(exe); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
 		out = append(out, shown+": is a symbolic link, entries must be real paths")
 	}
-	if trust, msg := permissions.ExeTrust(exe); trust != permissions.TrustTrusted {
+	if trust, msg := permissions.ExeTrustOwnedBy(exe, p.priv.ExeOwner()); trust != permissions.TrustTrusted {
 		out = append(out, shown+": "+displayPath(msg))
 	}
 	return out
@@ -332,7 +334,7 @@ func (p permCmd) add(argv []string) error {
 	if _, err := fmt.Fprintln(p.env.Stdout, line); err != nil {
 		return err
 	}
-	for _, msg := range exeWarnings(exe) {
+	for _, msg := range p.exeWarnings(exe) {
 		p.warn("%s", msg)
 	}
 	return nil
