@@ -26,6 +26,8 @@ import (
 
 const (
 	promptGroupWindow = 3 * time.Second
+	// promptBatchMax bounds the programs of one notification, and so its size.
+	promptBatchMax = 8
 	// promptStartupWindow delays prompts after start so programs launched
 	// with the session share one notification.
 	promptStartupWindow = 10 * time.Second
@@ -310,33 +312,14 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 	// Denials before startupEnd wait for it, so programs started with the
 	// session share one notification.
 	startupEnd := p.clock.Now().Add(p.startupWindow)
-	// show displays every group that became due together in one notification.
-	show := func(due []promptGroup, now time.Time) {
-		var batch []promptGroup
-		for _, group := range due {
-			if disabled || ctx.Err() != nil || !p.admitted(group.security) {
-				continue
-			}
-			if !p.matchesIdentity(group.key) {
-				gl := p.groupLog(group)
-				gl.Warn().Msg("permission prompt dropped: executable identity changed or could not be verified")
-				continue
-			}
-			batch = append(batch, group)
-		}
-		if len(batch) == 0 {
-			return
-		}
-		log := p.groupLog(batch[0])
-		if len(batch) > 1 {
+	// start shows batch in a worker when a slot is free.
+	var start func(batch []promptGroup, now time.Time)
+	start = func(batch []promptGroup, now time.Time) {
+		var log zerowrap.Logger
+		if len(batch) == 1 {
+			log = p.groupLog(batch[0])
+		} else {
 			log = p.log.WithField("programs", len(batch))
-		}
-		for len(recent) > 0 && now.Sub(recent[0]) >= promptRateWindow {
-			recent = slices.Delete(recent, 0, 1)
-		}
-		if len(recent) >= promptRateLimit {
-			log.Debug().Msg("permission denied; prompt rate limit reached")
-			return
 		}
 		if notifySend == "" {
 			path, err := p.runner.Resolve("notify-send")
@@ -365,6 +348,38 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 			}
 			p.promptMany(ctx, log, notifySend, batch, &pkexecMissing)
 		})
+	}
+	// show displays the groups that became due together: one notification
+	// per promptBatchMax programs, each charged as one prompt.
+	show := func(due []promptGroup, now time.Time) {
+		for len(recent) > 0 && now.Sub(recent[0]) >= promptRateWindow {
+			recent = slices.Delete(recent, 0, 1)
+		}
+		batch := due[:0]
+		for _, group := range due {
+			if disabled || ctx.Err() != nil || !p.admitted(group.security) {
+				continue
+			}
+			if len(recent) >= promptRateLimit {
+				gl := p.groupLog(group)
+				gl.Debug().Msg("permission denied; prompt rate limit reached")
+				continue
+			}
+			if !p.matchesIdentity(group.key) {
+				gl := p.groupLog(group)
+				gl.Warn().Msg("permission prompt dropped: executable identity changed or could not be verified")
+				continue
+			}
+			batch = append(batch, group)
+			if len(batch) < promptBatchMax {
+				continue
+			}
+			start(batch, now)
+			batch = due[len(due):] // a fresh slice: the worker owns the last one
+		}
+		if len(batch) != 0 {
+			start(batch, now)
+		}
 	}
 	for {
 		select {
@@ -443,17 +458,47 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 	}
 }
 
+// promptEntry is what a notification can offer for one group.
+type promptEntry struct {
+	group promptGroup
+	shown string // escaped "name (path)"
+	trust permissions.Trust
+	// grantable are the denied caps buttons may grant; descs describe them.
+	grantable domain.Caps
+	descs     []string
+	// manual names the caps only a terminal command grants; empty for none.
+	manual string
+}
+
+func (p *PermissionPrompter) entry(group promptGroup) promptEntry {
+	exe := group.key.exe
+	e := promptEntry{group: group, shown: notificationEscape(filepath.Base(exe)) + " (" + notificationEscape(exe) + ")"}
+	e.trust, _ = p.executables.Trust(exe)
+	for cap := domain.Caps(1); cap != 0; cap <<= 1 {
+		if info, ok := capPrompts[cap]; group.caps&cap != 0 && ok && info.grantable {
+			e.grantable |= cap
+			e.descs = append(e.descs, info.desc)
+		}
+	}
+	if group.caps&domain.CapInput != 0 {
+		e.manual = capPrompts[domain.CapInput].grant
+	} else if group.caps&domain.CapAdmin != 0 {
+		e.manual = capPrompts[domain.CapAdmin].grant
+	}
+	return e
+}
+
 // prompt shows one group and grants its grantable caps together.
 func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, notifySend string, group promptGroup, pkexecMissing *sync.Once) {
-	exe, denied, security := group.key.exe, group.caps, group.security
-	if utf8.RuneCountInString(exe) > promptExeRunes {
+	security := group.security
+	if utf8.RuneCountInString(group.key.exe) > promptExeRunes {
 		p.notify(ctx, log, security, notifySend, longPathHint)
 		return
 	}
-	shown := notificationEscape(filepath.Base(exe)) + " (" + notificationEscape(exe) + ")"
+	e := p.entry(group)
+	shown := e.shown
 	warning := ""
-	trust, _ := p.executables.Trust(exe)
-	switch trust {
+	switch e.trust {
 	case trustNonCanonical:
 		warning = "\nWarning: the executable path could not be verified as canonical; no automatic grant was offered."
 	case permissions.TrustReplaceable:
@@ -463,87 +508,162 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		p.notify(ctx, log, security, notifySend, shown+" was blocked. The executable could not be verified; no grant was offered.")
 		return
 	}
-	var grantable domain.Caps
-	var descriptions []string
-	for cap := domain.Caps(1); cap != 0; cap <<= 1 {
-		if info, ok := capPrompts[cap]; denied&cap != 0 && ok && info.grantable {
-			grantable |= cap
-			descriptions = append(descriptions, info.desc)
+	manualHint := ""
+	if e.manual != "" {
+		manualHint = "\nFor other denied permissions, run: " + sudoHint(grantArgs(group.key, e.manual, ""))
+	}
+	if e.grantable == 0 {
+		p.notify(ctx, log, security, notifySend, shown+" was blocked.\nRun: "+sudoHint(grantArgs(group.key, e.manual, ""))+warning)
+		return
+	}
+	desc := " " + e.descs[0] + "."
+	if len(e.descs) > 1 {
+		desc = "\n• " + strings.Join(e.descs, "\n• ")
+	}
+	if e.trust == trustNonCanonical {
+		p.notify(ctx, log, security, notifySend, shown+" was denied access to:"+desc+warning+
+			"\nRun: "+sudoHint(grantArgs(group.key, strings.Join(e.grantable.Names(), ","), ""))+manualHint)
+		return
+	}
+	action, ok := p.ask(ctx, log, security, notifySend, shown+" was denied access to:"+desc+warning+manualHint,
+		"1h=Allow for 1 hour", "24h=Allow for 24 hours", "always=Always allow")
+	if !ok {
+		return
+	}
+	p.grant(ctx, log, notifySend, security, []promptEntry{e}, action, pkexecMissing, func(args []string) string {
+		return shown + " was blocked.\n" + grantFailedHint + sudoHint(args) + warning
+	})
+}
+
+// promptMany shows several blocked programs in one notification. "Allow
+// all" grants the programs whose file only root can modify, in one pkexec
+// call; "Choose one by one" then shows each program on its own.
+func (p *PermissionPrompter) promptMany(ctx context.Context, log zerowrap.Logger, notifySend string, groups []promptGroup, pkexecMissing *sync.Once) {
+	security := groups[0].security
+	var body strings.Builder
+	body.WriteString(strconv.Itoa(len(groups)))
+	body.WriteString(" programs were blocked.")
+	all := make([]promptEntry, 0, len(groups)) // granted by "Allow all"
+	each := groups[:0]                         // shown by "Choose one by one"
+	for _, group := range groups {
+		body.WriteString("\n\n")
+		if utf8.RuneCountInString(group.key.exe) > promptExeRunes {
+			body.WriteString(longPathHint)
+			continue
+		}
+		e := p.entry(group)
+		body.WriteString(e.shown)
+		for _, d := range e.descs {
+			body.WriteString("\n  • ")
+			body.WriteString(d)
+		}
+		switch e.trust {
+		case permissions.TrustTrusted:
+			if e.grantable != 0 {
+				all = append(all, e)
+			}
+		case permissions.TrustReplaceable:
+			body.WriteString("\n  ⚠ Your user can modify this file: choose it one by one.")
+		case trustNonCanonical:
+			body.WriteString("\n  ⚠ Path not canonical, not granted by the buttons.")
+			if e.grantable != 0 {
+				body.WriteString("\n  Run: ")
+				body.WriteString(sudoHint(grantArgs(group.key, strings.Join(e.grantable.Names(), ","), "")))
+			}
+			e.grantable = 0
+		default:
+			body.WriteString("\n  ⚠ Could not be verified, not granted.")
+			e.grantable = 0
+		}
+		if e.manual != "" {
+			body.WriteString("\n  Also needs, from a terminal: ")
+			body.WriteString(sudoHint(grantArgs(group.key, e.manual, "")))
+		}
+		if e.grantable != 0 {
+			each = append(each, group)
 		}
 	}
-	manual := ""
-	if denied&domain.CapInput != 0 {
-		manual = capPrompts[domain.CapInput].grant
-	} else if denied&domain.CapAdmin != 0 {
-		manual = capPrompts[domain.CapAdmin].grant
-	}
-	manualHint := ""
-	if manual != "" {
-		manualHint = "\nFor other denied permissions, run: " + sudoHint(grantArgs(group.key, manual, ""))
-	}
-	if grantable == 0 {
-		p.notify(ctx, log, security, notifySend, shown+" was blocked.\nRun: "+sudoHint(grantArgs(group.key, manual, ""))+warning)
+	if len(each) == 0 {
+		p.notify(ctx, log, security, notifySend, body.String())
 		return
 	}
-	desc := " " + descriptions[0] + "."
-	if len(descriptions) > 1 {
-		desc = "\n• " + strings.Join(descriptions, "\n• ")
+	var action string
+	var ok bool
+	if len(all) == 0 {
+		action, ok = p.ask(ctx, log, security, notifySend, body.String(), "each=Choose one by one")
+	} else {
+		action, ok = p.ask(ctx, log, security, notifySend, body.String(), "always=Always allow all", "1h=Allow all for 1 hour", "each=Choose one by one")
 	}
-	if trust == trustNonCanonical {
-		p.notify(ctx, log, security, notifySend, shown+" was denied access to:"+desc+warning+
-			"\nRun: "+sudoHint(grantArgs(group.key, strings.Join(grantable.Names(), ","), ""))+manualHint)
+	if !ok {
 		return
 	}
+	if action != "each" {
+		p.grant(ctx, log, notifySend, security, all, action, pkexecMissing, func(args []string) string {
+			return "Programs were blocked.\n" + grantFailedHint + sudoHint(args)
+		})
+		return
+	}
+	// Already charged to the limits as one prompt: show each in turn.
+	for _, group := range each {
+		if ctx.Err() != nil || !p.admitted(security) {
+			return
+		}
+		p.prompt(ctx, p.groupLog(group), notifySend, group, pkexecMissing)
+	}
+}
+
+// ask shows body with actions ("name=label") and returns the chosen name.
+func (p *PermissionPrompter) ask(ctx context.Context, log zerowrap.Logger, security domain.SecurityState, notifySend, body string, actions ...string) (string, bool) {
+	args := make([]string, 0, 5+2*len(actions))
+	args = append(args, "--app-name=neferwl", "--wait")
+	for _, a := range actions {
+		args = append(args, "-A", a)
+	}
+	args = append(args, "--", promptSummary, body)
 	var out promptOutput
-	code, err := p.run(ctx, security, notifySend, []string{
-		"--app-name=neferwl", "--wait",
-		"-A", "1h=Allow for 1 hour",
-		"-A", "24h=Allow for 24 hours",
-		"-A", "always=Always allow",
-		"--", promptSummary, shown + " was denied access to:" + desc + warning + manualHint,
-	}, &out)
+	code, err := p.run(ctx, security, notifySend, args, &out)
 	if out.overflow {
 		err = errPromptOutputTooLong
 	}
 	if errors.Is(err, errPromptStale) {
-		return
+		return "", false
 	}
 	if err != nil || code != 0 {
 		if ctx.Err() == nil {
 			log.Warn().Err(err).Int("exit_code", code).Msg("permission prompt failed")
 		}
-		return
+		return "", false
 	}
 	action := strings.TrimSpace(string(out.buf[:out.n]))
-	switch action {
-	case "1h", "24h", "always":
-	case "":
+	if action == "" {
 		log.Debug().Msg("permission prompt dismissed")
-		return
-	default:
-		log.Warn().Msg("permission prompt returned an unknown action")
-		return
+		return "", false
 	}
-	args := grantArgs(group.key, strings.Join(grantable.Names(), ","), action)
-	fallback := shown + " was blocked.\n" + grantFailedHint + sudoHint(args) + warning
-	pkexec, err := p.runner.Resolve("pkexec")
+	for _, a := range actions {
+		if name, _, _ := strings.Cut(a, "="); name == action {
+			return action, true
+		}
+	}
+	log.Warn().Msg("permission prompt returned an unknown action")
+	return "", false
+}
+
+// grant runs pkexec for the entries still trusted and unchanged. fallback
+// builds the notification shown when it cannot.
+func (p *PermissionPrompter) grant(ctx context.Context, log zerowrap.Logger, notifySend string, security domain.SecurityState, entries []promptEntry, action string, pkexecMissing *sync.Once, fallback func(args []string) string) {
+	pkexec, resolveErr := p.runner.Resolve("pkexec")
 	if !p.admitted(security) || ctx.Err() != nil {
 		return
 	}
-	if !p.matchesIdentity(group.key) {
-		log.Warn().Msg("permission grant dropped: executable identity changed or could not be verified")
+	if entries = p.stillGrantable(log, entries); len(entries) == 0 {
 		return
 	}
-	if !p.retainsTrust(exe, trust) {
-		log.Warn().Msg("permission grant dropped: executable trust deteriorated")
+	if resolveErr != nil {
+		pkexecMissing.Do(func() { log.Warn().Err(resolveErr).Msg("permission grant failed: pkexec not found") })
+		p.notify(ctx, log, security, notifySend, fallback(entriesArgs(entries, action)))
 		return
 	}
-	if err != nil {
-		pkexecMissing.Do(func() { log.Warn().Err(err).Msg("permission grant failed: pkexec not found") })
-		p.notify(ctx, log, security, notifySend, fallback)
-		return
-	}
-	code, err = p.run(ctx, security, pkexec, args, nil)
+	code, err := p.run(ctx, security, pkexec, entriesArgs(entries, action), nil)
 	switch {
 	case ctx.Err() != nil || errors.Is(err, errPromptStale):
 	case err == nil && code == 0:
@@ -552,10 +672,27 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		log.Debug().Msg("permission grant not authorized")
 	default:
 		logGrantFailure(log, err, code)
-		if p.retainsTrust(exe, trust) && p.matchesIdentity(group.key) {
-			p.notify(ctx, log, security, notifySend, fallback)
+		if entries = p.stillGrantable(log, entries); len(entries) != 0 {
+			p.notify(ctx, log, security, notifySend, fallback(entriesArgs(entries, action)))
 		}
 	}
+}
+
+// stillGrantable keeps, in place, the entries whose executable is unchanged
+// and still as trusted as when shown.
+func (p *PermissionPrompter) stillGrantable(log zerowrap.Logger, entries []promptEntry) []promptEntry {
+	kept := entries[:0]
+	for _, e := range entries {
+		switch {
+		case !p.matchesIdentity(e.group.key):
+			log.Warn().Msg("permission grant dropped: executable identity changed or could not be verified")
+		case !p.retainsTrust(e.group.key.exe, e.trust):
+			log.Warn().Msg("permission grant dropped: executable trust deteriorated")
+		default:
+			kept = append(kept, e)
+		}
+	}
+	return kept
 }
 
 // grantFailedHint starts the fallback shown when pkexec fails. pkexec exits
@@ -573,152 +710,6 @@ func logGrantFailure(log zerowrap.Logger, err error, code int) {
 
 func (p *PermissionPrompter) groupLog(group promptGroup) zerowrap.Logger {
 	return p.log.WithFields(map[string]any{"exe": escapedPromptPath(filepath.Base(group.key.exe)), "cap": strings.Join(group.caps.Names(), ",")})
-}
-
-// batchEntry is one program of a grouped notification.
-type batchEntry struct {
-	group     promptGroup
-	trust     permissions.Trust
-	grantable domain.Caps
-}
-
-// promptMany shows several blocked programs in one notification. Its buttons
-// grant every trusted program at once through a single pkexec call.
-func (p *PermissionPrompter) promptMany(ctx context.Context, log zerowrap.Logger, notifySend string, groups []promptGroup, pkexecMissing *sync.Once) {
-	security := groups[0].security
-	var body strings.Builder
-	var hints []string
-	var offered []batchEntry
-	for _, group := range groups {
-		exe := group.key.exe
-		if utf8.RuneCountInString(exe) > promptExeRunes {
-			hints = append(hints, longPathHint)
-			continue
-		}
-		shown := notificationEscape(filepath.Base(exe)) + " (" + notificationEscape(exe) + ")"
-		trust, _ := p.executables.Trust(exe)
-		var grantable domain.Caps
-		var descriptions []string
-		for cap := domain.Caps(1); cap != 0; cap <<= 1 {
-			if info, ok := capPrompts[cap]; group.caps&cap != 0 && ok && info.grantable {
-				grantable |= cap
-				descriptions = append(descriptions, info.desc)
-			}
-		}
-		manual := ""
-		if group.caps&domain.CapInput != 0 {
-			manual = capPrompts[domain.CapInput].grant
-		} else if group.caps&domain.CapAdmin != 0 {
-			manual = capPrompts[domain.CapAdmin].grant
-		}
-		line := "\n• " + shown
-		if len(descriptions) != 0 {
-			line += ": " + strings.Join(descriptions, ", ")
-		}
-		switch trust {
-		case permissions.TrustTrusted:
-		case permissions.TrustReplaceable:
-			line += " (your user can modify this file)"
-		case trustNonCanonical:
-			line += " (path not canonical, not granted by the buttons)"
-			if grantable != 0 {
-				hints = append(hints, sudoHint(grantArgs(group.key, strings.Join(grantable.Names(), ","), "")))
-			}
-			grantable = 0
-		default:
-			line += " (could not be verified, not granted)"
-			grantable = 0
-		}
-		if manual != "" {
-			hints = append(hints, sudoHint(grantArgs(group.key, manual, "")))
-		}
-		body.WriteString(line)
-		if grantable != 0 {
-			offered = append(offered, batchEntry{group, trust, grantable})
-		}
-	}
-	text := strconv.Itoa(len(groups)) + " programs were denied access:" + body.String()
-	for _, hint := range hints {
-		text += "\nRun: " + hint
-	}
-	if len(offered) == 0 {
-		p.notify(ctx, log, security, notifySend, text)
-		return
-	}
-	if len(offered) < len(groups) {
-		text += "\nThe buttons grant only the programs without a Run line."
-	}
-	var out promptOutput
-	code, err := p.run(ctx, security, notifySend, []string{
-		"--app-name=neferwl", "--wait",
-		"-A", "1h=Allow all for 1 hour",
-		"-A", "24h=Allow all for 24 hours",
-		"-A", "always=Always allow all",
-		"--", promptSummary, text,
-	}, &out)
-	if out.overflow {
-		err = errPromptOutputTooLong
-	}
-	if errors.Is(err, errPromptStale) {
-		return
-	}
-	if err != nil || code != 0 {
-		if ctx.Err() == nil {
-			log.Warn().Err(err).Int("exit_code", code).Msg("permission prompt failed")
-		}
-		return
-	}
-	action := strings.TrimSpace(string(out.buf[:out.n]))
-	switch action {
-	case "1h", "24h", "always":
-	case "":
-		log.Debug().Msg("permission prompt dismissed")
-		return
-	default:
-		log.Warn().Msg("permission prompt returned an unknown action")
-		return
-	}
-	pkexec, resolveErr := p.runner.Resolve("pkexec")
-	if !p.admitted(security) || ctx.Err() != nil {
-		return
-	}
-	var keys []promptKey
-	var caps []string
-	for _, entry := range offered {
-		if !p.matchesIdentity(entry.group.key) {
-			gl := p.groupLog(entry.group)
-			gl.Warn().Msg("permission grant dropped: executable identity changed or could not be verified")
-			continue
-		}
-		if !p.retainsTrust(entry.group.key.exe, entry.trust) {
-			gl := p.groupLog(entry.group)
-			gl.Warn().Msg("permission grant dropped: executable trust deteriorated")
-			continue
-		}
-		keys = append(keys, entry.group.key)
-		caps = append(caps, strings.Join(entry.grantable.Names(), ","))
-	}
-	if len(keys) == 0 {
-		return
-	}
-	args := grantManyArgs(keys, caps, action)
-	fallback := "Programs were blocked.\n" + grantFailedHint + sudoHint(args)
-	if resolveErr != nil {
-		pkexecMissing.Do(func() { log.Warn().Err(resolveErr).Msg("permission grant failed: pkexec not found") })
-		p.notify(ctx, log, security, notifySend, fallback)
-		return
-	}
-	code, err = p.run(ctx, security, pkexec, args, nil)
-	switch {
-	case ctx.Err() != nil || errors.Is(err, errPromptStale):
-	case err == nil && code == 0:
-		log.Info().Msg("permission granted")
-	case err == nil && code == 126:
-		log.Debug().Msg("permission grant not authorized")
-	default:
-		logGrantFailure(log, err, code)
-		p.notify(ctx, log, security, notifySend, fallback)
-	}
 }
 
 // notify shows a notification without actions.
@@ -756,26 +747,36 @@ var notificationReplacer = strings.NewReplacer(`\`, `\\`, "&", "&amp;", "<", "&l
 func notificationEscape(s string) string { return notificationReplacer.Replace(s) }
 
 func grantArgs(key promptKey, caps, action string) []string {
-	args := []string{neferwlBin, "permission", "add"}
-	if action == "1h" || action == "24h" {
-		args = append(args, "--for", action)
-	}
-	args = append(args, "--expect-id", strconv.FormatUint(key.dev, 10)+":"+strconv.FormatUint(key.ino, 10))
-	return append(args, "--", key.exe, caps)
+	return appendGrant(grantPrefix(action, 1), key, caps, true)
 }
 
-// grantManyArgs grants caps[i] to keys[i] in one privileged call.
-func grantManyArgs(keys []promptKey, caps []string, action string) []string {
-	args := []string{neferwlBin, "permission", "add"}
+// entriesArgs grants each entry its grantable caps in one privileged call.
+func entriesArgs(entries []promptEntry, action string) []string {
+	args := grantPrefix(action, len(entries))
+	for _, e := range entries {
+		args = appendGrant(args, e.group.key, "", false)
+	}
+	args = append(args, "--")
+	for _, e := range entries {
+		args = append(args, e.group.key.exe, strings.Join(e.grantable.Names(), ","))
+	}
+	return args
+}
+
+func grantPrefix(action string, n int) []string {
+	args := make([]string, 0, 7+4*n)
+	args = append(args, neferwlBin, "permission", "add")
 	if action == "1h" || action == "24h" {
 		args = append(args, "--for", action)
 	}
-	for _, key := range keys {
-		args = append(args, "--expect-id", strconv.FormatUint(key.dev, 10)+":"+strconv.FormatUint(key.ino, 10))
-	}
-	args = append(args, "--")
-	for i, key := range keys {
-		args = append(args, key.exe, caps[i])
+	return args
+}
+
+// appendGrant appends key's --expect-id and, when whole, "-- exe caps".
+func appendGrant(args []string, key promptKey, caps string, whole bool) []string {
+	args = append(args, "--expect-id", strconv.FormatUint(key.dev, 10)+":"+strconv.FormatUint(key.ino, 10))
+	if whole {
+		args = append(args, "--", key.exe, caps)
 	}
 	return args
 }

@@ -145,9 +145,11 @@ Denial notifications are best-effort, on the DRM desktop only. They require
 a trusted `notify-send`; headless sessions log denials instead. Denials for the same
 executable (path, device and inode) within a 3-second window are grouped into
 one notification. During the first 10 seconds of the session, denials wait
-until the end of that window and every program blocked at startup shares a
-single notification. Its buttons grant all listed programs in one `pkexec`
-call. Repeat prompts for an executable are suppressed for
+until the end of that window, and programs blocked at startup share one
+notification (up to eight per notification). **Always allow all** and
+**Allow all for 1 hour** grant, in one `pkexec` call, every listed program
+whose file only root can modify. **Choose one by one** then shows each
+program on its own. Repeat prompts for an executable are suppressed for
 10 minutes. At most six prompts start per minute and three can be active at
 once. Wayland also suppresses repeat reports per connection and cap under the
 same policy; excess reports can be dropped.

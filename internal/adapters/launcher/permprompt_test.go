@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -158,6 +159,10 @@ func answer(action string) func(context.Context, *promptHarness, string, []strin
 
 func promptArgv(body string) []string {
 	return []string{"--app-name=neferwl", "--wait", "-A", "1h=Allow for 1 hour", "-A", "24h=Allow for 24 hours", "-A", "always=Always allow", "--", "NeferWL blocked a program", body}
+}
+
+func batchArgv(body string) []string {
+	return []string{"--app-name=neferwl", "--wait", "-A", "always=Always allow all", "-A", "1h=Allow all for 1 hour", "-A", "each=Choose one by one", "--", "NeferWL blocked a program", body}
 }
 
 func plainArgv(body string) []string {
@@ -842,8 +847,7 @@ func TestPermissionPromptStartupBatch(t *testing.T) {
 		synctest.Wait()
 		args := []string{neferwlBin, "permission", "add", "--expect-id", "1:2", "--expect-id", "1:2", "--", "/usr/bin/a", "clipboard", "/usr/bin/b", "keyboard"}
 		assertCalls(t, h.stop(),
-			call{testNotifySend, []string{"--app-name=neferwl", "--wait", "-A", "1h=Allow all for 1 hour", "-A", "24h=Allow all for 24 hours", "-A", "always=Always allow all", "--", "NeferWL blocked a program",
-				"2 programs were denied access:\n• a (/usr/bin/a): read and set the clipboard of every app\n• b (/usr/bin/b): type as a virtual keyboard\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '/usr/bin/b' 'input,admin'"}},
+			call{testNotifySend, batchArgv("2 programs were blocked.\n\na (/usr/bin/a)\n  • read and set the clipboard of every app\n\nb (/usr/bin/b)\n  • type as a virtual keyboard\n  Also needs, from a terminal: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '/usr/bin/b' 'input,admin'")},
 			call{testPkexec, args},
 			call{testNotifySend, plainArgv("Programs were blocked.\nCould not grant. Is a polkit authentication agent running? Run: " + sudoHint(args))},
 		)
@@ -863,5 +867,58 @@ func TestPermissionPromptAfterStartupWindow(t *testing.T) {
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
 		assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")})
+	})
+}
+
+// "Choose one by one" shows each program on its own without charging the
+// limits again; "Allow all" skips files the user can modify.
+func TestPermissionPromptBatchChooseEach(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		exe := newMockpromptExecutables(t)
+		exe.EXPECT().Identity(mock.Anything).Return(1, 2, true).Maybe()
+		exe.EXPECT().Trust("/usr/bin/a").Return(permissions.TrustTrusted, "").Maybe()
+		exe.EXPECT().Trust("/home/u/b").Return(permissions.TrustReplaceable, "").Maybe()
+		var replies []string
+		h := newPromptHarness(t, func(_ context.Context, _ *promptHarness, path string, args []string) (string, int, error) {
+			if path == testNotifySend && args[1] == "--wait" {
+				r := replies[0]
+				replies = replies[1:]
+				return r, 0, nil
+			}
+			return "", 0, nil
+		}, func(p *PermissionPrompter) { p.executables = exe; p.startupWindow = promptStartupWindow })
+		replies = []string{"each", "", "always"}
+		h.lookPath("notify-send", testNotifySend, nil)
+		h.lookPath("pkexec", testPkexec, nil)
+		h.deny("/usr/bin/a", domain.CapClipboard)
+		h.deny("/home/u/b", domain.CapKeyboard)
+		<-time.After(promptStartupWindow)
+		synctest.Wait()
+		assertCalls(t, h.stop(),
+			call{testNotifySend, batchArgv("2 programs were blocked.\n\na (/usr/bin/a)\n  • read and set the clipboard of every app\n\nb (/home/u/b)\n  • type as a virtual keyboard\n  ⚠ Your user can modify this file: choose it one by one.")},
+			call{testNotifySend, promptArgv("a (/usr/bin/a) was denied access to: read and set the clipboard of every app.")},
+			call{testNotifySend, promptArgv("b (/home/u/b) was denied access to: type as a virtual keyboard.\n" + writableWarning)},
+			call{testPkexec, []string{neferwlBin, "permission", "add", "--expect-id", "1:2", "--", "/home/u/b", "keyboard"}},
+		)
+	})
+}
+
+// A long startup burst is split into notifications of promptBatchMax programs.
+func TestPermissionPromptBatchSplits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer(""), func(p *PermissionPrompter) { p.startupWindow = promptStartupWindow })
+		h.lookPath("notify-send", testNotifySend, nil)
+		for i := range promptBatchMax + 1 {
+			h.deny(fmt.Sprintf("/usr/bin/t%d", i), domain.CapCapture)
+		}
+		<-time.After(promptStartupWindow)
+		synctest.Wait()
+		got := h.stop()
+		// Workers run concurrently: order the calls by body.
+		slices.SortFunc(got, func(a, b call) int { return strings.Compare(a.args[len(a.args)-1], b.args[len(b.args)-1]) })
+		if len(got) != 2 || !strings.HasPrefix(got[0].args[len(got[0].args)-1], fmt.Sprintf("%d programs", promptBatchMax)) ||
+			got[1].args[len(got[1].args)-1] != "t8 (/usr/bin/t8) was denied access to: screen capture." {
+			t.Fatalf("unexpected split: %q", got)
+		}
 	})
 }
