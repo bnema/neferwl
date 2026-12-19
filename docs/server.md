@@ -14,6 +14,7 @@ box, demo recordings or tests in CI.
 | Input devices | None; input comes from the [control socket](control.md) | Reads `/dev/input/event*` directly |
 | `--input-devices` | `grab` reads devices too | `none` reads none |
 | Screen casting and screensaver D-Bus services | Only with `--dbus` | Always |
+| [Wayland permissions](permissions.md) | Checks skipped for regular clients | Deny by default |
 | Scale changes | Not saved | Saved to the config |
 | Terminal at startup | Opens | None |
 | GPU | Any Vulkan device | A DRM render node; software rasterizers are refused |
@@ -100,7 +101,8 @@ neferwl -s server shot --output tv
 
 Tools using `zwlr_virtual_pointer_v1` move the pointer like a real mouse, so
 focus, hover and drags behave as they would for a person. Run them with the
-session's `WAYLAND_DISPLAY` and grant their executable the [`pointer` cap](permissions.md#capabilities):
+session's `WAYLAND_DISPLAY`. In the persistent profile, grant their executable
+the [`pointer` cap](permissions.md#capabilities):
 
 ```sh
 neferwl pointer abs 0.5 0.5 click
@@ -116,10 +118,10 @@ neferwl pointer move 200 -50 click right
 
 ### wayvnc
 
-[wayvnc](https://github.com/any1/wayvnc) captures an output with wlr-screencopy and injects input through the virtual pointer and keyboard. Grant its executable the [caps it needs](permissions.md#packaged-defaults-and-common-tools), then run it in the session:
+[wayvnc](https://github.com/any1/wayvnc) captures an output with wlr-screencopy and injects input through the virtual pointer and keyboard. In the persistent profile, grant its executable the [caps it needs](permissions.md#packaged-defaults-and-common-tools), then run it in the session:
 
 ```sh
-sudo neferwl permission add -- /usr/bin/wayvnc capture,keyboard,pointer,outputs
+sudo neferwl permission add -- /usr/bin/wayvnc capture,keyboard,pointer
 wayvnc -o tv 127.0.0.1 5900
 ```
 

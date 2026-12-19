@@ -1,10 +1,16 @@
 # Permissions
 
-NeferWL uses one root-owned file, `/etc/neferwl/permissions`. It denies access
-by default: an unlisted executable gets no capabilities (caps). The file gates
-commands on the DRM desktop control socket, Wayland and D-Bus capture, and the
-privileged Wayland protocols below. The headless control socket instead gives
-same-user clients full control; its Wayland protocols still use the file.
+NeferWL uses one root-owned file, `/etc/neferwl/permissions`. Privileged
+Wayland protocols are deny-by-default on the DRM desktop and in persistent
+headless sessions: unlisted executables get no capabilities (caps).
+Ephemeral headless sessions (`neferwl session new` by default, or
+`--backend=headless --profile=ephemeral`) skip Wayland permission checks for
+regular clients. Sandboxed clients are still refused and cannot see or bind
+gated globals.
+
+The DRM desktop control socket uses the file; headless control sockets give
+same-user clients full control in either profile. The screencast D-Bus service
+requires `capture` wherever it is enabled.
 
 ## Identity and sandboxes
 
@@ -35,7 +41,8 @@ Sandboxed apps use the desktop portal for capture.
   are allowed. Wildcards are not allowed.
 - Separate caps with commas and no spaces. Unknown or empty caps are invalid.
   Blank lines and lines starting with `#` are ignored.
-- Without `until=`, the line is permanent. The executable receives the union
+- Without `until=`, the line is permanent. The zero timestamp
+  (`0001-01-01T00:00:00Z`) is invalid. The executable receives the union
   of its unexpired lines. `input` is suppressed whenever that union lacks
   `admin`, including when the last active `admin` line expires.
 - The file must be a regular file of at most 1 MiB. It and every parent
@@ -70,9 +77,23 @@ or moves, the policy grants nothing until NeferWL can watch the configured
 path and reload it. If the watch cannot be set up, the log asks for a restart
 to apply edits; timed grants still expire.
 
-When a grant is removed or expires, NeferWL revokes affected live Wayland
-objects, such as virtual keyboards and clipboard devices. Open desktop
-control connections also lose access to commands that require the cap.
+When a client loses a cap, NeferWL handles its live objects as follows:
+
+| Cap | What happens |
+|---|---|
+| `keyboard` | Virtual keyboards release held keys and become inert. |
+| `pointer` | Virtual pointers discard queued input, release forwarded buttons and become inert. |
+| `clipboard` | Data-control devices receive `finished`, their clipboard and primary selections are withdrawn, and their offers refuse further `receive` requests. |
+| `input-method` | The input method receives `unavailable`, becomes inert and loses its seat slot and keyboard grab. |
+| `windows` | Toplevel managers and lists receive `finished` and close their handles. Workspace managers receive `finished` and discard pending changes. |
+| `outputs` | Output managers receive `finished` and cancel outstanding configurations. Output-power objects receive `failed` and become inert. |
+| `capture` | Ext-image-copy capture sessions receive `stopped`, capture exclusions are removed, and D-Bus screencast sessions close. |
+
+Capture frames already handed to the renderer can complete, but retries and
+further frames must pass the gate. Revocation cannot take back data from a
+clipboard pipe already handed to a client. Open desktop control connections
+lose access to commands that require the cap.
+
 NeferWL schedules a timer for the next expiry and rechecks the wall clock
 every 10 seconds to catch forward clock changes or resume from suspend. Once
 NeferWL records a grant as expired, the same executable and expiry cannot be
@@ -93,7 +114,8 @@ sudo neferwl permission rm -- /usr/bin/wtype
 `list` shows one row per line, with expiry status and warnings. Omit `--for`
 or use `--for 0` to merge caps into a permanent line or create one. A positive
 Go duration (for example `--for 1h`) appends a separate timed line without
-changing other grants. Successful edits prune expired lines.
+changing other grants. Successful edits prune expired lines across the file
+and validate the resulting policy before replacing it.
 
 `rm` revokes the named caps across every line for the executable and drops
 empty lines. Omit the caps to remove all its lines. An edit must not leave
@@ -107,20 +129,29 @@ users after an edit, even if the previous policy had a more restrictive mode.
 
 ## Denial notifications
 
-When NeferWL can identify a blocked executable, it can show a desktop
-notification. **Allow for 1 hour**, **Allow for 24 hours**, and **Always allow**
-run `/usr/bin/neferwl permission add` through `pkexec`. The packaged polkit
-policy requires administrator authentication in an active session.
+Denial notifications are best-effort, on the DRM desktop only. They require
+a trusted `notify-send`; headless sessions log denials instead. Denials for the same
+executable (path, device and inode) within a 3-second window are grouped into
+one notification. Repeat prompts for that executable are suppressed for
+10 minutes. At most six prompts start per minute and three can be active at
+once. Wayland also suppresses repeat reports per connection and cap under the
+same policy; excess reports can be dropped.
 
-Repeats for the same executable and cap are suppressed for 10 minutes, and
-at most three prompts are active at once. `input` and `admin` denials show a
-command instead of buttons. If `pkexec` is missing or the grant fails, the
-notification can show the `sudo` fallback. If notifications are unavailable,
-run the command in a terminal, for example:
+**Allow for 1 hour**, **Allow for 24 hours**, and **Always allow** grant the
+listed caps together and require a trusted `pkexec`. The packaged polkit policy requires
+administrator authentication in an active session. Timed grants are separate:
+for example, granting `keyboard` for one hour leaves an existing permanent
+`capture` grant unchanged. `input` and `admin` get a command instead of buttons.
+If `pkexec` is missing or the grant fails, a fallback notification can show
+the `sudo` command with the selected duration. You can also grant from a terminal:
 
 ```sh
 sudo neferwl permission add --for 1h -- /usr/bin/wtype keyboard
 ```
+
+After a grant, the client may need to reconnect or recreate its object. When
+a timed grant expires, the next denial is eligible to prompt again, subject
+to the same limits.
 
 ## Packaged defaults and common tools
 
@@ -130,23 +161,25 @@ sudo neferwl permission add --for 1h -- /usr/bin/wtype keyboard
 | `/usr/lib/xdg-desktop-portal-gnome`, `/usr/libexec/xdg-desktop-portal-gnome` | `capture` |
 | `/usr/lib/ibus/ibus-wayland`, `/usr/lib/ibus/ibus-ui-gtk3` | `input-method,keyboard` |
 
-Caps from a tool probe:
+Verified minimum grants for common use:
 
 | Tool | Caps |
 |---|---|
-| `grim` | `capture,windows` |
-| `nefercap` | `capture,windows` |
-| `wayvnc` | `capture,keyboard,pointer,outputs` |
+| `grim`, `nefercap` (including window selection) | `capture,windows` |
+| `wayvnc` (output streaming with keyboard and pointer, as tested by `make e2e-wayvnc`) | `capture,keyboard,pointer` |
 | `wtype` | `keyboard` |
-| `wl-paste --watch` / `cliphist` | `clipboard` |
-| `wl-copy` | `clipboard` |
+| `wl-copy`, `wl-paste` | `clipboard` |
 
-`wl-copy` and `wl-paste` exit with an error when denied. For `wl-paste --watch`
-piping to or invoking `cliphist`, grant the cap to `wl-paste`, the Wayland client.
+Optional requests observed: `wayvnc` also requests `outputs`, but does not
+need it for the tested mode.
+
+Denial behaviour depends on the wl-clipboard version; denied `wl-paste` may
+abort. For `wl-paste --watch` piping to or invoking `cliphist`, grant the cap
+to `wl-paste`, the Wayland client.
 
 ## Limits and recovery
 
-- Wayland and desktop control checks require Linux 6.5 or later for
+- Gated Wayland and desktop control checks require Linux 6.5 or later for
   `SO_PEERPIDFD`. Without it, those clients cannot be identified and get no caps.
 - A grant applies to anything the listed program does, not just the command
   you intended. For example, a listed `wtype` can type for any caller that

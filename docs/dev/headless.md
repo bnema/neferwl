@@ -5,6 +5,12 @@ session has its own Wayland display, control socket and logs, so the desktop
 stays untouched. [Session control](../control.md) documents every control
 command; this page covers testing NeferWL itself.
 
+Ephemeral sessions (`session new` by default) skip Wayland permission checks
+for regular clients; persistent sessions deny privileged Wayland requests by
+default. Sandboxed clients still cannot use those protocols. The headless
+control socket gives same-user clients full control, and D-Bus screencast
+requires `capture` when enabled. See [Permissions](../permissions.md).
+
 ## End-to-end recipe
 
 ```sh
@@ -64,7 +70,7 @@ Check the result with `neferwl -s <id> state` (`.window.id` is the focused windo
 
 ## wayvnc check
 
-`make e2e-wayvnc` runs `TestWayVNC` (build tag `wayvnc`; skips without `wayvnc` on `PATH`). A headless NeferWL with a 320x240 output grants wayvnc `capture,keyboard,pointer` in a throwaway [permissions file](../permissions.md) and maps a client that shows a red square; then `wayvnc -o HEADLESS-1` runs on a free localhost port. A minimal RFB client in the test checks that the framebuffer has the output's size and shows the square, that a pointer event over the square enters the client and a click reaches it, and that a key event types `a` (KEY_A) into the focused client.
+`make e2e-wayvnc` runs `TestWayVNC` (build tag `wayvnc`; skips without `wayvnc` on `PATH`). The test uses a throwaway permissions file to exercise the gates, granting wayvnc only `capture,keyboard,pointer`. It starts a headless session with a 320x240 output and maps a client that shows a red square; then `wayvnc -o HEADLESS-1` runs on a free localhost port. A minimal RFB client in the test checks that the framebuffer has the output's size and shows the square, that a pointer event over the square enters the client and a click reaches it, and that a key event types `a` (KEY_A) into the focused client.
 
 ## X11 check
 

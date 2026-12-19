@@ -3,7 +3,6 @@
 NeferWL supports `zwlr_screencopy_manager_v1` (used by `grim`) and `ext_image_copy_capture_manager_v1` (used by recorders).
 
 - A red indicator shows on screen while something is captured.
-- Capture requires a grant in the [permissions file](permissions.md).
 - Sandboxed apps (Flatpak) must go through the [portal](#portals).
 
 ## Sources
@@ -42,9 +41,10 @@ A screenshot flashes the indicator for one second; a recording keeps it on.
 
 ## Permissions
 
-Wayland capture and D-Bus screencast require the `capture` cap. See
-[Permissions](permissions.md) for grants, defaults and troubleshooting.
-Wayland capture is blocked while the session is locked. Each wlr-screencopy
+D-Bus screencast always requires the `capture` cap. Wayland capture requires
+it on the DRM desktop and in persistent headless sessions; it is also blocked
+while those sessions are locked. See [Permissions](permissions.md) for grants,
+defaults and troubleshooting. Where Wayland capture is gated, each wlr-screencopy
 frame request is checked; ext-image-copy-capture frames can reuse the verdict
 until a policy change or grant expiry.
 
@@ -55,7 +55,7 @@ NeferWL serves the GNOME ScreenCast, DisplayConfig, Introspect and Screenshot D-
 - **Screen sharing** in browsers and apps: install `xdg-desktop-portal-gnome` and run PipeWire. The portal dialog lists monitors and windows with their titles; the stream is a PipeWire video node. Without PipeWire, the ScreenCast interface is not offered.
 - **GPU buffers only**: the stream's buffers are DMA-BUFs the GPU allocates (DRM format modifiers), and every frame is copied into them on the GPU, synchronised through the buffers' implicit fences. No frame goes through CPU memory and no shared-memory (memfd) buffer is offered: a program that cannot take DMA-BUF frames (or a GPU that cannot export them) gets no stream, and the cast ends with a `dmabuf` reason in the log. OBS, browsers, Sunshine and GStreamer's `pipewiresrc` take DMA-BUF. `wlr-screencopy` clients such as grim still get shared-memory frames.
 - **Screenshots** through the portal, interactive or not: install [nefercap](https://github.com/bnema/nefercap), which writes the PNG.
-- A cast keeps the indicator on until it ends. It ends when the session locks, the output or window goes away, the client stops it or disconnects, or NeferWL loses the D-Bus connection. When the receiving program stops reading, the stream pauses (no frames are rendered) and the cast stays open for the next reader, as in GNOME.
+- A cast keeps the indicator on until it ends. It ends when the caller loses `capture`, the session locks, the output or window goes away, the client stops it or disconnects, or NeferWL loses the D-Bus connection. When the receiving program stops reading, the stream pauses (no frames are rendered) and the cast stays open for the next reader, as in GNOME.
 - **HDR**: sharing an output that shows HDR offers 10-bit PQ first (`xBGR_210LE`, BT.2020 primaries, SMPTE 2084, full-range RGB), with no tone mapping, and 8-bit sRGB (`BGRx`, `BGRA`) as the fallback for programs that do not take it. When the output turns HDR on or off, the stream renegotiates on the same PipeWire node: the receiving program keeps its stream. Window casts are 8-bit sRGB.
 - Unsupported: area casts and casts of a monitor the cast itself creates (`RecordVirtual`; config-declared virtual outputs are shared like any output), and the "Select area" and "Window" choices of the screenshot dialog.
 
