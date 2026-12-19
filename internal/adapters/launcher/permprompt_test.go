@@ -769,3 +769,47 @@ func TestPermissionPromptIdentityMismatchDoesNotChargeLimits(t *testing.T) {
 		assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")})
 	})
 }
+
+func TestPermissionPromptSymlinkOnlyShowsIdentityBoundHint(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "app")
+	if err := os.WriteFile(target, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "link")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	disk := diskPromptExecutables{}
+	dev, ino, ok := disk.Identity(path)
+	if !ok {
+		t.Fatal("could not stat symlink target")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newPromptHarness(t, answer("always"), func(p *PermissionPrompter) { p.executables = disk })
+		h.lookPath("notify-send", testNotifySend, nil)
+		h.denials <- domain.PermissionDenial{Exe: path, Dev: dev, Ino: ino, Cap: domain.CapCapture}
+		synctest.Wait()
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		assertCalls(t, h.stop(), call{testNotifySend, plainArgv("link (" + path + ") was denied access to: screen capture.\n" +
+			"Warning: the executable path could not be verified as canonical; no automatic grant was offered.\nRun: " +
+			sudoHint(grantArgs(promptKey{path, dev, ino}, "capture", "")))})
+	})
+}
+
+func TestPermissionPromptRejectsActionWhenTrustDeteriorates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		exe := newMockpromptExecutables(t)
+		exe.EXPECT().Identity(testExe).Return(1, 2, true).Twice()
+		initial := exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted, "").Once()
+		h := newPromptHarness(t, answer("always"), func(p *PermissionPrompter) { p.executables = exe })
+		h.lookPath("notify-send", testNotifySend, nil)
+		resolve := h.runner.EXPECT().Resolve("pkexec").Return(testPkexec, nil).Once()
+		exe.EXPECT().Trust(testExe).Return(permissions.TrustReplaceable, "").NotBefore(initial, resolve).Once()
+		h.deny(testExe, domain.CapCapture)
+		<-time.After(promptGroupWindow)
+		synctest.Wait()
+		assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")})
+	})
+}

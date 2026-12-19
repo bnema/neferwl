@@ -420,7 +420,10 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 	}
 	shown := notificationEscape(filepath.Base(exe)) + " (" + notificationEscape(exe) + ")"
 	warning := ""
-	switch trust, _ := p.executables.Trust(exe); trust {
+	trust, _ := p.executables.Trust(exe)
+	switch trust {
+	case trustNonCanonical:
+		warning = "\nWarning: the executable path could not be verified as canonical; no automatic grant was offered."
 	case permissions.TrustReplaceable:
 		warning = "\n" + writableWarning
 	case permissions.TrustTrusted:
@@ -453,6 +456,11 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 	desc := " " + descriptions[0] + "."
 	if len(descriptions) > 1 {
 		desc = "\n• " + strings.Join(descriptions, "\n• ")
+	}
+	if trust == trustNonCanonical {
+		p.notify(ctx, log, security, notifySend, shown+" was denied access to:"+desc+warning+
+			"\nRun: "+sudoHint(grantArgs(group.key, strings.Join(grantable.Names(), ","), ""))+manualHint)
+		return
 	}
 	var out promptOutput
 	code, err := p.run(ctx, security, notifySend, []string{
@@ -494,6 +502,10 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		log.Warn().Msg("permission grant dropped: executable identity changed or could not be verified")
 		return
 	}
+	if !p.retainsTrust(exe, trust) {
+		log.Warn().Msg("permission grant dropped: executable trust deteriorated")
+		return
+	}
 	if err != nil {
 		pkexecMissing.Do(func() { log.Warn().Err(err).Msg("permission grant failed: pkexec not found") })
 		p.notify(ctx, log, security, notifySend, fallback)
@@ -508,7 +520,9 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 		log.Debug().Msg("permission grant not authorized")
 	default:
 		log.Warn().Err(err).Int("exit_code", code).Msg("permission grant failed")
-		p.notify(ctx, log, security, notifySend, fallback)
+		if p.retainsTrust(exe, trust) && p.matchesIdentity(group.key) {
+			p.notify(ctx, log, security, notifySend, fallback)
+		}
 	}
 }
 
@@ -585,9 +599,21 @@ type promptExecutables interface {
 	Identity(path string) (dev, ino uint64, ok bool)
 }
 
+// trustNonCanonical is a launcher-only verdict: offer a terminal hint, never buttons.
+const trustNonCanonical permissions.Trust = -1
+
+func (p *PermissionPrompter) retainsTrust(exe string, initial permissions.Trust) bool {
+	current, _ := p.executables.Trust(exe)
+	return current == permissions.TrustTrusted ||
+		current == permissions.TrustReplaceable && initial == permissions.TrustReplaceable
+}
+
 type diskPromptExecutables struct{}
 
 func (diskPromptExecutables) Trust(path string) (permissions.Trust, string) {
+	if resolved, err := filepath.EvalSymlinks(path); err != nil || resolved != path {
+		return trustNonCanonical, "executable path is not verifiably canonical"
+	}
 	return permissions.ExeTrust(path)
 }
 
