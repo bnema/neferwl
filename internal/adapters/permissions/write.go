@@ -121,42 +121,62 @@ func validLine(l Line) error {
 // Add prunes expired grants, then merges into a permanent line or appends
 // an independent timed line. On error rs is unchanged.
 func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.Time) error {
-	if err := ValidExe(exe); err != nil {
-		return err
-	}
-	if err := checkCaps(caps); err != nil {
-		return err
-	}
+	_, err := rs.AddAll([]Grant{{Exe: exe, Caps: caps}}, dur, now)
+	return err
+}
+
+// Grant is one executable and the caps AddAll gives it.
+type Grant struct {
+	Exe  string
+	Caps domain.Caps
+}
+
+// AddAll is Add for several grants as one edit: expired grants are pruned
+// once, and on error rs is unchanged. It returns, per grant, the index of
+// the line now holding it.
+func (rs *Rules) AddAll(grants []Grant, dur time.Duration, now time.Time) ([]int, error) {
 	if dur < 0 {
-		return errors.New("permissions: negative duration")
+		return nil, errors.New("permissions: negative duration")
 	}
-	l := Line{Exe: exe, Caps: caps}
+	var until time.Time
 	if dur > 0 {
-		l.Until = now.Add(dur).UTC()
-		if l.Until.IsZero() || !l.Until.After(now) {
-			return errors.New("permissions: positive duration must yield a nonzero expiry after now")
+		until = now.Add(dur).UTC()
+		if until.IsZero() || !until.After(now) {
+			return nil, errors.New("permissions: positive duration must yield a nonzero expiry after now")
 		}
 	}
 	next := Rules{Lines: slices.Clone(rs.Lines)}
 	next.PruneExpired(now)
-	i := -1
-	if dur == 0 {
-		i = slices.IndexFunc(next.Lines, func(old Line) bool { return old.Exe == exe && old.Until.IsZero() })
-	}
-	if i >= 0 {
-		l.Caps |= next.Lines[i].Caps
-		next.Lines[i] = l
-	} else {
-		next.Lines = append(next.Lines, l)
-	}
-	if err := validLine(l); err != nil {
-		return err
-	}
-	if next.inputWithoutAdmin(exe, now) {
-		return fmt.Errorf("permissions: %+q: input requires admin in the active grants", exe)
+	at := make([]int, len(grants))
+	for gi, g := range grants {
+		if err := ValidExe(g.Exe); err != nil {
+			return nil, err
+		}
+		if err := checkCaps(g.Caps); err != nil {
+			return nil, err
+		}
+		l := Line{Exe: g.Exe, Caps: g.Caps, Until: until}
+		i := -1
+		if dur == 0 {
+			i = slices.IndexFunc(next.Lines, func(old Line) bool { return old.Exe == g.Exe && old.Until.IsZero() })
+		}
+		if i >= 0 {
+			l.Caps |= next.Lines[i].Caps
+			next.Lines[i] = l
+		} else {
+			i = len(next.Lines)
+			next.Lines = append(next.Lines, l)
+		}
+		if err := validLine(l); err != nil {
+			return nil, err
+		}
+		if next.inputWithoutAdmin(g.Exe, now) {
+			return nil, fmt.Errorf("permissions: %+q: input requires admin in the active grants", g.Exe)
+		}
+		at[gi] = i
 	}
 	rs.Lines = next.Lines
-	return nil
+	return at, nil
 }
 
 // Remove revokes caps across all lines. A zero caps removes every line for exe.

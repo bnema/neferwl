@@ -274,8 +274,7 @@ func (p permCmd) add(argv []string) error {
 		dur = d
 		return nil
 	})
-	type expectID struct{ dev, ino uint64 }
-	var ids []expectID
+	var expected []permissions.ExpectedIdentity
 	set.Func("expect-id", "Require the executable's device and inode to match DEV:INO (decimal); repeat it once per EXE, in order.", func(value string) error {
 		dev, ino, _ := strings.Cut(value, ":")
 		d, devErr := strconv.ParseUint(dev, 10, 64)
@@ -283,7 +282,7 @@ func (p permCmd) add(argv []string) error {
 		if devErr != nil || inoErr != nil {
 			return errors.New("expected decimal DEV:INO")
 		}
-		ids = append(ids, expectID{d, i})
+		expected = append(expected, permissions.ExpectedIdentity{Dev: d, Ino: i})
 		return nil
 	})
 	if help, err := p.parse(set, "add [--for DURATION] [--file PATH] [--expect-id DEV:INO]... -- EXE CAPS [EXE CAPS]...", "Grant caps to executables, with a permanent or timed grant.", argv); help || err != nil {
@@ -292,11 +291,7 @@ func (p permCmd) add(argv []string) error {
 	if set.NArg() == 0 || set.NArg()%2 != 0 {
 		return usagef("expected -- EXE CAPS [EXE CAPS]...")
 	}
-	type grant struct {
-		exe  string
-		caps domain.Caps
-	}
-	var grants []grant
+	grants := make([]permissions.Grant, 0, set.NArg()/2)
 	for i := 0; i < set.NArg(); i += 2 {
 		exe := set.Arg(i)
 		if err := permissions.ValidExe(exe); err != nil {
@@ -306,38 +301,26 @@ func (p permCmd) add(argv []string) error {
 		if err != nil {
 			return usageError{err}
 		}
-		grants = append(grants, grant{exe, caps})
+		grants = append(grants, permissions.Grant{Exe: exe, Caps: caps})
 	}
-	if len(ids) != 0 && len(ids) != len(grants) {
-		return usagef("got %d --expect-id for %d executables", len(ids), len(grants))
+	if len(expected) != 0 && len(expected) != len(grants) {
+		return usagef("got %d --expect-id for %d executables", len(expected), len(grants))
 	}
 	if err := p.needRoot("add", argv); err != nil {
 		return err
 	}
-	var expected []permissions.ExpectedIdentity
-	for i, id := range ids {
-		expected = append(expected, permissions.ExpectedIdentity{Path: grants[i].exe, Dev: id.dev, Ino: id.ino})
+	for i := range expected {
+		expected[i].Path = grants[i].Exe
 	}
-	lines := make([]string, len(grants))
+	var lines []string
 	err := p.edit(*file, expected, func(rs *permissions.Rules, now time.Time) error {
-		for i, g := range grants {
-			if err := rs.Add(g.exe, g.caps, dur, now); err != nil {
-				return err
-			}
-			if dur > 0 {
-				lines[i] = displayPath(rs.Lines[len(rs.Lines)-1].String())
-			}
+		at, err := rs.AddAll(grants, dur, now)
+		if err != nil {
+			return err
 		}
-		if dur > 0 {
-			return nil
-		}
-		for i, g := range grants {
-			for _, l := range rs.Lines {
-				if l.Exe == g.exe && l.Until.IsZero() {
-					lines[i] = displayPath(l.String())
-					break
-				}
-			}
+		lines = make([]string, len(at))
+		for i, n := range at {
+			lines[i] = displayPath(rs.Lines[n].String())
 		}
 		return nil
 	})
@@ -353,7 +336,7 @@ func (p permCmd) add(argv []string) error {
 		if _, err := fmt.Fprintln(p.env.Stdout, lines[i]); err != nil {
 			return err
 		}
-		for _, msg := range p.exeWarnings(g.exe) {
+		for _, msg := range p.exeWarnings(g.Exe) {
 			p.warn("%s", msg)
 		}
 	}
