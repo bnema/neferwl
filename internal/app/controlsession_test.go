@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -282,27 +283,15 @@ func TestLogDenialsStopsOnClosedChannel(t *testing.T) {
 		defer cancel()
 		denials := make(chan domain.PermissionDenial)
 		stopped := make(chan struct{})
-		logged := make(chan struct{}, 1)
+		var logged bytes.Buffer
 		go func() {
 			defer close(stopped)
-			logDenials(ctx, denials, zerowrap.New(zerowrap.Config{Level: "debug", Output: denialLogSignal(logged)}).WithField("component", "permissions"))
+			logDenials(ctx, denials, zerowrap.New(zerowrap.Config{Level: "debug", Output: &logged}).WithField("component", "permissions"))
 		}()
 		close(denials)
-		select {
-		case <-stopped:
-		case <-logged:
-			t.Error("logger emitted a denial after the channel closed")
+		<-stopped
+		if logged.Len() != 0 {
+			t.Errorf("logger emitted a denial after the channel closed: %s", logged.String())
 		}
 	})
-}
-
-// denialLogSignal is an io.Writer that signals when a log entry is written.
-type denialLogSignal chan struct{}
-
-func (s denialLogSignal) Write(p []byte) (int, error) {
-	select {
-	case s <- struct{}{}:
-	default:
-	}
-	return len(p), nil
 }
