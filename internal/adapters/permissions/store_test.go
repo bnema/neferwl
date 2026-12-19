@@ -857,7 +857,8 @@ func TestStoreInvalidatesOnDirectoryMove(t *testing.T) {
 	path := filepath.Join(dir, "permissions")
 	exe := realExe(t, root, "app")
 	mustWrite(t, path, exe+" read\n", 0o644)
-	s, reloaded, invalidated := runWatchedStore(t, path)
+	s, reloaded, invalidated := newWatchedStore(t, path)
+	startWatchedStore(t, s, reloaded, inotifyWatchInstaller{}, inotifyIO{})
 	if err := os.Rename(dir, dir+".old"); err != nil {
 		t.Fatal(err)
 	}
@@ -876,13 +877,23 @@ func TestStoreInvalidatesOnDirectoryMove(t *testing.T) {
 	waitFor(t, reloaded, "replacement directory policy", func() bool { return s.Caps(peer(exe)) == domain.CapAct })
 }
 
-//testpolicy:realtime a partial file must stay denied beyond the old debounce while the kernel writer is open
 func TestStoreDoesNotPublishIncompleteWrite(t *testing.T) {
 	dir := t.TempDir()
 	exe := realExe(t, dir, "app")
 	path := filepath.Join(dir, "permissions")
 	mustWrite(t, path, exe+" read\n", 0o644)
-	s, reloaded, invalidated := runWatchedStore(t, path)
+	s, reloaded, invalidated := newWatchedStore(t, path)
+	armed := make(chan struct{}, 1)
+	s.OnChange(func() {
+		if s.Policy() == nil {
+			select {
+			case armed <- struct{}{}:
+			default:
+			}
+		}
+	})
+	io, reconciled := watchPollBarrier(t, armed)
+	startWatchedStore(t, s, reloaded, inotifyWatchInstaller{}, io)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -892,10 +903,11 @@ func TestStoreDoesNotPublishIncompleteWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForInvalidation(t, invalidated)
+	waitForWatchPoll(t, reconciled)
 	select {
 	case <-reloaded:
 		t.Fatal("reloaded while a write was in flight")
-	case <-time.After(200 * time.Millisecond):
+	default:
 	}
 	if s.Policy() != nil {
 		t.Fatal("partial file granted permissions")
@@ -912,8 +924,7 @@ func TestStoreDoesNotPublishIncompleteWrite(t *testing.T) {
 	}
 }
 
-//testpolicy:realtime initial inotify watch installation is real kernel I/O
-func runWatchedStore(t *testing.T, path string) (*Store, <-chan struct{}, <-chan struct{}) {
+func newWatchedStore(t *testing.T, path string) (*Store, <-chan struct{}, <-chan struct{}) {
 	t.Helper()
 	s := newTestStore(t, path, testLog(&logBuf{}))
 	s.retryInterval = 20 * time.Millisecond
@@ -927,9 +938,15 @@ func runWatchedStore(t *testing.T, path string) (*Store, <-chan struct{}, <-chan
 			}
 		}
 	})
+	return s, reloaded, invalidated
+}
+
+//testpolicy:realtime initial inotify watch installation is real kernel I/O
+func startWatchedStore(t *testing.T, s *Store, reloaded <-chan struct{}, watches watchInstaller, io watchIO) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- s.Run(ctx) }()
+	go func() { done <- s.watch(ctx, watches, io) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -941,7 +958,40 @@ func runWatchedStore(t *testing.T, path string) (*Store, <-chan struct{}, <-chan
 	case <-time.After(5 * time.Second):
 		t.Fatal("initial watch not installed")
 	}
-	return s, reloaded, invalidated
+}
+
+// watchPollBarrier signals when the armed watcher returns to its indefinite
+// poll. Any pending reconciliation that could reload has already run: it
+// uses a zero timeout, not an indefinite poll.
+func watchPollBarrier(t *testing.T, armed <-chan struct{}) (watchIO, <-chan struct{}) {
+	t.Helper()
+	reconciled := make(chan struct{}, 1)
+	io := newMockwatchIO(t)
+	io.EXPECT().Poll(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(p *fdwait.Poller, fds []unix.PollFd, timeout int) (int, error) {
+		if timeout == -1 {
+			select {
+			case <-armed:
+				select {
+				case reconciled <- struct{}{}:
+				default:
+				}
+			default:
+			}
+		}
+		return p.Poll(fds, timeout)
+	})
+	io.EXPECT().Read(mock.Anything, mock.Anything).RunAndReturn(unix.Read)
+	return io, reconciled
+}
+
+//testpolicy:realtime the barrier observes a real inotify event loop
+func waitForWatchPoll(t *testing.T, reconciled <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-reconciled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watch did not return to blocking poll")
+	}
 }
 
 //testpolicy:realtime invalidation is delivered by the real inotify watcher
@@ -974,7 +1024,7 @@ func TestPruneSeveralLinesKeepsPublishedSnapshot(t *testing.T) {
 	}
 }
 
-//testpolicy:realtime watch reinstall and the absence of an inotify reload use real kernel I/O
+//testpolicy:realtime watch reinstall waits for real inotify directory events
 func TestStoreKeepsWritePendingAcrossWatchReinstall(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "etc")
@@ -984,17 +1034,9 @@ func TestStoreKeepsWritePendingAcrossWatchReinstall(t *testing.T) {
 	path := filepath.Join(dir, "permissions")
 	exe := realExe(t, root, "app")
 	mustWrite(t, path, exe+" read\n", 0o644)
-	s := newTestStore(t, path, testLog(&logBuf{}))
-	reloaded := watchReloads(s)
-	invalidated := make(chan struct{}, 1)
-	s.OnChange(func() {
-		if s.Policy() == nil {
-			select {
-			case invalidated <- struct{}{}:
-			default:
-			}
-		}
-	})
+	s, reloaded, invalidated := newWatchedStore(t, path)
+	armed := make(chan struct{}, 1)
+	io, reconciled := watchPollBarrier(t, armed)
 	watches := newMockwatchInstaller(t)
 	initial := watches.EXPECT().AddWatch(mock.Anything, dir, uint32(watchMask)).RunAndReturn(unix.InotifyAddWatch).Once()
 	reinstalled := make(chan error, 1)
@@ -1005,23 +1047,13 @@ func TestStoreKeepsWritePendingAcrossWatchReinstall(t *testing.T) {
 			return -1, err
 		}
 		wd, err := unix.InotifyAddWatch(fd, path, mask)
+		if err == nil {
+			armed <- struct{}{}
+		}
 		reinstalled <- err
 		return wd, err
 	}).NotBefore(initial).Once()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- s.run(ctx, watches) }()
-	defer func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
-	select {
-	case <-reloaded:
-	case <-time.After(5 * time.Second):
-		t.Fatal("initial watch not installed")
-	}
+	startWatchedStore(t, s, reloaded, watches, io)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -1044,10 +1076,11 @@ func TestStoreKeepsWritePendingAcrossWatchReinstall(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("watch not reinstalled")
 	}
+	waitForWatchPoll(t, reconciled)
 	select {
 	case <-reloaded:
 		t.Fatal("watch reinstall reloaded an open file")
-	case <-time.After(200 * time.Millisecond):
+	default:
 	}
 	tmp := path + ".tmp"
 	mustWrite(t, tmp, exe+" act\n", 0o644)
