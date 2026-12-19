@@ -92,7 +92,8 @@ func (h *admissionHarness) client(t *testing.T) *admissionClient {
 	return h.clientOn(t, protocolClient(t, h.s, h.dir))
 }
 
-// clientOn binds the capture globals on an already connected client.
+// clientOn binds the capture globals on an already connected client and waits
+// for the server to process the binds.
 func (h *admissionHarness) clientOn(t *testing.T, c *wlturbo.Display) *admissionClient {
 	t.Helper()
 	g, ok := c.Registry().FindGlobal("wl_output")
@@ -106,7 +107,13 @@ func (h *admissionHarness) clientOn(t *testing.T, c *wlturbo.Display) *admission
 	registerProtocol(t, c, out)
 	_, buf, fd := captureSmallBuffer(t, c)
 	t.Cleanup(func() { _ = unix.Close(fd) })
-	return &admissionClient{c: c, wlr: bindVersion(t, c, "zwlr_screencopy_manager_v1", 3), output: out, buf: buf}
+	wlr := bindVersion(t, c, "zwlr_screencopy_manager_v1", 3)
+	// Tests may inspect the server's output resources via Display.Do next.
+	// That callback does not order itself after requests on the client socket.
+	if err := c.Roundtrip(); err != nil {
+		t.Fatalf("capture client setup roundtrip: %v", err)
+	}
+	return &admissionClient{c: c, wlr: wlr, output: out, buf: buf}
 }
 
 func (a *admissionClient) newFrame() (uint32, *captureEvents) {

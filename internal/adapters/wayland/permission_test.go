@@ -59,15 +59,20 @@ func authHarnessWith(t *testing.T, opts Options) (*admissionHarness, *lockedBuff
 }
 
 // lastClient is the server side of the client that bound the output last
-// (admissionHarness.clientOn binds it).
+// (admissionHarness.clientOn waits for the bind to be processed).
 func (h *admissionHarness) lastClient(t *testing.T) server.Client {
 	t.Helper()
 	var c server.Client
 	if !h.s.display.Do(func() {
 		rs := h.s.outputs[0].resources
-		c = rs[len(rs)-1].Client()
+		if len(rs) != 0 {
+			c = rs[len(rs)-1].Client()
+		}
 	}) {
 		t.Fatal("display stopped")
+	}
+	if c == (server.Client{}) {
+		t.Fatal("no client bound the output")
 	}
 	return c
 }
