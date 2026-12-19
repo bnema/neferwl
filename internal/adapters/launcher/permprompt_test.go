@@ -382,8 +382,8 @@ func TestPermissionPromptNotGrantable(t *testing.T) {
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
 		assertCalls(t, h.stop(),
-			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + testExe + "' 'input,admin'")},
-			call{testNotifySend, plainArgv("other (/usr/bin/other) was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '/usr/bin/other' 'admin'")},
+			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '" + testExe + "' 'input,admin'")},
+			call{testNotifySend, plainArgv("other (/usr/bin/other) was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '/usr/bin/other' 'admin'")},
 		)
 	})
 }
@@ -534,7 +534,7 @@ func TestPermissionPromptGroupsDenials(t *testing.T) {
 		<-time.After(time.Second)
 		synctest.Wait()
 		assertCalls(t, h.stop(),
-			call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to:\n• screen capture\n• type as a virtual keyboard\nFor other denied permissions, run: sudo '/usr/bin/neferwl' 'permission' 'add' '--' '" + testExe + "' 'input,admin'")},
+			call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to:\n• screen capture\n• type as a virtual keyboard\nFor other denied permissions, run: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '" + testExe + "' 'input,admin'")},
 			call{testPkexec, []string{neferwlBin, "permission", "add", "--for", "1h", "--expect-id", "1:2", "--", testExe, "capture,keyboard"}},
 			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant: run sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--expect-id' '1:2' '--' '" + testExe + "' 'capture,keyboard'")},
 		)

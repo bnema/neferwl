@@ -440,6 +440,10 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 	}
 	manualHint := ""
 	if manual != "" {
+		if !p.matchesIdentity(group.key) {
+			log.Warn().Msg("permission prompt dropped: executable identity changed or could not be verified")
+			return
+		}
 		manualHint = "\nFor other denied permissions, run: " + sudoHint(grantArgs(group.key, manual, ""))
 	}
 	if grantable == 0 {
@@ -486,8 +490,7 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 	if !p.admitted(security) || ctx.Err() != nil {
 		return
 	}
-	dev, ino, ok := p.executables.Identity(exe)
-	if !ok || dev != group.key.dev || ino != group.key.ino {
+	if !p.matchesIdentity(group.key) {
 		log.Warn().Msg("permission grant dropped: executable identity changed or could not be verified")
 		return
 	}
@@ -548,9 +551,7 @@ func grantArgs(key promptKey, caps, action string) []string {
 	if action == "1h" || action == "24h" {
 		args = append(args, "--for", action)
 	}
-	if action != "" {
-		args = append(args, "--expect-id", strconv.FormatUint(key.dev, 10)+":"+strconv.FormatUint(key.ino, 10))
-	}
+	args = append(args, "--expect-id", strconv.FormatUint(key.dev, 10)+":"+strconv.FormatUint(key.ino, 10))
 	return append(args, "--", key.exe, caps)
 }
 
@@ -572,6 +573,11 @@ func sudoHint(args []string) string {
 func escapedPromptPath(path string) string {
 	quoted := strconv.QuoteToGraphic(path)
 	return quoted[1 : len(quoted)-1]
+}
+
+func (p *PermissionPrompter) matchesIdentity(key promptKey) bool {
+	dev, ino, ok := p.executables.Identity(key.exe)
+	return ok && dev == key.dev && ino == key.ino
 }
 
 type promptExecutables interface {
