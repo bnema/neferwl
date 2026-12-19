@@ -162,6 +162,18 @@ func New(policy func() *permissions.Policy, cmds chan<- domain.CastCommand, log 
 	return s
 }
 
+// Close releases the poller when the service is abandoned before Run.
+// Call it only before Run and before sharing the service with other goroutines.
+// Repeated calls are harmless.
+func (s *Service) Close() error {
+	if s.poller == nil {
+		return nil
+	}
+	poller := s.poller
+	s.poller = nil
+	return poller.Close()
+}
+
 // SetCastBuffers sets the GPU that exports the casts' DMA-BUF buffers.
 // Without one no cast starts. Call it before Run.
 func (s *Service) SetCastBuffers(gpu ports.CastBufferAllocator) { s.gpu = gpu }
@@ -243,6 +255,9 @@ func (s *Service) take() (evs []domain.CastEvent, lost bool, inv *domain.CastInv
 func (s *Service) Run(ctx context.Context, retry time.Duration) {
 	if s.initErr != nil {
 		s.log.Warn().Err(s.initErr).Msg("screencast disabled")
+		return
+	}
+	if s.poller == nil {
 		return
 	}
 	defer func() {

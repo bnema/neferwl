@@ -290,6 +290,11 @@ func (s *session) abort() {
 	if s.control != nil {
 		_ = s.control.Close()
 	}
+	if s.cast != nil {
+		if err := s.cast.Close(); err != nil {
+			s.log.Warn().Err(err).Msg("close screencast poller")
+		}
+	}
 	s.releaseRender()
 	if s.km != nil {
 		s.km.Close()
