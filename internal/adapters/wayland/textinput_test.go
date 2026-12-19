@@ -722,3 +722,74 @@ func TestInputMethodRequestsCheckCurrentPermission(t *testing.T) {
 	settle(t, ime.c)
 	expectEvents(t, "grab", grab.take())
 }
+
+func TestInputMethodSendsCheckCurrentPermission(t *testing.T) {
+	for _, shape := range []string{"policy swap", "grant expiry"} {
+		t.Run(shape, func(t *testing.T) {
+			for _, first := range []string{"text state", "grab key"} {
+				t.Run(first, func(t *testing.T) {
+					testInputMethodSendRevocation(t, shape == "grant expiry", first == "grab key")
+				})
+			}
+		})
+	}
+}
+
+func testInputMethodSendRevocation(t *testing.T, expire, keyFirst bool) {
+	t.Helper()
+	s, events, commands, dir := keyboardServer(t)
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	grant := permStore(t, selfExe(t)+" input-method until="+until.Format(time.RFC3339)+"\n")
+	setPermissions(t, s, grant, false)
+	pol := grant.Policy()
+	clk := portsmocks.NewMockClock(t)
+	now := until.Add(-time.Minute)
+	clk.EXPECT().Now().RunAndReturn(func() time.Time { return now }).Maybe()
+	var generation uint64
+	onDisplay(t, s, func() {
+		s.clock = clk
+		generation = s.permissionGeneration
+	})
+	ime := newIMEApp(t, s, dir)
+	app := newTextApp(t, s, events, commands, dir)
+	app.enable(t)
+	_, grab := ime.grab(t)
+	settle(t, app.c, ime.c)
+	if len(ime.log.take()) == 0 || len(grab.take()) == 0 {
+		t.Fatal("IM state or grab not established before revocation")
+	}
+
+	if expire {
+		onDisplay(t, s, func() { now = until.Add(time.Minute) })
+	} else {
+		setPermissions(t, s, permStore(t, ""), false)
+	}
+	key := func() {
+		onDisplay(t, s, func() {
+			if s.grabKey(ports.ForwardKey{ID: app.window, Key: ports.KeyEvent{Keycode: 30, Pressed: true}}) {
+				t.Error("revoked grab consumed key")
+			}
+			s.sendGrabKeymap(true)
+		})
+	}
+	if keyFirst {
+		key()
+	}
+	app.request(t, textinput.ZwpTextInputV3RequestSetSurroundingText, "revoked-secret", int32(14), int32(14))
+	app.request(t, textinput.ZwpTextInputV3RequestCommit)
+	settle(t, app.c, ime.c)
+	if !keyFirst {
+		key()
+	}
+	settle(t, ime.c)
+	expectEvents(t, "revoked IM", ime.log.take(), "unavailable")
+	expectEvents(t, "revoked grab", grab.take())
+	onDisplay(t, s, func() {
+		if s.inputMethod != nil {
+			t.Error("revoked IM still owns the slot")
+		}
+		if s.permissionGeneration != generation || (expire && s.permissions.Policy() != pol) {
+			t.Error("test did not exercise revocation before the watcher")
+		}
+	})
+}

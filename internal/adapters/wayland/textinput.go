@@ -202,7 +202,7 @@ func (s *Server) textInputFocus() {
 func (s *Server) deactivateText() {
 	s.activeText = nil
 	im := s.inputMethod
-	if im == nil {
+	if !s.mayEmitIM(im) {
 		return
 	}
 	im.res.SendDeactivate()
@@ -212,21 +212,26 @@ func (s *Server) deactivateText() {
 // activateIM sends activate and the active text input's state.
 func (s *Server) activateIM() {
 	im := s.inputMethod
-	if s.protected() || im == nil || s.activeText == nil {
+	if s.protected() || s.activeText == nil || !s.mayEmitIM(im) {
 		return
 	}
 	im.pending = imState{}
 	im.activated = im.dones
 	im.res.SendActivate()
-	s.sendIMState()
+	s.emitIMState(im, s.activeText)
 }
 
 // sendIMState sends the active text input's state, then done.
 func (s *Server) sendIMState() {
 	im, t := s.inputMethod, s.activeText
-	if s.protected() || im == nil || t == nil {
+	if s.protected() || t == nil || !s.mayEmitIM(im) {
 		return
 	}
+	s.emitIMState(im, t)
+}
+
+// emitIMState sends one batch after the caller has checked permission.
+func (s *Server) emitIMState(im *inputMethod, t *textInput) {
 	c := t.current
 	if c.hasSurrounding {
 		im.res.SendSurroundingText(c.surrounding, c.cursor, c.anchor)
@@ -286,6 +291,23 @@ func (s *Server) revalidateInputMethod() {
 	if im == nil || s.mayUse(im.res.Client(), domain.CapInputMethod) {
 		return
 	}
+	s.revokeInputMethod(im)
+}
+
+// mayEmitIM checks the live grant without waiting for the permission watcher.
+// A denial ends the grab and makes the old IM and its popups inert.
+func (s *Server) mayEmitIM(im *inputMethod) bool {
+	if im == nil || im.inert {
+		return false
+	}
+	if s.mayUseCached(im.res.Client(), domain.CapInputMethod) {
+		return true
+	}
+	s.revokeInputMethod(im)
+	return false
+}
+
+func (s *Server) revokeInputMethod(im *inputMethod) {
 	im.inert = true
 	im.res.SendUnavailable()
 	s.log.Info().Int("pid", im.res.Client().PID()).Msg("input method revoked")
@@ -513,7 +535,7 @@ func (s *Server) grab() *keyboardGrab {
 	if s.protected() {
 		return nil
 	}
-	if im := s.inputMethod; im != nil {
+	if im := s.inputMethod; im != nil && im.grab != nil && s.mayEmitIM(im) {
 		return im.grab
 	}
 	return nil
