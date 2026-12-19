@@ -56,7 +56,7 @@ func ParseRules(r io.Reader) (*Rules, error) {
 	for sc.Scan() {
 		raw := sc.Text()
 		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" || strings.HasPrefix(line, "#") || line == AllowAllLine {
 			rs.Lines = append(rs.Lines, Line{Text: raw})
 			continue
 		}
@@ -177,6 +177,21 @@ func (rs *Rules) AddAll(grants []Grant, dur time.Duration, now time.Time) ([]int
 	}
 	rs.Lines = next.Lines
 	return at, nil
+}
+
+// SetAllowAll adds or removes the allow-all line and reports whether rs
+// changed.
+func (rs *Rules) SetAllowAll(on bool) bool {
+	i := slices.IndexFunc(rs.Lines, func(l Line) bool { return !l.IsRule() && strings.TrimSpace(l.Text) == AllowAllLine })
+	switch {
+	case on && i < 0:
+		rs.Lines = append(rs.Lines, Line{Text: AllowAllLine})
+	case !on && i >= 0:
+		rs.Lines = slices.DeleteFunc(rs.Lines, func(l Line) bool { return !l.IsRule() && strings.TrimSpace(l.Text) == AllowAllLine })
+	default:
+		return false
+	}
+	return true
 }
 
 // Remove revokes caps across all lines. A zero caps removes every line for exe.

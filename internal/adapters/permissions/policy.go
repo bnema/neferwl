@@ -23,6 +23,9 @@ import (
 // maxSize bounds what is read: a bigger file is invalid.
 const maxSize = 1 << 20
 
+// AllowAllLine is the line that grants every cap to every executable.
+const AllowAllLine = "allow-all"
+
 // untilPrefix starts the optional expiry field of a line.
 const untilPrefix = "until="
 
@@ -35,7 +38,12 @@ type rule struct {
 // Policy is an immutable grant table. A nil or zero Policy grants nothing.
 type Policy struct {
 	rules map[string][]rule
+	// allowAll grants every cap to every identified executable.
+	allowAll bool
 }
+
+// AllowAll reports whether the file holds the allow-all line.
+func (p *Policy) AllowAll() bool { return p != nil && p.allowAll }
 
 // Entry is one rule of a policy, as listed to a user. A zero Until means the
 // grant is permanent.
@@ -74,6 +82,9 @@ func (p *Policy) CapsUntil(exe string, dev, ino uint64, now time.Time) (domain.C
 func (p *Policy) Match(exe string, dev, ino uint64, now time.Time) (domain.Caps, time.Time, bool) {
 	if p == nil || !filepath.IsAbs(exe) || (dev == 0 && ino == 0) {
 		return 0, time.Time{}, false
+	}
+	if p.allowAll {
+		return domain.CapsEvery, time.Time{}, true
 	}
 	path := filepath.Clean(exe)
 	lines := p.rules[path]
@@ -117,6 +128,9 @@ func (p *Policy) Allows(exe string, dev, ino uint64, c domain.Caps, now time.Tim
 func (p *Policy) Listed(exe string) bool {
 	if p == nil || !filepath.IsAbs(exe) {
 		return false
+	}
+	if p.allowAll {
+		return true
 	}
 	_, ok := p.rules[filepath.Clean(exe)]
 	return ok
@@ -190,6 +204,7 @@ func (e *ParseError) Error() string {
 // Parse reads the file format:
 //
 //   - blank lines and lines starting with `#` are ignored;
+//   - the line `allow-all` grants every cap to every identified executable;
 //   - any other line is `<absolute exe path> <cap>[,<cap>...] [until=<RFC3339Nano>]`,
 //     tokenised from the end: an optional last white-space separated field
 //     starting with `until=`, then the caps field; the path is the rest,
@@ -241,6 +256,10 @@ func parsePolicyBytes(data []byte) (*Policy, error) {
 		raw := sc.Text()
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if line == AllowAllLine {
+			p.allowAll = true
 			continue
 		}
 		path, ru, msg := parseLine(line)

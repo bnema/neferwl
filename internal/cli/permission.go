@@ -34,6 +34,8 @@ type privilege interface {
 	FileOwner() uint32
 	// ExeOwner is the trusted uid for executables and their ancestors.
 	ExeOwner() uint32
+	// Getenv reads the process environment.
+	Getenv(key string) string
 }
 
 // osPrivilege is the production privilege: the real euid, root-owned file.
@@ -42,6 +44,8 @@ type osPrivilege struct{}
 func (osPrivilege) Geteuid() int      { return os.Geteuid() }
 func (osPrivilege) FileOwner() uint32 { return 0 }
 func (osPrivilege) ExeOwner() uint32  { return 0 }
+
+func (osPrivilege) Getenv(key string) string { return os.Getenv(key) }
 
 var permissionCmd = newPermissionCmd(osPrivilege{})
 
@@ -52,13 +56,13 @@ const permissionSummary = "List, grant, revoke or explain the permissions of exe
 func newPermissionCmd(priv privilege) Command {
 	return Command{
 		Name:    "permission",
-		Args:    "list|add|rm|why [flags]",
+		Args:    "list|add|rm|why|allow-all [flags]",
 		Summary: permissionSummary,
 		Setup: func(*flag.FlagSet) Runner {
 			return func(_ context.Context, env Env, args []string) error {
 				p := permCmd{env: env, priv: priv, clock: systemclock.System{}}
 				if len(args) == 0 {
-					return usagef("expected permission list|add|rm|why")
+					return usagef("expected permission list|add|rm|why|allow-all")
 				}
 				switch args[0] {
 				case "list":
@@ -69,8 +73,10 @@ func newPermissionCmd(priv privilege) Command {
 					return p.rm(args[1:])
 				case "why":
 					return p.why(args[1:])
+				case "allow-all":
+					return p.allowAll(args[1:])
 				}
-				return usagef("unknown permission verb %q, expected list|add|rm|why", args[0])
+				return usagef("unknown permission verb %q, expected list|add|rm|why|allow-all", args[0])
 			}
 		},
 	}
@@ -151,8 +157,13 @@ func (p permCmd) list(argv []string) error {
 		_, err := fmt.Fprintf(p.env.Stdout, "no permissions file at %s; every privileged feature is denied\n", path)
 		return err
 	}
+	if pol.AllowAll() {
+		if _, err := fmt.Fprintf(p.env.Stdout, "allow-all is on: every program holds every permission (sudo neferwl permission allow-all off)\n"); err != nil {
+			return err
+		}
+	}
 	entries := pol.Entries()
-	if len(entries) == 0 {
+	if len(entries) == 0 && !pol.AllowAll() {
 		if _, err := fmt.Fprintf(p.env.Stdout, "no entries in %s; every privileged feature is denied\n", path); err != nil {
 			return err
 		}
@@ -343,6 +354,43 @@ func (p permCmd) add(argv []string) error {
 	return nil
 }
 
+// allowAll turns the allow-all line on or off. It needs a terminal: a
+// pkexec started from a notification cannot turn every check off.
+func (p permCmd) allowAll(argv []string) error {
+	set, file := p.flags("allow-all")
+	if help, err := p.parse(set, "allow-all [--file PATH] on|off", "Grant every permission to every program (on), or go back to the listed grants (off).", argv); help || err != nil {
+		return err
+	}
+	if set.NArg() != 1 || (set.Arg(0) != "on" && set.Arg(0) != "off") {
+		return usagef("expected on or off")
+	}
+	if err := p.needRoot("allow-all", argv); err != nil {
+		return err
+	}
+	if p.priv.Getenv("PKEXEC_UID") != "" {
+		return errors.New("allow-all cannot be changed through pkexec; run it with sudo in a terminal")
+	}
+	on := set.Arg(0) == "on"
+	err := p.edit(*file, nil, func(rs *permissions.Rules, _ time.Time) error {
+		rs.SetAllowAll(on)
+		return nil
+	})
+	var committed *permissions.ErrCommittedNotDurable
+	if errors.As(err, &committed) {
+		p.warn("changed, but the directory sync failed: %v", committed.Err)
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	msg := "allow-all off: only the listed grants apply"
+	if on {
+		msg = "allow-all on: every program holds every permission, except sandboxed apps and capture while locked"
+	}
+	_, err = fmt.Fprintln(p.env.Stdout, msg)
+	return err
+}
+
 func (p permCmd) rm(argv []string) error {
 	set, file := p.flags("rm")
 	if help, err := p.parse(set, "rm [--file PATH] -- EXE [CAPS]", "Revoke caps from an executable, or all its grants without CAPS.", argv); help || err != nil {
@@ -471,6 +519,9 @@ func checkPIDIdentity(requested, resolved int, exe peerexe.ExeFile) error {
 // holds c at now under pol, else the reason of the refusal. A zero identity
 // means the file now at exe, as for an EXE argument.
 func explain(pol *permissions.Policy, exe string, dev, ino uint64, c domain.Caps, now time.Time) error {
+	if pol.AllowAll() {
+		return nil
+	}
 	if !pol.Listed(exe) {
 		return denied("not listed: %s", displayPath(exe))
 	}

@@ -298,3 +298,38 @@ func TestMatchExpiredGrant(t *testing.T) {
 		t.Fatalf("wrong inode: caps = %v, until = %v, matched = %v", caps, until, matched)
 	}
 }
+
+func TestAllowAll(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(exe, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(exe, &st); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Parse(strings.NewReader("# x\nallow-all\n/usr/bin/grim capture\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if !p.AllowAll() || !p.Listed(exe) || p.Caps(exe, uint64(st.Dev), st.Ino, now) != domain.CapsEvery { //nolint:unconvert // Dev is not uint64 on every arch
+		t.Fatalf("allow-all does not grant every cap")
+	}
+	if p.Caps(exe, 0, 0, now) != 0 {
+		t.Fatal("allow-all granted a peer without identity")
+	}
+	if off, _ := Parse(strings.NewReader("/usr/bin/grim capture\n")); off.AllowAll() || p.equal(off) {
+		t.Fatal("allow-all not part of the policy identity")
+	}
+	rs, err := ParseRules(strings.NewReader("# x\n/usr/bin/grim capture\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rs.SetAllowAll(true) || rs.SetAllowAll(true) || string(rs.Bytes()) != "# x\n/usr/bin/grim capture\nallow-all\n" {
+		t.Fatalf("SetAllowAll(true): %q", rs.Bytes())
+	}
+	if !rs.SetAllowAll(false) || rs.SetAllowAll(false) || string(rs.Bytes()) != "# x\n/usr/bin/grim capture\n" {
+		t.Fatalf("SetAllowAll(false): %q", rs.Bytes())
+	}
+}

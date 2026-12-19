@@ -132,6 +132,57 @@ func (_c *mockprivilege_FileOwner_Call) RunAndReturn(run func() uint32) *mockpri
 	return _c
 }
 
+// Getenv provides a mock function for the type mockprivilege
+func (_mock *mockprivilege) Getenv(key string) string {
+	ret := _mock.Called(key)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Getenv")
+	}
+
+	var r0 string
+	if returnFunc, ok := ret.Get(0).(func(string) string); ok {
+		r0 = returnFunc(key)
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+	return r0
+}
+
+// mockprivilege_Getenv_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Getenv'
+type mockprivilege_Getenv_Call struct {
+	*mock.Call
+}
+
+// Getenv is a helper method to define mock.On call
+//   - key string
+func (_e *mockprivilege_Expecter) Getenv(key any) *mockprivilege_Getenv_Call {
+	return &mockprivilege_Getenv_Call{Call: _e.mock.On("Getenv", key)}
+}
+
+func (_c *mockprivilege_Getenv_Call) Run(run func(key string)) *mockprivilege_Getenv_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *mockprivilege_Getenv_Call) Return(s string) *mockprivilege_Getenv_Call {
+	_c.Call.Return(s)
+	return _c
+}
+
+func (_c *mockprivilege_Getenv_Call) RunAndReturn(run func(key string) string) *mockprivilege_Getenv_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Geteuid provides a mock function for the type mockprivilege
 func (_mock *mockprivilege) Geteuid() int {
 	ret := _mock.Called()

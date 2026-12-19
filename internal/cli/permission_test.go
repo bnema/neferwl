@@ -534,3 +534,36 @@ func TestPermissionAddSeveralExecutables(t *testing.T) {
 		t.Fatalf("grants not written: %q", got)
 	}
 }
+
+func TestPermissionAllowAll(t *testing.T) {
+	path := permFile(t, "/a read\n", 0o644)
+	root := asUser(t, 0)
+	root.EXPECT().Getenv("PKEXEC_UID").Return("").Maybe()
+	code, out, errOut := runPermission(t, root, "allow-all", "--file", path, "on")
+	if code != 0 || !strings.Contains(out, "allow-all on") || readFile(t, path) != "/a read\nallow-all\n" {
+		t.Fatalf("on: code %d, stdout %q, stderr %q, file %q", code, out, errOut, readFile(t, path))
+	}
+	code, out, _ = runPermission(t, root, "list", "--file", path)
+	if code != 0 || !strings.Contains(out, "allow-all is on") {
+		t.Fatalf("list: code %d, stdout %q", code, out)
+	}
+	code, _, errOut = runPermission(t, root, "why", "--file", path, "/usr/bin/other", "keyboard")
+	if code != 0 {
+		t.Fatalf("why under allow-all: code %d, stderr %q", code, errOut)
+	}
+	code, out, errOut = runPermission(t, root, "allow-all", "--file", path, "off")
+	if code != 0 || !strings.Contains(out, "allow-all off") || readFile(t, path) != "/a read\n" {
+		t.Fatalf("off: code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if code, _, _ := runPermission(t, root, "allow-all", "--file", path, "maybe"); code != 2 {
+		t.Fatalf("bad arg: code %d", code)
+	}
+	if code, _, errOut := runPermission(t, asUser(t, 1000), "allow-all", "--file", path, "on"); code == 0 || !strings.Contains(errOut, "needs root") {
+		t.Fatalf("non-root: code %d, stderr %q", code, errOut)
+	}
+	viaPkexec := asUser(t, 0)
+	viaPkexec.EXPECT().Getenv("PKEXEC_UID").Return("1000")
+	if code, _, errOut := runPermission(t, viaPkexec, "allow-all", "--file", path, "on"); code == 0 || !strings.Contains(errOut, "pkexec") || readFile(t, path) != "/a read\n" {
+		t.Fatalf("pkexec: code %d, stderr %q", code, errOut)
+	}
+}

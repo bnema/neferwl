@@ -54,6 +54,22 @@ Sandboxed apps use the desktop portal for capture.
 A missing, invalid, or untrusted file denies every gated feature. One bad line
 invalidates the entire file.
 
+## Allow everything
+
+The line `allow-all` turns the checks off: every identified program holds
+every cap, on Wayland and on the control socket. Sandboxed apps still hold
+nothing, and nothing can capture while the session is locked. NeferWL logs a
+warning at every load while it is on.
+
+```sh
+sudo neferwl permission allow-all on
+sudo neferwl permission allow-all off
+```
+
+The line lives in the root-owned file, so a program of your user cannot turn
+the checks off. `allow-all` refuses to run through `pkexec`: use `sudo` in a
+terminal.
+
 ## Capabilities
 
 | Cap | Allows | Example tools or commands |
@@ -133,7 +149,7 @@ the edited executable with active `input` but no active `admin`; remove
 `input` too if revoking its last active `admin` grant. Other executables are
 not checked, so an expired `admin` elsewhere never blocks an edit. `why`
 exits with status 0 only when the cap is allowed.
-Only `add` and `rm` require root.
+Only `add`, `rm` and `allow-all` require root.
 
 Edits write the policy with mode `0644` so the compositor and unprivileged
 `list` can read it. Executable paths and grants are visible to other local

@@ -72,7 +72,7 @@ func (p *Policy) equal(o *Policy) bool {
 	if p == nil || o == nil {
 		return p == o
 	}
-	return maps.EqualFunc(p.rules, o.rules, func(a, b []rule) bool {
+	return p.allowAll == o.allowAll && maps.EqualFunc(p.rules, o.rules, func(a, b []rule) bool {
 		return slices.EqualFunc(a, b, func(a, b rule) bool { return a.caps == b.caps && a.until.Equal(b.until) })
 	})
 }
@@ -225,7 +225,7 @@ func (s *Store) pruneLocked(p *Policy, now time.Time) (*Policy, []string) {
 				expired = append(expired, exe)
 			}
 			if out == p {
-				out = &Policy{rules: maps.Clone(p.rules)}
+				out = &Policy{rules: maps.Clone(p.rules), allowAll: p.allowAll}
 			}
 			if !copied {
 				out.rules[exe] = slices.Clone(lines)
@@ -308,6 +308,9 @@ func (s *Store) reload(startup, quiet bool) {
 		msg = "permissions loaded"
 	}
 	s.log.Info().Str("path", s.path).Int("entries", len(p.rules)).Msg(msg)
+	if p.allowAll {
+		s.log.Warn().Str("path", s.path).Msg("permissions allow-all: every program holds every permission; to restore checks: sudo neferwl permission allow-all off")
+	}
 }
 
 // checkEntries warns, once per path, about listed entries that are symbolic
