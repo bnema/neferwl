@@ -130,17 +130,19 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 	if caps&want == want {
 		return true
 	}
+	listedMismatch := !id.verified.matched && pol.Listed(id.exe.Path)
 	reason := "executable not in permissions"
 	switch {
 	case caps != 0:
 		reason = "permission not granted"
-	case pol.Listed(id.exe.Path):
-		reason = "executable is not the listed file, or its grant expired"
+	case id.verified.matched:
+		reason = "grant expired"
+	case listedMismatch:
+		reason = "executable is not the listed file"
 	}
 	s.refuseOnce(c, want, reason, id.exe.Path, id.pid)
-	// Caps cannot distinguish an expired grant from an identity mismatch
-	// for a listed path. Neither is safe to report as an actionable denial.
-	if caps != 0 || !pol.Listed(id.exe.Path) {
+	// Prompting cannot help a peer whose listed path names a different file.
+	if !listedMismatch {
 		s.reportDenial(id, want, pol)
 	}
 	return false
@@ -149,8 +151,8 @@ func (s *Server) mayUseWith(c server.Client, want domain.Caps, cached bool) bool
 func (s *Server) refreshVerdict(c server.Client, pol *permissions.Policy, now time.Time) *peerID {
 	id := s.peerIdentity(c)
 	if pol != nil && id.err == nil && !id.changed {
-		caps, until := pol.CapsUntil(id.exe.Path, id.exe.Dev, id.exe.Ino, now)
-		id.verified = verdict{pol: pol, caps: caps, until: until}
+		caps, until, matched := pol.Match(id.exe.Path, id.exe.Dev, id.exe.Ino, now)
+		id.verified = verdict{pol: pol, caps: caps, until: until, matched: matched}
 	}
 	return id
 }
@@ -159,9 +161,10 @@ func (s *Server) refreshVerdict(c server.Client, pol *permissions.Policy, now ti
 // under pol, valid until the executable's earliest relevant grant expiry (zero: none).
 // The zero verdict matches no policy.
 type verdict struct {
-	pol   *permissions.Policy
-	caps  domain.Caps
-	until time.Time
+	pol     *permissions.Policy
+	caps    domain.Caps
+	until   time.Time
+	matched bool
 }
 
 // peerID is what is known of a client, dropped when it is destroyed. Only the

@@ -64,21 +64,29 @@ func (p *Policy) Caps(exe string, dev, ino uint64, now time.Time) domain.Caps {
 // CapsUntil returns the active caps and the earliest expiry of an active
 // line granting any of those caps. A zero expiry means none expires.
 func (p *Policy) CapsUntil(exe string, dev, ino uint64, now time.Time) (domain.Caps, time.Time) {
+	caps, until, _ := p.Match(exe, dev, ino, now)
+	return caps, until
+}
+
+// Match returns the active caps and earliest expiry as in CapsUntil, plus
+// whether exe is listed and its current device and inode match the peer.
+// A match can hold no caps when its grant has expired.
+func (p *Policy) Match(exe string, dev, ino uint64, now time.Time) (domain.Caps, time.Time, bool) {
 	if p == nil || !filepath.IsAbs(exe) || (dev == 0 && ino == 0) {
-		return 0, time.Time{}
+		return 0, time.Time{}, false
 	}
 	path := filepath.Clean(exe)
 	lines := p.rules[path]
 	if len(lines) == 0 {
-		return 0, time.Time{}
+		return 0, time.Time{}, false
 	}
 	fi, err := os.Stat(path)
 	if err != nil {
-		return 0, time.Time{}
+		return 0, time.Time{}, false
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || uint64(st.Dev) != dev || st.Ino != ino { //nolint:unconvert // Dev is not uint64 on every arch
-		return 0, time.Time{}
+		return 0, time.Time{}, false
 	}
 	var caps domain.Caps
 	for _, r := range lines {
@@ -95,7 +103,7 @@ func (p *Policy) CapsUntil(exe string, dev, ino uint64, now time.Time) (domain.C
 			next = r.until
 		}
 	}
-	return caps, next
+	return caps, next, true
 }
 
 // Allows reports whether the peer running exe with identity (dev, ino) holds

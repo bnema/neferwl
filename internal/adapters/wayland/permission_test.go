@@ -696,6 +696,41 @@ func TestPermissionFrameUnknownExecutable(t *testing.T) {
 	}
 }
 
+func TestPermissionExpiredGrantPromptsForMatchingFile(t *testing.T) {
+	grim, other := listedExe(t, "grim"), listedExe(t, "other")
+	for _, tc := range []struct {
+		name   string
+		ino    uint64
+		prompt bool
+		reason string
+	}{
+		{"matched", grim.Ino, true, "grant expired"},
+		{"mismatched", other.Ino, false, "executable is not the listed file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := newMockpeerExe(t)
+			pidfd := devNull(t)
+			peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
+			peer.EXPECT().Exe(pidfd).Return(peerexe.ExeFile{Path: grim.Path, Dev: grim.Dev, Ino: tc.ino}, 4242, nil)
+			denials := make(chan domain.PermissionDenial, 1)
+			store := permStore(t, grim.Path+" capture until=2000-01-01T00:00:00Z\n")
+			h, out := authHarnessWith(t, Options{Permissions: store, peer: peer, Denials: denials})
+			a := h.client(t)
+			if _, ok := h.accepted(t, a.captureWlr(t)); ok {
+				t.Fatal("expired grant allowed capture")
+			}
+			got := drainDenials(denials)
+			want := domain.PermissionDenial{Exe: grim.Path, Dev: grim.Dev, Ino: grim.Ino, Cap: domain.CapCapture}
+			if (tc.prompt && (len(got) != 1 || got[0] != want)) || (!tc.prompt && len(got) != 0) {
+				t.Fatalf("denials = %+v, want prompt = %v", got, tc.prompt)
+			}
+			if !strings.Contains(out.String(), `"reason":"`+tc.reason+`"`) {
+				t.Fatalf("log = %s", out.String())
+			}
+		})
+	}
+}
+
 // A peer whose path is listed but whose file is another one (a bind mount
 // over the listed path in its own namespace), or has no identity, is refused
 // and logged as not the listed file.

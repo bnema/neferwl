@@ -283,3 +283,17 @@ func TestCapsUntilSeveralLines(t *testing.T) {
 		t.Fatalf("NextExpiry: %v, %v", next, ok)
 	}
 }
+
+func TestMatchExpiredGrant(t *testing.T) {
+	exe, dev, ino := identity(t, t.TempDir(), "tool")
+	p, err := Parse(strings.NewReader(exe + " read until=" + t0.Format(time.RFC3339Nano) + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps, until, matched := p.Match(exe, dev, ino, t0); caps != 0 || !until.IsZero() || !matched {
+		t.Fatalf("expired grant: caps = %v, until = %v, matched = %v", caps, until, matched)
+	}
+	if caps, until, matched := p.Match(exe, dev, ino+1, t0); caps != 0 || !until.IsZero() || matched {
+		t.Fatalf("wrong inode: caps = %v, until = %v, matched = %v", caps, until, matched)
+	}
+}
