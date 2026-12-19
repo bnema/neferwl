@@ -926,14 +926,25 @@ func TestPermissionIdentityRefresh(t *testing.T) {
 	}
 }
 
-func TestPermissionExecutableChangeRevokesOnlyThatClient(t *testing.T) {
-	grim, other := listedExe(t, "grim"), listedExe(t, "other")
+func TestPermissionIdentityLossRevokesOnlyThatClient(t *testing.T) {
+	for _, reason := range []string{"executable changed", "resolution failed"} {
+		t.Run(reason, func(t *testing.T) { testPermissionIdentityLoss(t, reason == "resolution failed") })
+	}
+}
+
+func testPermissionIdentityLoss(t *testing.T, failed bool) {
+	t.Helper()
+	grim := listedExe(t, "grim")
 	peer := newMockpeerExe(t)
 	p1, p2 := devNull(t), devNull(t)
 	peer.EXPECT().Pidfd(mock.Anything).Return(p1, nil).Once()
 	peer.EXPECT().Pidfd(mock.Anything).Return(p2, nil).Once()
 	peer.EXPECT().Exe(p1).Return(grim, 41, nil).Once()
-	peer.EXPECT().Exe(p1).Return(other, 41, nil).Once()
+	if failed {
+		peer.EXPECT().Exe(p1).Return(peerexe.ExeFile{}, 41, os.ErrNotExist).Twice()
+	} else {
+		peer.EXPECT().Exe(p1).Return(listedExe(t, "other"), 41, nil).Once()
+	}
 	peer.EXPECT().Exe(p2).Return(grim, 42, nil).Once()
 	h, _ := authHarness(t, permStore(t, permLine(grim.Path, domain.CapCapture)), peer)
 	h.client(t)
@@ -950,6 +961,9 @@ func TestPermissionExecutableChangeRevokesOnlyThatClient(t *testing.T) {
 			first, second = s.mayCaptureFrame(c1), s.mayCaptureFrame(c2)
 		})
 		inline = !first || !second || s.mayCapture(c1) || passes != 0
+		if failed && s.mayCapture(c1) {
+			t.Error("repeated failure allowed capture")
+		}
 	}) {
 		t.Fatal("display stopped")
 	}

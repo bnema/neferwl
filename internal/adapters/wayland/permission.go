@@ -178,8 +178,9 @@ type peerID struct {
 	err   error
 	// pinned is the executable of the client's first successful resolution;
 	// changed is set for good once a later one differs.
-	pinned  peerexe.ExeFile
-	changed bool
+	pinned         peerexe.ExeFile
+	changed        bool
+	teardownQueued bool
 	// verified is the latest full check's verdict; zero when unknown.
 	verified       verdict
 	permissionPass uint64
@@ -240,25 +241,36 @@ func (s *Server) peerIdentity(c server.Client) *peerID {
 	if pid > 0 {
 		id.pid = pid
 	}
-	if err == nil {
-		switch {
-		case id.pinned == (peerexe.ExeFile{}):
-			id.pinned = exe
-		case !id.changed && id.pinned != exe:
-			id.changed = true
-			if s.permissionPass == 0 {
-				s.display.Post(func() {
-					if s.peers[c] != id {
-						return // Client was destroyed before the posted pass.
-					}
-					s.permissionTarget = c
-					defer func() { s.permissionTarget = server.Client{} }()
-					s.onPermissionsChanged()
-				})
-			}
+	switch {
+	case err != nil:
+		if id.pinned != (peerexe.ExeFile{}) {
+			s.schedulePeerTeardown(c, id)
 		}
+	case id.pinned == (peerexe.ExeFile{}):
+		id.pinned = exe
+	case !id.changed && id.pinned != exe:
+		id.changed = true
+		s.schedulePeerTeardown(c, id)
 	}
 	return id
+}
+
+// A full watcher pass is already tearing down denied resources. Outside it,
+// defer teardown so the current request can finish using its resources.
+func (s *Server) schedulePeerTeardown(c server.Client, id *peerID) {
+	if s.permissionPass != 0 || id.teardownQueued {
+		return
+	}
+	id.teardownQueued = true
+	s.display.Post(func() {
+		if s.peers[c] != id {
+			return // Client was destroyed before the posted pass.
+		}
+		id.teardownQueued = false
+		s.permissionTarget = c
+		defer func() { s.permissionTarget = server.Client{} }()
+		s.onPermissionsChanged()
+	})
 }
 
 type refusalKey struct {
