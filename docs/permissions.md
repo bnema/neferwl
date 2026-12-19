@@ -155,7 +155,8 @@ same policy; excess reports can be dropped.
 **Allow for 1 hour**, **Allow for 24 hours**, and **Always allow** grant the
 listed caps together and require a trusted `pkexec` and a running polkit
 authentication agent. The packaged polkit policy requires administrator
-authentication in an active session. NeferWL does not start an agent: start
+authentication in an active session and keeps it for a few minutes
+(`auth_admin_keep`), so close grants ask for the password once. NeferWL does not start an agent: start
 one from your config, for example
 `startup = /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1`
 (package `polkit-gnome`). Without an agent, `pkexec` exits 127 and NeferWL
