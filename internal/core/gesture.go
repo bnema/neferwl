@@ -451,6 +451,10 @@ func (c *Core) swipeEnd(e ports.SwipeEnd) (shown bool, spawn *Workspace) {
 			if w.OnFloat() || w.LaneNeighbor(step) < 0 {
 				return false, nil
 			}
+			a = ActionFocusWindowDown
+			if step < 0 {
+				a = ActionFocusWindowUp
+			}
 		}
 		// Focus actions act on the focused screen: the swipe's, unless the
 		// pointer took the focus to another output meanwhile.

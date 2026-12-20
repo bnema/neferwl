@@ -48,11 +48,13 @@ func TestCascadeSwipeLeavesFullscreenBand(t *testing.T) {
 			})
 			st := watchState(r.multiRig)
 			coverOf := func() domain.WindowID {
+				t.Helper()
 				for _, ws := range st.get().Workspaces {
 					if ws.Visible {
 						return ws.Cover
 					}
 				}
+				t.Fatal("no visible workspace")
 				return 0
 			}
 			for i := 1; i <= 4; i++ {
@@ -94,12 +96,18 @@ func TestCascadeSwipeLeavesFullscreenBand(t *testing.T) {
 			if got := coverOf(); got != 0 {
 				t.Fatalf("anim=%v: window %d still covers after the swipe down", anim, got)
 			}
+			if got := r.focused(t); got != 4 {
+				t.Fatalf("anim=%v: focus %d after the swipe down, want 4", anim, got)
+			}
 			s = swipe(-40)
 			if p, ok := rectOf(s, cover); !ok || p.Y != 0 {
 				t.Fatalf("anim=%v: swipe back did not show the fullscreen window %d: %v shown=%v", anim, cover, p, ok)
 			}
 			if got := coverOf(); got != cover {
 				t.Fatalf("anim=%v: cover %d after the swipe back, want %d", anim, got, cover)
+			}
+			if got := r.focused(t); got != cover {
+				t.Fatalf("anim=%v: focus %d after the swipe back, want %d", anim, got, cover)
 			}
 		})
 	}

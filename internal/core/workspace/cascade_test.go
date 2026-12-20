@@ -223,6 +223,30 @@ func TestCascadeCovers(t *testing.T) {
 	})
 }
 
+// A lane step from a covering fullscreen window holds it, as focus-window
+// moves do, and a modal dialog of the window it lands on takes the focus.
+func TestCascadeFocusLaneLeavesCover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := cascadeWorkspace(4)
+		w.AddDialog(5, 4, 20, 10)
+		w.SetModal(5, true)
+		w.FocusID(2)
+		w.ToggleFullscreen()
+		if w.Fullscreen != 2 {
+			t.Fatalf("setup: cover %d", w.Fullscreen)
+		}
+		if !w.FocusLane(1) {
+			t.Fatal("lane step from the cover refused")
+		}
+		if w.Fullscreen != 0 || !slices.Contains(w.Held, 2) {
+			t.Fatalf("cover %d held %v, want 2 held", w.Fullscreen, w.Held)
+		}
+		if id, _ := w.Focused(); id != 5 {
+			t.Fatalf("focus %d, want the modal dialog 5", id)
+		}
+	})
+}
+
 // Focus changes and insertions in other bands preserve maximization.
 func TestCascadeKeepsMaximizationOnBandChanges(t *testing.T) {
 	for _, move := range []struct {
