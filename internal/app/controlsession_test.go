@@ -297,6 +297,10 @@ func TestJournalDenials(t *testing.T) {
 			defer close(stopped)
 			journalDenials(t.Context(), in, out, permissions.NewDenialJournal(path), zerowrap.Default())
 		}()
+		synctest.Wait()
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("stale list kept at start: %v", err)
+		}
 		in <- domain.PermissionDenial{Exe: "/usr/bin/a", Dev: 1, Ino: 2, Cap: domain.CapKeyboard}
 		in <- domain.PermissionDenial{Exe: "/usr/bin/b", Dev: 1, Ino: 3, Cap: domain.CapClipboard}
 		synctest.Wait()

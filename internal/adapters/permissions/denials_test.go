@@ -93,11 +93,18 @@ func TestDenialJournalRetry(t *testing.T) {
 	if got, err := ReadDenials(path); err != nil || len(got) != 1 {
 		t.Fatalf("retried denial: %v, %v", got, err)
 	}
-	before, _ := os.Stat(path)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := j.Record(d); err != nil {
 		t.Fatal(err)
 	}
-	if after, _ := os.Stat(path); !os.SameFile(before, after) {
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
 		t.Fatal("duplicate denial rewrote the file")
 	}
 }
@@ -106,6 +113,9 @@ func TestDenialJournalRetry(t *testing.T) {
 // component: a symlink, even to a root-owned file, is never trusted; root's
 // own real paths are. Under a user directory the walk stops there first.
 func TestCanonicalTrust(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("fixtures under a root-owned temporary directory are trusted")
+	}
 	dir := t.TempDir()
 	link, linkedDir := filepath.Join(dir, "true"), filepath.Join(dir, "bin")
 	if err := os.Symlink("/usr/bin/true", link); err != nil {
