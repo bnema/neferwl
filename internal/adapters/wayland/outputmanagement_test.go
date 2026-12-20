@@ -124,9 +124,7 @@ func waitManagementEvent(t *testing.T, c *wlturbo.Display, ch <-chan [2]uint32, 
 }
 func TestOutputManagementStaleSerialAndLayout(t *testing.T) {
 	s, _, _, _, dir := outputTestServer(t)
-	if !s.display.Do(func() { s.setOutputHeads(testHead()) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.setOutputHeads(testHead()) })
 	c := protocolClient(t, s, dir)
 	id := bindVersion(t, c, "zwlr_output_manager_v1", 4)
 	manager := &managementEvents{events: make(chan [2]uint32, 32), client: c}
@@ -142,11 +140,9 @@ func TestOutputManagementStaleSerialAndLayout(t *testing.T) {
 	if first[0] != wlr.ZwlrOutputManagerV1EventDone {
 		t.Fatalf("initial: %v", first)
 	}
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		s.setOutputs(ports.SetOutputs{Outputs: domain.Layout{{Info: domain.OutputInfo{Name: "HEADLESS-1", Width: 1920, Height: 1080}, X: 100, Width: 1920, Height: 1080, Scale: 1}}})
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
@@ -160,9 +156,7 @@ func TestOutputManagementStaleSerialAndLayout(t *testing.T) {
 	registerWireProxy(c, proxy)
 	requestProtocol(t, c, id, wlr.ZwlrOutputManagerV1RequestCreateConfiguration, configID, first[1])
 	waitManagementEvent(t, c, proxy.events, uint32(wlr.ZwlrOutputConfigurationV1EventCancelled))
-	if !s.display.Do(func() { s.setOutputHeads(domain.OutputHeads{}) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.setOutputHeads(domain.OutputHeads{}) })
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
@@ -176,9 +170,7 @@ func TestOutputManagementStaleSerialAndLayout(t *testing.T) {
 func TestOutputManagementHeadsAndApply(t *testing.T) {
 	s, heads, apply, replies, dir := outputTestServer(t)
 	heads <- testHead()
-	if !s.display.Do(func() { s.setOutputHeads(testHead()) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.setOutputHeads(testHead()) })
 	c := protocolClient(t, s, dir)
 	id := bindVersion(t, c, "zwlr_output_manager_v1", 4)
 	manager := &managementEvents{events: make(chan [2]uint32, 32), client: c}
@@ -260,9 +252,7 @@ func TestOutputManagementUnsupportedSettings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, apply, _, dir := outputTestServer(t)
-			if !s.display.Do(func() { s.setOutputHeads(testHead()) }) {
-				t.Fatal("display stopped")
-			}
+			onDisplay(t, s, func() { s.setOutputHeads(testHead()) })
 			c := protocolClient(t, s, dir)
 			managerID := bindVersion(t, c, "zwlr_output_manager_v1", 4)
 			manager := &managementEvents{events: make(chan [2]uint32, 32), client: c}
@@ -303,12 +293,10 @@ func TestOutputManagementUnsupportedSettings(t *testing.T) {
 func TestOutputManagementTransform(t *testing.T) {
 	s, _, apply, replies, dir := outputTestServer(t)
 	heads := testHead()
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		s.setOutputHeads(heads)
 		s.setOutputs(ports.SetOutputs{Outputs: domain.Layout{{Info: heads.Heads[0].Info, Scale: 1, Transform: 1}}})
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	c := protocolClient(t, s, dir)
 	id := bindVersion(t, c, "zwlr_output_manager_v1", 4)
 	p := &managementEvents{events: make(chan [2]uint32, 32), headEvents: make(chan [2]uint32, 32), modes: make(chan uint32, 4), client: c}
@@ -363,12 +351,10 @@ func TestOutputManagementTransform(t *testing.T) {
 	}
 	replies <- domain.OutputApplied{ID: req.ID}
 	waitManagementEvent(t, c, configProxy.events, uint32(wlr.ZwlrOutputConfigurationV1EventSucceeded))
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		s.setOutputs(ports.SetOutputs{Outputs: domain.Layout{{Info: heads.Heads[0].Info, Scale: 1, Transform: 3}}})
 		s.setOutputHeads(heads)
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
@@ -455,9 +441,7 @@ func TestOutputManagementProtocolErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, _, _, dir := outputTestServer(t)
-			if !s.display.Do(func() { s.setOutputHeads(testHead()) }) {
-				t.Fatal("display stopped")
-			}
+			onDisplay(t, s, func() { s.setOutputHeads(testHead()) })
 			c := protocolClient(t, s, dir)
 			managerID := bindVersion(t, c, "zwlr_output_manager_v1", 4)
 			p := &managementEvents{events: make(chan [2]uint32, 32), modes: make(chan uint32, 4), client: c}
@@ -513,12 +497,10 @@ func TestOutputManagementInitialHeadState(t *testing.T) {
 			s, _, _, _, dir := outputTestServer(t)
 			heads := testHead()
 			heads.Heads[0].Enabled = enabled
-			if !s.display.Do(func() {
+			onDisplay(t, s, func() {
 				s.setOutputHeads(heads)
 				s.setOutputs(ports.SetOutputs{Outputs: domain.Layout{{Info: heads.Heads[0].Info, X: 100, Scale: 2}}})
-			}) {
-				t.Fatal("display stopped")
-			}
+			})
 			c := protocolClient(t, s, dir)
 			id := bindVersion(t, c, "zwlr_output_manager_v1", 4)
 			p := &managementEvents{events: make(chan [2]uint32, 32), headEvents: make(chan [2]uint32, 32), modes: make(chan uint32, 4), client: c}
@@ -558,20 +540,16 @@ func TestOutputManagementStopDestroysManager(t *testing.T) {
 	requestProtocol(t, c, id, wlr.ZwlrOutputManagerV1RequestStop)
 	waitManagementEvent(t, c, p.events, wlr.ZwlrOutputManagerV1EventDone)
 	waitManagementEvent(t, c, p.events, wlr.ZwlrOutputManagerV1EventFinished)
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		if len(s.outputManagers) != 0 {
 			t.Errorf("manager retained: %d", len(s.outputManagers))
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 }
 
 func TestOutputManagementReleasedModeNotReused(t *testing.T) {
 	s, _, _, _, dir := outputTestServer(t)
-	if !s.display.Do(func() { s.setOutputHeads(testHead()) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.setOutputHeads(testHead()) })
 	c := protocolClient(t, s, dir)
 	id := bindVersion(t, c, "zwlr_output_manager_v1", 4)
 	p := &managementEvents{events: make(chan [2]uint32, 32), headEvents: make(chan [2]uint32, 32), modes: make(chan uint32, 4), client: c}
@@ -590,16 +568,14 @@ func TestOutputManagementReleasedModeNotReused(t *testing.T) {
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		m := s.outputManagers[0]
 		h := m.heads["HEADLESS-1"]
 		if len(h.modes) != 0 || len(h.modeResources) != 0 {
 			t.Errorf("released mode retained: %d %d", len(h.modes), len(h.modeResources))
 		}
 		s.setOutputs(ports.SetOutputs{Outputs: domain.Layout{{Info: testHead().Heads[0].Info, X: 100, Scale: 1}}})
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
@@ -613,9 +589,7 @@ func TestOutputManagementReleasedModeNotReused(t *testing.T) {
 func managementSetup(t *testing.T) (*Server, *wlturbo.Display, uint32, uint32, uint32, uint32) {
 	t.Helper()
 	s, _, _, _, dir := outputTestServer(t)
-	if !s.display.Do(func() { s.setOutputHeads(testHead()) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.setOutputHeads(testHead()) })
 	c := protocolClient(t, s, dir)
 	id := bindVersion(t, c, "zwlr_output_manager_v1", 4)
 	p := &managementEvents{events: make(chan [2]uint32, 32), modes: make(chan uint32, 4), client: c}
@@ -643,9 +617,7 @@ func TestOutputManagementSetModeAfterHotplug(t *testing.T) {
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
-	if !s.display.Do(func() { s.setOutputHeads(domain.OutputHeads{}) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.setOutputHeads(domain.OutputHeads{}) })
 	requestProtocol(t, c, ch, wlr.ZwlrOutputConfigurationHeadV1RequestSetMode, mode)
 	expectProtocolError(t, c, ch, uint32(wlr.ZwlrOutputConfigurationHeadV1ErrorInvalidMode))
 }
@@ -663,13 +635,11 @@ func TestOutputManagementDestroyConfigurationChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	var child *wlr.ZwlrOutputConfigurationHeadV1
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		for _, pending := range s.outputReplies {
 			child = pending.heads["HEADLESS-1"].res
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	if child == nil {
 		t.Fatal("no child resource")
 	}
@@ -678,13 +648,11 @@ func TestOutputManagementDestroyConfigurationChildren(t *testing.T) {
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		if child.Alive() {
 			t.Error("configuration head survived parent destruction")
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 }
 
 func TestOutputManagementStaleConfigurationSingleTerminal(t *testing.T) {
@@ -716,25 +684,21 @@ func TestOutputManagementDestroyDropsPendingReply(t *testing.T) {
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		if len(s.outputReplies) != 1 {
 			t.Errorf("pending replies: %d", len(s.outputReplies))
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestDestroy)
 	retireWireObject(c, ch) // the parent destructor also destroys its configuration heads
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
 	}
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		if len(s.outputReplies) != 0 {
 			t.Errorf("orphan replies: %d", len(s.outputReplies))
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 }
 
 //testpolicy:realtime real Wayland socket and display-loop request/reply channels
@@ -744,9 +708,7 @@ func TestOutputManagementCustomMode(t *testing.T) {
 			s, _, applies, replies, dir := outputTestServer(t)
 			inventory := testHead()
 			inventory.Heads[0].Info.Virtual = virtual
-			if !s.display.Do(func() { s.setOutputHeads(inventory) }) {
-				t.Fatal("display stopped")
-			}
+			onDisplay(t, s, func() { s.setOutputHeads(inventory) })
 			c := protocolClient(t, s, dir)
 			id := bindVersion(t, c, "zwlr_output_manager_v1", 4)
 			manager := &managementEvents{events: make(chan [2]uint32, 32), client: c}

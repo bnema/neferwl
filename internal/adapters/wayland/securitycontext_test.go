@@ -105,9 +105,7 @@ func (l *sandboxListener) refused() bool {
 func (h *admissionHarness) watchSecurity(t *testing.T) (created <-chan server.Client, done <-chan struct{}) {
 	t.Helper()
 	cr, dn := make(chan server.Client, 8), make(chan struct{}, 8)
-	if !h.s.display.Do(func() { h.s.securityCreated, h.s.securityDone = cr, dn }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, h.s, func() { h.s.securityCreated, h.s.securityDone = cr, dn })
 	return cr, dn
 }
 
@@ -115,9 +113,7 @@ func (h *admissionHarness) watchSecurity(t *testing.T) (created <-chan server.Cl
 func (h *admissionHarness) onDestroy(t *testing.T, c server.Client) <-chan struct{} {
 	t.Helper()
 	gone := make(chan struct{})
-	if !h.s.display.Do(func() { c.OnDestroy(func() { close(gone) }) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, h.s, func() { c.OnDestroy(func() { close(gone) }) })
 	return gone
 }
 
@@ -125,13 +121,11 @@ func (h *admissionHarness) onDestroy(t *testing.T, c server.Client) <-chan struc
 func (h *admissionHarness) onlySandboxed(t *testing.T) server.Client {
 	t.Helper()
 	var out []server.Client
-	if !h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		for c := range h.s.sandboxed {
 			out = append(out, c)
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	if len(out) != 1 {
 		t.Fatalf("sandboxed clients = %d, want 1", len(out))
 	}

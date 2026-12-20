@@ -29,9 +29,7 @@ func getOutputPower(t *testing.T, c *wlturbo.Display, mgr, output uint32) (*even
 func powersOf(t *testing.T, s *Server) int {
 	t.Helper()
 	n := -1
-	if !s.display.Do(func() { n = len(s.powers) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { n = len(s.powers) })
 	return n
 }
 
@@ -75,9 +73,7 @@ func TestPermissionOutputPower(t *testing.T) {
 		t.Fatalf("revoked object still tracked: %d", n)
 	}
 	// Failed objects are inert: core's power changes reach them no more.
-	if !s.display.Do(func() { s.setOutputsOff(map[string]bool{testOutputs[0].Info.Name: true}) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.setOutputsOff(map[string]bool{testOutputs[0].Info.Name: true}) })
 	roundtripWithin(t, c, 2*time.Second)
 	allowed.none(t, c)
 }
@@ -99,13 +95,11 @@ func TestPermissionOutputManagementRevokedConfiguration(t *testing.T) {
 	waitManagementEvent(t, c, p.events, wlr.ZwlrOutputConfigurationV1EventCancelled)
 	requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestApply)
 	expectProtocolError(t, c, cfg, uint32(wlr.ZwlrOutputConfigurationV1ErrorAlreadyUsed))
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		if len(s.outputReplies) != 0 {
 			t.Errorf("revoked configuration sent to core: %d pending", len(s.outputReplies))
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 }
 
 func TestPermissionRetainedOutputConfiguration(t *testing.T) {
@@ -147,9 +141,7 @@ func TestPermissionOutputManagementExpiry(t *testing.T) {
 	clk.EXPECT().Now().RunAndReturn(func() time.Time { return *now.Load() }).Maybe()
 	before, after := until.Add(-time.Minute), until.Add(time.Minute)
 	now.Store(&before)
-	if !s.display.Do(func() { s.clock = clk }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.clock = clk })
 	c := protocolClient(t, s, dir)
 	g := outputManagementGate
 	p := bindGated(t, c, g)
@@ -157,9 +149,7 @@ func TestPermissionOutputManagementExpiry(t *testing.T) {
 		t.Fatalf("bind before the expiry got %v", got)
 	}
 	now.Store(&after)
-	if !s.display.Do(s.onPermissionsChanged) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, s.onPermissionsChanged)
 	roundtripWithin(t, c, 2*time.Second)
 	if got := opcodes(p); !slices.Equal(got, []uint32{g.finished}) {
 		t.Fatalf("expired manager got %v, want only finished", got)

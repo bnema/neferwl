@@ -168,9 +168,7 @@ func (a *admissionClient) destroy(t *testing.T, p pendingCapture) {
 func (h *admissionHarness) inflight(t *testing.T) int {
 	t.Helper()
 	n := -1
-	if !h.s.display.Do(func() { n = len(h.s.captureInflight) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, h.s, func() { n = len(h.s.captureInflight) })
 	return n
 }
 

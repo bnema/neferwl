@@ -74,12 +74,10 @@ func swapPolicy(t *testing.T, s *Server, caps domain.Caps) {
 // the revalidators as a policy change does.
 func setPermissions(t *testing.T, s *Server, store *permissions.Store, notify bool) {
 	t.Helper()
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		s.permissions = store
 		if notify {
 			s.onPermissionsChanged()
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 }

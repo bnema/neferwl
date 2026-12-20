@@ -46,9 +46,7 @@ var gatedManagers = []gatedManager{
 		seed: func(t *testing.T, s *Server, _ *wlturbo.Display, _ <-chan ports.ClientEvent) {
 			t.Helper()
 			snapshot := domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{{ID: 42, Name: "1", Active: true}}}}}
-			if !s.display.Do(func() { s.updateWorkspaces(snapshot) }) {
-				t.Fatal("display stopped")
-			}
+			onDisplay(t, s, func() { s.updateWorkspaces(snapshot) })
 		},
 		listed: func(s *Server) int { return len(s.workspaceManagers) },
 	},
@@ -60,9 +58,7 @@ var outputManagementGate = gatedManager{
 	announce: wlrout.ZwlrOutputManagerV1EventHead, finished: wlrout.ZwlrOutputManagerV1EventFinished,
 	seed: func(t *testing.T, s *Server, _ *wlturbo.Display, _ <-chan ports.ClientEvent) {
 		t.Helper()
-		if !s.display.Do(func() { s.setOutputHeads(testHead()) }) {
-			t.Fatal("display stopped")
-		}
+		onDisplay(t, s, func() { s.setOutputHeads(testHead()) })
 	},
 	listed: func(s *Server) int { return len(s.outputManagers) },
 }
@@ -112,9 +108,7 @@ func opcodes(p *eventProxy) []uint32 {
 func listedOn(t *testing.T, s *Server, g gatedManager) int {
 	t.Helper()
 	n := -1
-	if !s.display.Do(func() { n = g.listed(s) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { n = g.listed(s) })
 	return n
 }
 

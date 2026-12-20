@@ -16,9 +16,7 @@ import (
 func pendingOn(t *testing.T, s *Server) int {
 	t.Helper()
 	n := -1
-	if !s.display.Do(func() { n = len(s.pendingGrants) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { n = len(s.pendingGrants) })
 	return n
 }
 
@@ -31,7 +29,7 @@ func TestPermissionPassRechecksChangedPolicy(t *testing.T) {
 	bindGated(t, c, g)
 	granted, withdrawn := permStore(t, permLine(self, g.cap)), permStore(t, permLine(self, domain.CapCapture))
 	var first, second bool
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		var client server.Client
 		for p := range s.pendingGrants {
 			client = p.client
@@ -42,9 +40,7 @@ func TestPermissionPassRechecksChangedPolicy(t *testing.T) {
 		s.permissions = withdrawn
 		second = s.mayUse(client, g.cap)
 		s.permissionPass = 0
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	if !first || second {
 		t.Fatalf("granted %v then withdrawn %v, want true then false", first, second)
 	}
@@ -102,13 +98,11 @@ func waitingOutputPower(t *testing.T, want uint32, changes ...ports.SetOutputs) 
 	id, p := newEventProxy(c)
 	requestProtocol(t, c, mgr, power.ZwlrOutputPowerManagerV1RequestGetOutputPower, id, output)
 	p.none(t, c)
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		for _, ch := range changes {
 			s.setOutputs(ch)
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	setPermissions(t, s, permStore(t, permLine(self, domain.CapOutputs)), true)
 	if e := p.next(t, c); e[0] != want {
 		t.Fatalf("waiting object got %v, want event %d", e, want)
@@ -126,14 +120,12 @@ func waitingOutputPower(t *testing.T, want uint32, changes ...ports.SetOutputs) 
 // in all.
 func heldKeymapBytes(t *testing.T, s *Server) (client, all int) {
 	t.Helper()
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		all = s.heldKeymaps
 		for _, n := range s.heldKeymap {
 			client += n
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	return client, all
 }
 

@@ -412,9 +412,7 @@ func TestVirtualPointerRequestRechecks(t *testing.T) {
 	requestProtocol(t, c, p, vpFrame)
 	virtualEvents(t, s, c, events, 1)
 	store := permStore(t, "")
-	if !s.display.Do(func() { s.permissions = store }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.permissions = store })
 	requestProtocol(t, c, p, vpMotion, uint32(2), fixed(1), fixed(1))
 	requestProtocol(t, c, p, vpFrame)
 	got := virtualEvents(t, s, c, events, 1)

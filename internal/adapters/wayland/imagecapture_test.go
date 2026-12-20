@@ -453,13 +453,11 @@ func TestStaleConstraintsAreResentBeforeBufferConstraintsFailure(t *testing.T) {
 	constraints(t, cc, ev)
 	h.open(t)
 	// The client's last batch said 1x1 while the output is 4x4 now.
-	if !h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		for c := range h.s.captureSessions {
 			c.sent = image.Pt(1, 1)
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	frame := cc.extFrame(t, session, 1, 1)
 	if !eventsInclude(frame, frameFailed) {
 		t.Fatal("a buffer of the stale size was served")
@@ -740,9 +738,7 @@ func TestWorkspaceFrameSessionLock(t *testing.T) {
 	unlock := func(t *testing.T, h *captureHarness, state *atomic.Pointer[domain.SecurityState]) {
 		t.Helper()
 		protect(t, h.s, state, 2, false)
-		if !h.s.display.Do(func() { h.s.updateWorkspaceManagers(h.s.workspaceSnapshot) }) {
-			t.Fatal("display stopped")
-		}
+		onDisplay(t, h.s, func() { h.s.updateWorkspaceManagers(h.s.workspaceSnapshot) })
 	}
 	info := func(r domain.Rect) domain.WorkspaceInfo {
 		return domain.WorkspaceInfo{ID: 42, Name: "1", Active: true, Frame: r}

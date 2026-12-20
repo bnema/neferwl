@@ -133,9 +133,7 @@ func TestWorkspaceProtocol(t *testing.T) {
 	// Seed the state on the display goroutine: an empty Do after a channel
 	// send does not join the forwarder goroutine that receives it.
 	initial := domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{{ID: 42, Name: "1", Active: true}, {ID: 43, Name: "2", Index: 1}}}}}
-	if !s.display.Do(func() { s.updateWorkspaces(initial) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.updateWorkspaces(initial) })
 	managerID := bindProtocol(t, c, "ext_workspace_manager_v1")
 	p := &workspaceEvents{client: c, events: make(chan [2]uint32, 128), idEvents: make(chan string, 16)}
 	p.SetID(managerID)
@@ -350,13 +348,11 @@ func TestWorkspaceConfiguredIDAndBatchDone(t *testing.T) {
 	// A subsequent snapshot must not recreate the destroyed protocol object.
 	var group, workspace uint32
 	// Inspect server resources on the display owner's goroutine.
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		m := s.workspaceManagers[0]
 		group = m.groups["HEADLESS-1"].res.ID()
 		workspace = m.handles[42].res.ID()
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	requestProtocol(t, c, workspace, ext.ExtWorkspaceHandleV1RequestDestroy)
 	requestProtocol(t, c, group, ext.ExtWorkspaceGroupHandleV1RequestDestroy)
 	if err := c.Roundtrip(); err != nil {
@@ -416,9 +412,7 @@ func TestWorkspaceRetainedHandleAndCommitPermission(t *testing.T) {
 			s, events, _, dir := lifecycleServer(t)
 			c := protocolClient(t, s, dir)
 			snapshot := domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: []domain.WorkspaceInfo{{ID: 42, Name: "1", Active: true}}}}}
-			if !s.display.Do(func() { s.updateWorkspaces(snapshot) }) {
-				t.Fatal("display stopped")
-			}
+			onDisplay(t, s, func() { s.updateWorkspaces(snapshot) })
 			id := bindVersion(t, c, "ext_workspace_manager_v1", 1)
 			p := &workspaceEvents{client: c, events: make(chan [2]uint32, 32), idEvents: make(chan string, 2)}
 			p.SetID(id)
@@ -436,14 +430,12 @@ func TestWorkspaceRetainedHandleAndCommitPermission(t *testing.T) {
 			requestProtocol(t, c, handle, ext.ExtWorkspaceHandleV1RequestActivate)
 			roundtrip(t, c)
 			var m *workspaceManager
-			if !s.display.Do(func() {
+			onDisplay(t, s, func() {
 				m = s.workspaceManagers[0]
 				if len(m.pending) != 1 {
 					t.Error("activation was not queued")
 				}
-			}) {
-				t.Fatal("display stopped")
-			}
+			})
 			if name == "stop then revoke" {
 				requestProtocol(t, c, id, ext.ExtWorkspaceManagerV1RequestStop)
 				roundtrip(t, c)
@@ -454,13 +446,11 @@ func TestWorkspaceRetainedHandleAndCommitPermission(t *testing.T) {
 				requestProtocol(t, c, id, ext.ExtWorkspaceManagerV1RequestCommit)
 			}
 			roundtrip(t, c)
-			if !s.display.Do(func() {
+			onDisplay(t, s, func() {
 				if len(m.pending) != 0 || (name == "stop then revoke" && len(m.handles) != 0) {
 					t.Errorf("manager retains %d pending activations and %d handles", len(m.pending), len(m.handles))
 				}
-			}) {
-				t.Fatal("display stopped")
-			}
+			})
 			for len(events) > 0 {
 				if ev, ok := (<-events).(ports.WorkspaceActivate); ok {
 					t.Fatalf("unauthorized workspace activation: %v", ev)

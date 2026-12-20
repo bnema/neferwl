@@ -387,9 +387,7 @@ func TestUnbufferedEventsDoNotBlockDisplay(t *testing.T) {
 	}
 	mapped(t, events, 5*time.Second)
 	mappedOnDisplay := false
-	if !s.display.Do(func() { mappedOnDisplay = len(s.windows) > 0 }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { mappedOnDisplay = len(s.windows) > 0 })
 	if !mappedOnDisplay {
 		t.Fatal("mapping event delivered without a window on the display")
 	}

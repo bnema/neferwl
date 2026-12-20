@@ -63,14 +63,12 @@ func authHarnessWith(t *testing.T, opts Options) (*admissionHarness, *lockedBuff
 func (h *admissionHarness) lastClient(t *testing.T) server.Client {
 	t.Helper()
 	var c server.Client
-	if !h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		rs := h.s.outputs[0].resources
 		if len(rs) != 0 {
 			c = rs[len(rs)-1].Client()
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	if c == (server.Client{}) {
 		t.Fatal("no client bound the output")
 	}
@@ -115,16 +113,14 @@ func TestPermissionAllowAll(t *testing.T) {
 	c := h.lastClient(t)
 	var allocs float64
 	var allowed, sandboxAllowed bool
-	if !h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		allocs = testing.AllocsPerRun(100, func() {
 			allowed = h.s.mayUse(c, domain.CapKeyboard) && h.s.mayUseCached(c, domain.CapCapture)
 		})
 		h.s.sandboxed[c] = &sandbox{}
 		sandboxAllowed = h.s.mayUse(c, domain.CapKeyboard) || h.s.mayUseCached(c, domain.CapCapture)
 		delete(h.s.sandboxed, c)
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	if !allowed || sandboxAllowed || allocs != 0 {
 		t.Fatalf("AllowAll: allowed=%v, sandbox allowed=%v, allocations=%v", allowed, sandboxAllowed, allocs)
 	}
@@ -178,9 +174,7 @@ func TestPermissionDenialResetsWithPolicy(t *testing.T) {
 	h, out := authHarnessWith(t, Options{Permissions: first, Denials: denials})
 	a := h.client(t)
 	for _, store := range []*permissions.Store{first, next} {
-		if !h.s.display.Do(func() { h.s.permissions = store }) {
-			t.Fatal("display stopped")
-		}
+		onDisplay(t, h.s, func() { h.s.permissions = store })
 		for range 2 {
 			if _, ok := h.accepted(t, a.captureWlr(t)); ok {
 				t.Fatal("unlisted executable captured")
@@ -953,7 +947,7 @@ func testPermissionIdentityLoss(t *testing.T, failed bool) {
 	c2 := h.lastClient(t)
 	var first, second, inline bool
 	var passes int
-	if !h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		s := h.s
 		first, second = s.mayCapture(c1), s.mayCapture(c2)
 		s.onPermissionWatch(func() {
@@ -964,9 +958,7 @@ func testPermissionIdentityLoss(t *testing.T, failed bool) {
 		if failed && s.mayCapture(c1) {
 			t.Error("repeated failure allowed capture")
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	var gotFirst, gotSecond bool
 	var gotPasses int
 	if !h.s.display.Do(func() { gotFirst, gotSecond, gotPasses = first, second, passes }) {
@@ -1159,13 +1151,11 @@ func TestPermissionCaptureRevocation(t *testing.T) {
 	if close := nextEvent[ports.CaptureSessionClose](t, h.events); close.ID != open.ID {
 		t.Fatalf("wrong capture session closed: %+v", close)
 	}
-	if !h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		if h.s.excl != nil || len(h.s.captureSessions) != 0 {
 			t.Error("revoked capture retained its session or exclusion")
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 }
 
 func TestGetExclusionChecksCurrentPermission(t *testing.T) {
@@ -1179,13 +1169,11 @@ func TestGetExclusionChecksCurrentPermission(t *testing.T) {
 	if m := waitMsg(t, cc.c, msgs); uint32(m.op) != imagecapture.NeferwlCaptureExclusionV1EventFailed || m.numbers[0] != int64(imagecapture.NeferwlCaptureExclusionV1FailureSessionStopped) {
 		t.Fatalf("unauthorized exclusion: %+v", m)
 	}
-	if !h.s.display.Do(func() {
+	onDisplay(t, h.s, func() {
 		if h.s.excl != nil {
 			t.Error("unauthorized exclusion occupied the slot")
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 }
 
 func TestCaptureVerdictIgnoresUnrelatedExpiry(t *testing.T) {

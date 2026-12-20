@@ -333,14 +333,10 @@ func TestSetModifiersRestoreAdoptsCoreState(t *testing.T) {
 func syncCommands(t *testing.T, s *Server, commands chan<- ports.ClientCommand, c *wlturbo.Display) {
 	t.Helper()
 	var needsKeymap bool
-	if !s.display.Do(func() { needsKeymap = s.seat.keymapFD < 0 }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { needsKeymap = s.seat.keymapFD < 0 })
 	if needsKeymap {
 		keymap := keymapText(t)
-		if !s.display.Do(func() { s.setKeymap(ports.SetKeymap{Keymap: keymap}) }) {
-			t.Fatal("display stopped")
-		}
+		onDisplay(t, s, func() { s.setKeymap(ports.SetKeymap{Keymap: keymap}) })
 	}
 	seat := bindVersion(t, c, "wl_seat", 4)
 	registerProtocol(t, c, seat)
@@ -356,9 +352,7 @@ func syncCommands(t *testing.T, s *Server, commands chan<- ports.ClientCommand, 
 		t.Fatal("missing initial repeat_info")
 	}
 	var rate, delay int
-	if !s.display.Do(func() { rate, delay = s.seat.repeatRate, s.seat.repeatDelay }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { rate, delay = s.seat.repeatRate, s.seat.repeatDelay })
 	commands <- ports.SetKeymap{RepeatRate: rate, RepeatDelay: delay}
 	// Dispatch blocks on the protocol socket; close it on timeout to bound
 	// failure without polling the display or sleeping for command delivery.

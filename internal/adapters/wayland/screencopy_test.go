@@ -381,11 +381,9 @@ func applyOutputs(t *testing.T, s *Server, commands chan<- ports.ClientCommand, 
 	commands <- c
 	flushCommands(t, s, commands)
 	applied := false
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		applied = len(s.outputs) == len(c.Outputs) && slices.EqualFunc(s.outputPlaces, c.Outputs, domain.OutputPlacement.Equal)
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	if !applied {
 		t.Fatal("outputs not applied")
 	}
@@ -711,13 +709,11 @@ func TestWlrOutputGoneAndDestroyedBeforeReply(t *testing.T) {
 			if err := c.Roundtrip(); err != nil {
 				t.Fatal(err)
 			}
-			if !s.display.Do(func() {
+			onDisplay(t, s, func() {
 				if _, ok := s.captureReplies[req.ID]; ok {
 					t.Error("reply retained after frame destroy")
 				}
-			}) {
-				t.Fatal("display stopped")
-			}
+			})
 			if err := req.Dst.File.Close(); err != nil {
 				t.Fatal(err)
 			}

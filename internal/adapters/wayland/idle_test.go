@@ -61,9 +61,7 @@ func (p *eventProxy) none(t *testing.T, c *wlturbo.Display) {
 // barrier returns once the display goroutine ran everything queued so far.
 func barrier(t *testing.T, s *Server) {
 	t.Helper()
-	if !s.display.Do(func() {}) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() {})
 }
 
 // noArmed fails if an idle timer was started; call it after a barrier.
@@ -242,9 +240,7 @@ func TestOutputPower(t *testing.T) {
 	// The event forwarder is FIFO: a sentinel emitted after the request was
 	// handled arrives after anything the failed object could have sent.
 	sentinel := ports.OutputPower{Output: "sentinel", On: true}
-	if !s.display.Do(func() { s.emit(sentinel) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.emit(sentinel) })
 	if v := clientEvent[ports.OutputPower](t, events); v != sentinel {
 		t.Fatalf("failed object sent %+v", v)
 	}

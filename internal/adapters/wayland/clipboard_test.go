@@ -461,15 +461,13 @@ func TestDataControlDeniedSource(t *testing.T) {
 	setPermissions(t, s, allowAllForTest(t, domain.CapInputMethod), false)
 	src := m.source(t)
 	roundtrip(t, m.c)
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		for _, source := range s.controlSources {
 			if !source.denied || len(source.mimes) != 0 {
 				t.Errorf("denied source recorded MIME types: %v", source.mimes)
 			}
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	setPermissions(t, s, allowAllForTest(t, domain.CapClipboard), false)
 	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetSelection, src.ID())
 	roundtrip(t, m.c)
@@ -612,15 +610,13 @@ func TestDataControlRevocationWithdrawsSelectedSources(t *testing.T) {
 	if id, ok := a.selection(t); !ok || id == 0 {
 		t.Fatal("focused client did not receive the selected clipboard source")
 	}
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		for kind, src := range s.selections {
 			if src == nil {
 				t.Errorf("selection %d was not installed", kind)
 			}
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 
 	deny := permStore(t, "")
 	setPermissions(t, s, deny, true)
@@ -632,7 +628,7 @@ func TestDataControlRevocationWithdrawsSelectedSources(t *testing.T) {
 	if id, ok := a.selection(t); !ok || id != 0 {
 		t.Fatalf("focused client retained selection %d", id)
 	}
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		for kind, src := range s.selections {
 			if src != nil {
 				t.Errorf("selection %d retained its revoked source", kind)
@@ -643,9 +639,7 @@ func TestDataControlRevocationWithdrawsSelectedSources(t *testing.T) {
 				t.Errorf("selection %d remained readable by X11", kind)
 			}
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 }
 
 func TestDataControlSetChecksCurrentPermission(t *testing.T) {
@@ -657,13 +651,11 @@ func TestDataControlSetChecksCurrentPermission(t *testing.T) {
 	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetSelection, src.ID())
 	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestSetPrimarySelection, src.ID())
 	roundtrip(t, m.c)
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		if s.selections[selClipboard] != nil || s.selections[selPrimary] != nil {
 			t.Error("unauthorized data-control source installed")
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 }
 
 func TestDataControlRevalidationDropsDestroyedDevice(t *testing.T) {
@@ -671,7 +663,7 @@ func TestDataControlRevalidationDropsDestroyedDevice(t *testing.T) {
 	m := newControlClient(t, s, dir)
 	requestProtocol(t, m.c, m.dev.ID(), extdatacontrol.ExtDataControlDeviceV1RequestDestroy)
 	roundtrip(t, m.c)
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		before := s.clipDevices
 		s.onPermissionsChanged()
 		if len(s.clipDevices) != 0 {
@@ -682,9 +674,7 @@ func TestDataControlRevalidationDropsDestroyedDevice(t *testing.T) {
 				t.Error("discarded device retained in the backing array")
 			}
 		}
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 }
 
 func TestDataControlSendsCheckCurrentPermission(t *testing.T) {

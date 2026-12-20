@@ -99,9 +99,7 @@ func inputEpochCommitLocker(t *testing.T, s *Server, c *wlturbo.Display, lockSur
 func inputEpochLockEvents(t *testing.T, s *Server, events <-chan ports.ClientEvent) []ports.SessionLockChanged {
 	t.Helper()
 	const marker domain.WindowID = ^domain.WindowID(0)
-	if !s.display.Do(func() { s.emit(ports.WindowAppID{ID: marker, AppID: "input-epoch-marker"}) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.emit(ports.WindowAppID{ID: marker, AppID: "input-epoch-marker"}) })
 	deadline := waylandDeadline(2 * time.Second)
 	var locks []ports.SessionLockChanged
 	for {

@@ -37,17 +37,13 @@ func installSecurity(t *testing.T, s *Server) *atomic.Pointer[domain.SecuritySta
 	state.Store(&domain.SecurityState{})
 	security := portsmocks.NewMockSessionSecurity(t)
 	security.EXPECT().Snapshot().RunAndReturn(func() domain.SecurityState { return *state.Load() }).Maybe()
-	if !s.display.Do(func() { s.security = security }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.security = security })
 	return state
 }
 
 func protect(t *testing.T, s *Server, state *atomic.Pointer[domain.SecurityState], generation domain.LockGeneration, protected bool) {
 	t.Helper()
-	if !s.display.Do(func() { state.Store(&domain.SecurityState{Generation: generation, Protected: protected}) }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { state.Store(&domain.SecurityState{Generation: generation, Protected: protected}) })
 }
 
 func TestProtectedClipboardPreexistingOffer(t *testing.T) {
@@ -121,9 +117,7 @@ func TestProtectedCaptureAdmission(t *testing.T) {
 		t.Fatal("protected captures reserved credits")
 	}
 	var next uint64
-	if !h.s.display.Do(func() { next = h.s.nextCapture }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, h.s, func() { next = h.s.nextCapture })
 	if next != req.ID {
 		t.Fatalf("protected capture allocated ID: %d", next)
 	}
@@ -213,12 +207,10 @@ func TestProtectedInputMethod(t *testing.T) {
 	ime.request(t, inputmethod.ZwpInputMethodV2RequestCommit, uint32(1))
 	// Exercise the live grab's delivery entrypoint; normal seat routing/reset is
 	// deliberately outside this adapter assignment.
-	if !s.display.Do(func() {
+	onDisplay(t, s, func() {
 		s.grabKey(ports.ForwardKey{ID: app.window, Key: ports.KeyEvent{Keycode: 30, Pressed: true, State: domain.ModState{Depressed: 1}}})
 		s.sendGrabKeymap(true)
-	}) {
-		t.Fatal("display stopped")
-	}
+	})
 	_, late := ime.grab(t)
 	settle(t, app.c, ime.c)
 	expectEvents(t, "protected IM state", ime.log.take())
@@ -450,16 +442,12 @@ func TestProtectedVirtualKeymapRequiresResend(t *testing.T) {
 			log.opcodes = nil
 			var owner *virtualKeyboard
 			var oldFD int
-			if !s.display.Do(func() { owner = s.seat.keymapOwner; oldFD = owner.fd }) {
-				t.Fatal("display stopped")
-			}
+			onDisplay(t, s, func() { owner = s.seat.keymapOwner; oldFD = owner.fd })
 			protect(t, s, state, 1, true)
 			sendVirtualKeymap(t, typer, kb, keymapText(t))
 			roundtrip(t, typer, target)
 			var cleared bool
-			if !s.display.Do(func() { cleared = owner.fd == -1 && owner.text == "" && owner.size == 0 }) {
-				t.Fatal("display stopped")
-			}
+			onDisplay(t, s, func() { cleared = owner.fd == -1 && owner.text == "" && owner.size == 0 })
 			if !cleared {
 				t.Fatal("protected keymap retained old layout")
 			}
@@ -512,31 +500,23 @@ func TestProtectedForeignCloseDeferredUntilRefresh(t *testing.T) {
 	requestProtocol(t, c, surf, wayland.SurfaceRequestCommit)
 	roundtrip(t, c)
 	unmapped(t, events, w.ID)
-	if !s.display.Do(func() { s.refreshToplevels() }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.refreshToplevels() })
 	roundtrip(t, c)
 	if len(log.events) != 0 {
 		t.Fatal("protected foreign close leaked timing")
 	}
 	var retained bool
-	if !s.display.Do(func() { retained = s.toplevelManagers[0].handles[w.ID] != nil }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { retained = s.toplevelManagers[0].handles[w.ID] != nil })
 	if !retained {
 		t.Fatal("deferred foreign handle lost before unlock")
 	}
 	protect(t, s, state, 2, false)
-	if !s.display.Do(func() { s.refreshToplevels() }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { s.refreshToplevels() })
 	got := takeEvents(t, c, log.events)
 	if len(got) != 1 || got[0] != "closed" {
 		t.Fatalf("unlock deferred events: %v", got)
 	}
-	if !s.display.Do(func() { retained = s.toplevelManagers[0].handles[w.ID] != nil; s.refreshToplevels() }) {
-		t.Fatal("display stopped")
-	}
+	onDisplay(t, s, func() { retained = s.toplevelManagers[0].handles[w.ID] != nil; s.refreshToplevels() })
 	if retained {
 		t.Fatal("stale foreign inventory retained on unlock")
 	}
