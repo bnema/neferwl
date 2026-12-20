@@ -483,8 +483,20 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 			logDenials(ctx, s.denials, logging.For(ctx, "permissions"))
 			return
 		}
+		// The desktop lists its refusals for `neferwl permission denied`,
+		// whatever the prompter shows.
+		prompts := make(chan domain.PermissionDenial, cap(s.denials))
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			var journal *permissions.DenialJournal
+			if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+				journal = permissions.NewDenialJournal(permissions.DenialsPath(dir))
+			}
+			journalDenials(ctx, s.denials, prompts, journal, logging.For(ctx, "permissions"))
+		}()
 		prompter := launcher.NewPermissionPrompter(logging.For(ctx, "permissions"), s.clock, nil, childEnv, s.security)
-		_ = prompter.Run(ctx, s.denials)
+		_ = prompter.Run(ctx, prompts)
 	}()
 	// Without hints or control the outputs reply on the wayland channel
 	// itself; any split needs the router or wayland replies are lost.

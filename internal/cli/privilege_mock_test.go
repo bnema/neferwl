@@ -226,3 +226,98 @@ func (_c *mockprivilege_Geteuid_Call) RunAndReturn(run func() int) *mockprivileg
 	_c.Call.Return(run)
 	return _c
 }
+
+// Interactive provides a mock function for the type mockprivilege
+func (_mock *mockprivilege) Interactive() bool {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for Interactive")
+	}
+
+	var r0 bool
+	if returnFunc, ok := ret.Get(0).(func() bool); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	return r0
+}
+
+// mockprivilege_Interactive_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Interactive'
+type mockprivilege_Interactive_Call struct {
+	*mock.Call
+}
+
+// Interactive is a helper method to define mock.On call
+func (_e *mockprivilege_Expecter) Interactive() *mockprivilege_Interactive_Call {
+	return &mockprivilege_Interactive_Call{Call: _e.mock.On("Interactive")}
+}
+
+func (_c *mockprivilege_Interactive_Call) Run(run func()) *mockprivilege_Interactive_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *mockprivilege_Interactive_Call) Return(b bool) *mockprivilege_Interactive_Call {
+	_c.Call.Return(b)
+	return _c
+}
+
+func (_c *mockprivilege_Interactive_Call) RunAndReturn(run func() bool) *mockprivilege_Interactive_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// Sudo provides a mock function for the type mockprivilege
+func (_mock *mockprivilege) Sudo(args []string) error {
+	ret := _mock.Called(args)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Sudo")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func([]string) error); ok {
+		r0 = returnFunc(args)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// mockprivilege_Sudo_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Sudo'
+type mockprivilege_Sudo_Call struct {
+	*mock.Call
+}
+
+// Sudo is a helper method to define mock.On call
+//   - args []string
+func (_e *mockprivilege_Expecter) Sudo(args any) *mockprivilege_Sudo_Call {
+	return &mockprivilege_Sudo_Call{Call: _e.mock.On("Sudo", args)}
+}
+
+func (_c *mockprivilege_Sudo_Call) Run(run func(args []string)) *mockprivilege_Sudo_Call {
+	_c.Call.Run(func(args1 mock.Arguments) {
+		var arg0 []string
+		if args1[0] != nil {
+			arg0 = args1[0].([]string)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *mockprivilege_Sudo_Call) Return(err error) *mockprivilege_Sudo_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *mockprivilege_Sudo_Call) RunAndReturn(run func(args []string) error) *mockprivilege_Sudo_Call {
+	_c.Call.Return(run)
+	return _c
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
 
 // privilege tells who runs the permission command and who must own the
@@ -36,6 +38,10 @@ type privilege interface {
 	ExeOwner() uint32
 	// Getenv reads the process environment.
 	Getenv(key string) string
+	// Interactive reports whether stdin is a terminal a person answers.
+	Interactive() bool
+	// Sudo runs args through sudo, attached to the terminal.
+	Sudo(args []string) error
 }
 
 // osPrivilege is the production privilege: the real euid, root-owned file.
@@ -47,6 +53,14 @@ func (osPrivilege) ExeOwner() uint32  { return 0 }
 
 func (osPrivilege) Getenv(key string) string { return os.Getenv(key) }
 
+func (osPrivilege) Interactive() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+
+func (osPrivilege) Sudo(args []string) error {
+	cmd := exec.Command("sudo", args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
 var permissionCmd = newPermissionCmd(osPrivilege{})
 
 const permissionSummary = "List, grant, revoke or explain the permissions of executables."
@@ -56,17 +70,19 @@ const permissionSummary = "List, grant, revoke or explain the permissions of exe
 func newPermissionCmd(priv privilege) Command {
 	return Command{
 		Name:    "permission",
-		Args:    "list|add|rm|why|allow-all [flags]",
+		Args:    "list|denied|add|rm|why|allow-all [flags]",
 		Summary: permissionSummary,
 		Setup: func(*flag.FlagSet) Runner {
 			return func(_ context.Context, env Env, args []string) error {
 				p := permCmd{env: env, priv: priv, clock: systemclock.System{}}
 				if len(args) == 0 {
-					return usagef("expected permission list|add|rm|why|allow-all")
+					return usagef("expected permission list|denied|add|rm|why|allow-all")
 				}
 				switch args[0] {
 				case "list":
 					return p.list(args[1:])
+				case "denied":
+					return p.denied(args[1:])
 				case "add":
 					return p.add(args[1:])
 				case "rm":
@@ -76,7 +92,7 @@ func newPermissionCmd(priv privilege) Command {
 				case "allow-all":
 					return p.allowAll(args[1:])
 				}
-				return usagef("unknown permission verb %q, expected list|add|rm|why|allow-all", args[0])
+				return usagef("unknown permission verb %q, expected list|denied|add|rm|why|allow-all", args[0])
 			}
 		},
 	}

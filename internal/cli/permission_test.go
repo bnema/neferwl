@@ -395,7 +395,7 @@ func TestPermissionRegistered(t *testing.T) {
 	if code, _, errOut := execute(t, "permission", "bogus"); code != 2 || !strings.Contains(errOut, "unknown permission verb") {
 		t.Fatalf("code %d, stderr %q", code, errOut)
 	}
-	if code, out, _ := execute(t, "--help"); code != 0 || !strings.Contains(out, "neferwl permission list|add|rm|why") {
+	if code, out, _ := execute(t, "--help"); code != 0 || !strings.Contains(out, "neferwl permission list|denied|add|rm|why") {
 		t.Fatalf("help: code %d, stdout %q", code, out)
 	}
 	if os.Geteuid() != 0 {

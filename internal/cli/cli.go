@@ -13,6 +13,8 @@ import (
 
 // Env holds what a command uses besides its arguments.
 type Env struct {
+	// Stdin answers interactive questions; nil reads nothing.
+	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	// Version is the packaged build version; empty for source builds.
 	Version string
@@ -40,7 +42,7 @@ var (
 // Main runs the command line args (without the program name) and returns
 // the process exit code: 0 on success, 2 on usage errors, 1 otherwise.
 func Main(args []string, version string) int {
-	env := Env{Stdout: os.Stdout, Stderr: os.Stderr, Version: version}
+	env := Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Version: version}
 	return exitCode(env.Stderr, Execute(context.Background(), env, args))
 }
 

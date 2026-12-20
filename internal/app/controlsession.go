@@ -8,6 +8,7 @@ import (
 
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/control"
+	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/adapters/sessiondir"
 	"github.com/bnema/neferwl/internal/core"
 	"github.com/bnema/neferwl/internal/domain"
@@ -52,6 +53,43 @@ func logDenials(ctx context.Context, denials <-chan domain.PermissionDenial, log
 				return
 			}
 			log.Debug().Str("exe", d.Exe).Str("cap", strings.Join(d.Cap.Names(), ",")).Msg("permission denial queued")
+		}
+	}
+}
+
+// journalDenials records each denial in journal, for `neferwl permission
+// denied`, then passes it to out; it closes out when in closes or ctx is
+// done. A full out drops the denial for the prompter only: the journal keeps
+// it. A nil journal (no runtime directory) records nothing.
+func journalDenials(ctx context.Context, in <-chan domain.PermissionDenial, out chan<- domain.PermissionDenial, journal *permissions.DenialJournal, log zerowrap.Logger) {
+	defer close(out)
+	defer func() {
+		if journal == nil {
+			return
+		}
+		if err := journal.Remove(); err != nil {
+			log.Warn().Err(err).Msg("remove denied programs file")
+		}
+	}()
+	failed := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case d, ok := <-in:
+			if !ok {
+				return
+			}
+			if journal != nil {
+				if err := journal.Record(d); err != nil && !failed {
+					failed = true // logged once
+					log.Warn().Err(err).Msg("record denied program")
+				}
+			}
+			select {
+			case out <- d:
+			default:
+			}
 		}
 	}
 }

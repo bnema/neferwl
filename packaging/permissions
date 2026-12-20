@@ -1,6 +1,6 @@
 # NeferWL permissions: <absolute executable path> <cap>[,<cap>...] [until=<RFC3339>]
 # Caps: read act input admin capture keyboard pointer input-method clipboard windows outputs
-# Manage with: sudo neferwl permission list|add|rm|why  (see docs/permissions.md)
+# Manage with: sudo neferwl permission list|add|rm|why; see refused programs with: neferwl permission denied  (see docs/permissions.md)
 /usr/bin/grim capture,windows
 /usr/bin/nefercap capture,windows
 /usr/lib/xdg-desktop-portal-gnome capture

@@ -277,6 +277,40 @@ func TestControlEnabled(t *testing.T) {
 	}
 }
 
+// The desktop journals each denial, passes it on to the prompter, and
+// removes the journal when it stops; a full prompter queue drops only the
+// prompt.
+func TestJournalDenials(t *testing.T) {
+	path := permissions.DenialsPath(t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		in := make(chan domain.PermissionDenial)
+		out := make(chan domain.PermissionDenial, 1)
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			journalDenials(t.Context(), in, out, permissions.NewDenialJournal(path), zerowrap.Default())
+		}()
+		in <- domain.PermissionDenial{Exe: "/usr/bin/a", Dev: 1, Ino: 2, Cap: domain.CapKeyboard}
+		in <- domain.PermissionDenial{Exe: "/usr/bin/b", Dev: 1, Ino: 3, Cap: domain.CapClipboard}
+		synctest.Wait()
+		if d := <-out; d.Exe != "/usr/bin/a" {
+			t.Fatalf("prompter got %v", d)
+		}
+		got, err := permissions.ReadDenials(path)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("journal %v, %v", got, err)
+		}
+		close(in)
+		<-stopped
+		if _, ok := <-out; ok {
+			t.Fatal("prompter channel left open")
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("journal kept after stop: %v", err)
+		}
+	})
+}
+
 func TestLogDenialsStopsOnClosedChannel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
