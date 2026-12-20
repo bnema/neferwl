@@ -132,6 +132,7 @@ sudo neferwl permission why /usr/bin/wtype keyboard
 sudo neferwl permission why --pid 1234 keyboard  # use the client's PID
 sudo neferwl permission rm -- /usr/bin/grim windows
 sudo neferwl permission rm -- /usr/bin/wtype
+sudo neferwl permission reset  # back to the packaged permissions
 ```
 
 `list` shows one row per line, with expiry status and warnings. Omit `--for`
@@ -219,11 +220,18 @@ to the same limits.
 
 ## Packaged defaults and common tools
 
+The packages grant only the GNOME screen-sharing portal, which asks you
+before each share. Every other program, screenshot tools and input methods
+included, gets a notification the first time it asks.
+
 | Packaged paths | Caps |
 |---|---|
-| `/usr/bin/grim`, `/usr/bin/nefercap` | `capture,windows` |
-| `/usr/lib/xdg-desktop-portal-gnome`, `/usr/libexec/xdg-desktop-portal-gnome` | `capture` |
-| `/usr/lib/ibus/ibus-wayland`, `/usr/lib/ibus/ibus-ui-gtk3` | `input-method,keyboard` |
+| `/usr/lib/xdg-desktop-portal-gnome` (Arch), `/usr/libexec/xdg-desktop-portal-gnome` (Debian) | `capture` |
+
+`sudo neferwl permission reset` puts this file back, dropping every other
+grant and allow-all; it keeps the previous file as
+`/etc/neferwl/permissions.bak` (mode 0600). It asks first; `--yes` skips the
+question. Like allow-all, it refuses to run through `pkexec`.
 
 Verified minimum grants for common use:
 

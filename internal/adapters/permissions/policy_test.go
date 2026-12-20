@@ -257,6 +257,19 @@ func TestParsePackagedPermissions(t *testing.T) {
 	if _, err := Parse(strings.NewReader(string(data))); err != nil {
 		t.Fatal(err)
 	}
+	// reset restores what the packages install.
+	if string(data) != string(defaultPolicy) {
+		t.Fatal("internal/adapters/permissions/defaults differs from packaging/permissions: copy it over")
+	}
+	rs, err := DefaultRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range rs.Lines {
+		if _, err := os.Lstat(l.Exe); l.IsRule() && strings.HasPrefix(l.Exe, "/usr/libexec/") && err != nil {
+			t.Errorf("missing %s kept", l.Exe)
+		}
+	}
 }
 
 func TestCapsUntilSeveralLines(t *testing.T) {

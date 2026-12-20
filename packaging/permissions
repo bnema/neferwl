@@ -1,9 +1,6 @@
 # NeferWL permissions: <absolute executable path> <cap>[,<cap>...] [until=<RFC3339>]
 # Caps: read act input admin capture keyboard pointer input-method clipboard windows outputs
-# Manage with: sudo neferwl permission list|add|rm|why; see refused programs with: neferwl permission denied  (see docs/permissions.md)
-/usr/bin/grim capture,windows
-/usr/bin/nefercap capture,windows
+# Manage with: sudo neferwl permission list|add|rm|why|reset; see refused programs with: neferwl permission denied  (see docs/permissions.md)
+# The screen-sharing portal asks before each share; every other program is granted when it first asks.
 /usr/lib/xdg-desktop-portal-gnome capture
 /usr/libexec/xdg-desktop-portal-gnome capture
-/usr/lib/ibus/ibus-wayland input-method,keyboard
-/usr/lib/ibus/ibus-ui-gtk3 input-method,keyboard

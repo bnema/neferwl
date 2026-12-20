@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -80,13 +81,13 @@ const permissionSummary = "List, grant, revoke or explain the permissions of exe
 func newPermissionCmd(priv privilege) Command {
 	return Command{
 		Name:    "permission",
-		Args:    "list|denied|add|rm|why|allow-all [flags]",
+		Args:    "list|denied|add|rm|why|allow-all|reset [flags]",
 		Summary: permissionSummary,
 		Setup: func(*flag.FlagSet) Runner {
 			return func(_ context.Context, env Env, args []string) error {
 				p := permCmd{env: env, priv: priv, clock: systemclock.System{}}
 				if len(args) == 0 {
-					return usagef("expected permission list|denied|add|rm|why|allow-all")
+					return usagef("expected permission list|denied|add|rm|why|allow-all|reset")
 				}
 				switch args[0] {
 				case "list":
@@ -101,8 +102,10 @@ func newPermissionCmd(priv privilege) Command {
 					return p.why(args[1:])
 				case "allow-all":
 					return p.allowAll(args[1:])
+				case "reset":
+					return p.reset(args[1:])
 				}
-				return usagef("unknown permission verb %q, expected list|denied|add|rm|why|allow-all", args[0])
+				return usagef("unknown permission verb %q, expected list|denied|add|rm|why|allow-all|reset", args[0])
 			}
 		},
 	}
@@ -414,6 +417,61 @@ func (p permCmd) allowAll(argv []string) error {
 		msg = "allow-all on: every program holds every permission, except sandboxed apps and capture while locked"
 	}
 	_, err = fmt.Fprintln(p.env.Stdout, msg)
+	return err
+}
+
+// reset puts back the packaged permissions, dropping every grant added since
+// and allow-all; the previous file is kept next to it as PATH.bak. It needs
+// a terminal: a pkexec started from a notification cannot drop grants.
+func (p permCmd) reset(argv []string) error {
+	set, file := p.flags("reset")
+	yes := set.Bool("yes", false, "Do not ask for confirmation.")
+	if help, err := p.parse(set, "reset [--file PATH] [--yes]", "Put back the packaged permissions, dropping every other grant; the old file is kept as PATH.bak.", argv); help || err != nil {
+		return err
+	}
+	if set.NArg() != 0 {
+		return usagef("unexpected arguments: %s", displayPath(fmt.Sprint(set.Args())))
+	}
+	if err := p.needRoot("reset", argv); err != nil {
+		return err
+	}
+	if p.priv.Getenv("PKEXEC_UID") != "" {
+		return errors.New("reset cannot run through pkexec; run it with sudo in a terminal")
+	}
+	defaults, err := permissions.DefaultRules()
+	if err != nil {
+		return err
+	}
+	if !*yes {
+		if !p.priv.Interactive() || p.env.Stdin == nil {
+			return usagef("not a terminal: add --yes to reset %s", *file)
+		}
+		answer, err := p.ask(bufio.NewReader(p.env.Stdin), "Drop every grant in "+*file+" and put back the packaged permissions? [y/N]: ")
+		if err != nil {
+			return err
+		}
+		if answer != "y" && answer != "yes" {
+			_, err := fmt.Fprintln(p.env.Stdout, "nothing changed")
+			return err
+		}
+	}
+	err = p.edit(*file, nil, func(rs *permissions.Rules, _ time.Time) error {
+		// The directory is trusted and locked: back up before replacing.
+		if err := os.WriteFile(*file+".bak", rs.Bytes(), 0o600); err != nil {
+			return fmt.Errorf("back up %s: %w", *file, err)
+		}
+		rs.Lines = defaults.Lines
+		return nil
+	})
+	var committed *permissions.ErrCommittedNotDurable
+	if errors.As(err, &committed) {
+		p.warn("reset, but the directory sync failed: %v", committed.Err)
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(p.env.Stdout, "reset %s to the packaged permissions; the previous file is %s.bak\n", *file, *file)
 	return err
 }
 

@@ -395,7 +395,7 @@ func TestPermissionRegistered(t *testing.T) {
 	if code, _, errOut := execute(t, "permission", "bogus"); code != 2 || !strings.Contains(errOut, "unknown permission verb") {
 		t.Fatalf("code %d, stderr %q", code, errOut)
 	}
-	if code, out, _ := execute(t, "--help"); code != 0 || !strings.Contains(out, "neferwl permission list|denied|add|rm|why") {
+	if code, out, _ := execute(t, "--help"); code != 0 || !strings.Contains(out, "neferwl permission list|denied|add|rm|why|allow-all|reset") {
 		t.Fatalf("help: code %d, stdout %q", code, out)
 	}
 	if os.Geteuid() != 0 {
@@ -532,6 +532,63 @@ func TestPermissionAddSeveralExecutables(t *testing.T) {
 	}
 	if got := readFile(t, path); !strings.Contains(got, a+" capture\n") || !strings.Contains(got, b+" keyboard\n") {
 		t.Fatalf("grants not written: %q", got)
+	}
+}
+
+// runVerb runs the permission command with stdin answering its questions.
+func runVerb(t *testing.T, priv privilege, stdin string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	cmd := newPermissionCmd(priv)
+	fs := flag.NewFlagSet(cmd.path(), flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	run := cmd.Setup(fs)
+	err := run(context.Background(), Env{Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errOut}, args)
+	return exitCode(&errOut, err), out.String(), errOut.String()
+}
+
+// reset puts back the packaged permissions and keeps the old file as .bak;
+// it asks first, needs root and refuses pkexec.
+func TestPermissionReset(t *testing.T) {
+	path := permFile(t, "/a read\nallow-all\n", 0o644)
+	root := asUser(t, 0)
+	root.EXPECT().Getenv("PKEXEC_UID").Return("").Maybe()
+	root.EXPECT().Interactive().Return(true).Maybe()
+	defaults, err := permissions.DefaultRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := runVerb(t, root, "n\n", "reset", "--file", path); code != 0 || !strings.Contains(out, "nothing changed") || readFile(t, path) != "/a read\nallow-all\n" {
+		t.Fatalf("no: code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if code, out, errOut := runVerb(t, root, "y\n", "reset", "--file", path); code != 0 || !strings.Contains(out, "reset "+path) {
+		t.Fatalf("yes: code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if got := readFile(t, path); got != string(defaults.Bytes()) {
+		t.Fatalf("file %q, want the defaults", got)
+	}
+	if got := readFile(t, path+".bak"); got != "/a read\nallow-all\n" {
+		t.Fatalf("backup %q", got)
+	}
+	if _, err := permissions.Load(path, testUID); err != nil {
+		t.Fatal(err)
+	}
+	noTTY := asUser(t, 0)
+	noTTY.EXPECT().Getenv("PKEXEC_UID").Return("").Maybe()
+	noTTY.EXPECT().Interactive().Return(false).Maybe()
+	if code, _, errOut := runVerb(t, noTTY, "", "reset", "--file", path); code != 2 || !strings.Contains(errOut, "--yes") {
+		t.Fatalf("no terminal: code %d, stderr %q", code, errOut)
+	}
+	if code, _, errOut := runVerb(t, noTTY, "", "reset", "--file", path, "--yes"); code != 0 {
+		t.Fatalf("--yes: code %d, stderr %q", code, errOut)
+	}
+	if code, _, errOut := runVerb(t, asUser(t, 1000), "", "reset", "--file", path); code == 0 || !strings.Contains(errOut, "needs root") {
+		t.Fatalf("non-root: code %d, stderr %q", code, errOut)
+	}
+	viaPkexec := asUser(t, 0)
+	viaPkexec.EXPECT().Getenv("PKEXEC_UID").Return("1000")
+	if code, _, errOut := runVerb(t, viaPkexec, "", "reset", "--file", path, "--yes"); code == 0 || !strings.Contains(errOut, "pkexec") {
+		t.Fatalf("pkexec: code %d, stderr %q", code, errOut)
 	}
 }
 
