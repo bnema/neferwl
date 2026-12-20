@@ -1146,52 +1146,41 @@ func TestDenialNilChannel(t *testing.T) {
 // A peer whose executable is unknown is refused but never reported: there is
 // no executable to name.
 func TestDenialUnknownExeReportsNothing(t *testing.T) {
-	t.Run("exe error at accept", func(t *testing.T) {
-		denials := make(chan domain.PermissionDenial, 4)
-		r := newGrantsRigOpts(t, nil, Options{Denials: denials})
-		r.setExe(exeReader)
+	exeDeleted := func(r *grantsRig) {
 		r.mu.Lock()
 		r.exeErr = peerexe.ErrExeDeleted
 		r.mu.Unlock()
-		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
-		if got := drainDenials(denials); len(got) != 0 {
-			t.Fatalf("denials = %+v", got)
-		}
-	})
-	t.Run("exe error after accept", func(t *testing.T) {
-		denials := make(chan domain.PermissionDenial, 4)
-		r := newGrantsRigOpts(t, nil, Options{Denials: denials})
-		r.setExe(exeReader)
-		r.grant(exeReader, domain.CapAct)
-		r.hello()
-		r.mu.Lock()
-		r.exeErr = peerexe.ErrExeDeleted
-		r.mu.Unlock()
-		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
-		if got := drainDenials(denials); len(got) != 0 {
-			t.Fatalf("denials = %+v", got)
-		}
-	})
-	t.Run("another program since accept", func(t *testing.T) {
-		denials := make(chan domain.PermissionDenial, 4)
-		r := newGrantsRigOpts(t, nil, Options{Denials: denials})
-		r.setExe(exeReader)
-		r.grant(exeOther, domain.CapRead)
-		r.hello()
-		r.setExe(exeOther)
-		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
-		if got := drainDenials(denials); len(got) != 0 {
-			t.Fatalf("denials = %+v", got)
-		}
-	})
-	t.Run("no pidfd", func(t *testing.T) {
-		denials := make(chan domain.PermissionDenial, 4)
-		r := newGrantsRigOpts(t, peerexe.ErrNoPidfd, Options{Denials: denials})
-		r.forbidden(`{"id":1,"op":"query","what":"state"}`)
-		if got := drainDenials(denials); len(got) != 0 {
-			t.Fatalf("denials = %+v", got)
-		}
-	})
+	}
+	for _, tc := range []struct {
+		name     string
+		pidfdErr error
+		setup    func(r *grantsRig)
+	}{
+		{name: "exe error at accept", setup: func(r *grantsRig) { r.setExe(exeReader); exeDeleted(r) }},
+		{name: "exe error after accept", setup: func(r *grantsRig) {
+			r.setExe(exeReader)
+			r.grant(exeReader, domain.CapAct)
+			r.hello()
+			exeDeleted(r)
+		}},
+		{name: "another program since accept", setup: func(r *grantsRig) {
+			r.setExe(exeReader)
+			r.grant(exeOther, domain.CapRead)
+			r.hello()
+			r.setExe(exeOther)
+		}},
+		{name: "no pidfd", pidfdErr: peerexe.ErrNoPidfd, setup: func(*grantsRig) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			denials := make(chan domain.PermissionDenial, 4)
+			r := newGrantsRigOpts(t, tc.pidfdErr, Options{Denials: denials})
+			tc.setup(r)
+			r.forbidden(`{"id":1,"op":"query","what":"state"}`)
+			if got := drainDenials(denials); len(got) != 0 {
+				t.Fatalf("denials = %+v", got)
+			}
+		})
+	}
 }
 
 func TestWaylandOnlyPeerHasNoControlCaps(t *testing.T) {
