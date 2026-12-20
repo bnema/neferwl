@@ -497,6 +497,25 @@ func (r *grantsRig) exchange(line string) map[string]json.RawMessage {
 	return got
 }
 
+// reply answers the next request core receives with rep, in the background;
+// it gives up when the test ends.
+func (r *grantsRig) reply(rep ports.ControlReply) {
+	go func() {
+		select {
+		case m := <-r.out:
+			switch m := m.(type) {
+			case ports.ControlDo:
+				m.Reply <- rep
+			case ports.ControlQuery:
+				m.Reply <- rep
+			default:
+				r.t.Errorf("unexpected request %T", m)
+			}
+		case <-r.t.Context().Done():
+		}
+	}()
+}
+
 // forbidden checks that line is refused and that core never saw it.
 func (r *grantsRig) forbidden(line string) {
 	r.t.Helper()
@@ -635,10 +654,7 @@ func TestGrantsRevokedOnOpenConnection(t *testing.T) {
 	r := newGrantsRig(t, nil)
 	r.setExe(exeReader)
 	r.grant(exeReader, domain.CapRead)
-	go func() {
-		q := (<-r.out).(ports.ControlQuery)
-		q.Reply <- ports.ControlReply{Done: domain.WaitCommitted}
-	}()
+	r.reply(ports.ControlReply{Done: domain.WaitCommitted})
 	if got := r.exchange(`{"id":1,"op":"query","what":"state"}`); string(got["ok"]) != "true" {
 		t.Fatal(got)
 	}
@@ -1081,10 +1097,7 @@ func TestDenialReportsLowestMissingCap(t *testing.T) {
 			r.grant(exeReader, tc.caps)
 			r.setIno(1234)
 			if tc.core {
-				go func() {
-					d := (<-r.out).(ports.ControlDo)
-					d.Reply <- ports.ControlReply{Err: ports.ControlErrForbidden}
-				}()
+				r.reply(ports.ControlReply{Err: ports.ControlErrForbidden})
 				if got := r.exchange(tc.line); string(got["error"]) != `"forbidden"` {
 					t.Fatal(got)
 				}
@@ -1105,10 +1118,7 @@ func TestDenialNotReportedForAllowedOrMalformedRequests(t *testing.T) {
 	r.setExe(exeReader)
 	r.grant(exeReader, domain.CapRead)
 	r.hello()
-	go func() {
-		q := (<-r.out).(ports.ControlQuery)
-		q.Reply <- ports.ControlReply{Done: domain.WaitCommitted}
-	}()
+	r.reply(ports.ControlReply{Done: domain.WaitCommitted})
 	if got := r.exchange(`{"id":2,"op":"query","what":"state"}`); string(got["ok"]) != "true" {
 		t.Fatal(got)
 	}
