@@ -34,6 +34,8 @@ type producer struct {
 	buf  *pipewire.VideoBuffer
 	gpu  *portsmocks.MockCastBufferAllocator
 	cmds chan domain.CastCommand
+	// policy is what the service's policy supplier returns.
+	policy *permissions.Policy
 }
 
 // testCastFormats is what the mocked GPU exports: linear, every format.
@@ -61,7 +63,8 @@ func newProducerWithResolver(t *testing.T, resolver *mockpeerResolver) *producer
 	cmds := make(chan domain.CastCommand, 16)
 	p := &producer{t: t, now: time.Unix(1000, 0), cmds: cmds}
 	exe, policy := listedPolicy(t)
-	p.s = New(func() *permissions.Policy { return policy }, cmds, testLog(&logBuf{}))
+	p.policy = policy
+	p.s = New(func() *permissions.Policy { return p.policy }, cmds, testLog(&logBuf{}))
 	t.Cleanup(func() { _ = p.s.poller.Close() })
 	p.bus = newMockbus(t)
 	p.bus.EXPECT().NewSignalTo(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
@@ -545,8 +548,7 @@ func TestPermissionsChangedClosesOnlyRevokedSessions(t *testing.T) {
 		resolver.EXPECT().Exe((*os.File)(nil)).Return(retained, 8, nil).Once()
 		p.s.peers = resolver
 		p.s.sessions[1] = session{used: true, id: 2, owner: ":1.8"}
-		policy := parsePermissions(t, retained.Path+" capture\n")
-		p.s.policy = func() *permissions.Policy { return policy }
+		p.policy = parsePermissions(t, retained.Path+" capture\n")
 		clk := portsmocks.NewMockClock(t)
 		clk.EXPECT().Now().Return(p.now).Maybe()
 		p.s.clock = clk
@@ -569,8 +571,7 @@ func TestCaptureExpiryAtFrameBoundary(t *testing.T) {
 				p := newProducer(t)
 				exe := p.s.callers[0].exe
 				until := p.now.Add(time.Second)
-				policy := parsePermissions(t, exe.Path+" capture until="+until.UTC().Format(time.RFC3339)+"\n")
-				p.s.policy = func() *permissions.Policy { return policy }
+				p.policy = parsePermissions(t, exe.Path+" capture until="+until.UTC().Format(time.RFC3339)+"\n")
 				now := p.now
 				clk := portsmocks.NewMockClock(t)
 				clk.EXPECT().Now().RunAndReturn(func() time.Time { return now })
@@ -616,8 +617,7 @@ func TestCallerIdentityLossClosesSessions(t *testing.T) {
 				p.s.sessions[1] = session{used: true, id: 2, owner: name}
 				other := tempExe(t, "other")
 				rules := exe.Path + " capture until=" + p.now.Add(time.Second).UTC().Format(time.RFC3339) + "\n" + other.Path + " capture\n"
-				policy := parsePermissions(t, rules)
-				p.s.policy = func() *permissions.Policy { return policy }
+				p.policy = parsePermissions(t, rules)
 				clk := portsmocks.NewMockClock(t)
 				clk.EXPECT().Now().RunAndReturn(func() time.Time { return p.now })
 				p.s.clock = clk
@@ -640,7 +640,7 @@ func TestCallerIdentityLossClosesSessions(t *testing.T) {
 				case "explicit":
 					allowed = p.s.recheck(c)
 				case "policy swap":
-					policy = parsePermissions(t, rules)
+					p.policy = parsePermissions(t, rules)
 					allowed = p.s.checkSessionPermission(p.st.sess)
 				case "deadline":
 					p.now = p.now.Add(time.Second)

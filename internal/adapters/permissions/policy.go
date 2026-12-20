@@ -65,19 +65,12 @@ func (r rule) active(now time.Time) bool {
 // stat'ed here, in the caller's namespace, on every call, and must have the
 // peer's device and inode. Nothing is cached.
 func (p *Policy) Caps(exe string, dev, ino uint64, now time.Time) domain.Caps {
-	caps, _ := p.CapsUntil(exe, dev, ino, now)
+	caps, _, _ := p.Match(exe, dev, ino, now)
 	return caps
 }
 
-// CapsUntil returns the active caps and the earliest expiry of an active
-// line granting any of those caps. A zero expiry means none expires.
-func (p *Policy) CapsUntil(exe string, dev, ino uint64, now time.Time) (domain.Caps, time.Time) {
-	caps, until, _ := p.Match(exe, dev, ino, now)
-	return caps, until
-}
-
-// Match returns the active caps and earliest expiry as in CapsUntil, plus
-// whether exe is listed and its current device and inode match the peer.
+// Match returns the active caps and the earliest expiry of an active line
+// granting any of those caps (zero when none expires), plus whether exe is listed and its current device and inode match the peer.
 // A match can hold no caps when its grant has expired.
 func (p *Policy) Match(exe string, dev, ino uint64, now time.Time) (domain.Caps, time.Time, bool) {
 	if p == nil || !filepath.IsAbs(exe) || (dev == 0 && ino == 0) {
@@ -315,13 +308,10 @@ func parseLine(line string) (path string, r rule, msg string) {
 	if strings.Contains(last, "*") {
 		return "", rule{}, "wildcard not allowed"
 	}
-	// Parse the line's cap names independently of the input/admin dependency.
-	caps, err := domain.ParseCaps(last + ",admin")
+	// The input/admin dependency is checked across the file's lines.
+	caps, err := domain.ParseCapNames(last)
 	if err != nil {
 		return "", rule{}, err.Error()
-	}
-	if !slices.ContainsFunc(strings.Split(last, ","), func(s string) bool { return strings.TrimSpace(s) == "admin" }) {
-		caps &^= domain.CapAdmin
 	}
 	r.caps = caps
 	return path, r, ""

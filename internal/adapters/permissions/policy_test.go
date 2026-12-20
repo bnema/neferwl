@@ -284,13 +284,13 @@ func TestCapsUntilSeveralLines(t *testing.T) {
 		t.Fatalf("entries: %+v", entries)
 	}
 	want := domain.CapRead | domain.CapInput | domain.CapAdmin
-	if caps, until := p.CapsUntil(exe, dev, ino, t0); caps != want || !until.Equal(soon) || !p.Allows(exe, dev, ino, want, t0) {
+	if caps, until, _ := p.Match(exe, dev, ino, t0); caps != want || !until.Equal(soon) || !p.Allows(exe, dev, ino, want, t0) {
 		t.Fatalf("active union: %v until %v", caps, until)
 	}
-	if caps, until := p.CapsUntil(exe, dev, ino+1, t0); caps != 0 || !until.IsZero() {
+	if caps, until, _ := p.Match(exe, dev, ino+1, t0); caps != 0 || !until.IsZero() {
 		t.Fatalf("mismatched identity: %v until %v", caps, until)
 	}
-	if caps, until := p.CapsUntil(exe, dev, ino, soon); caps != domain.CapRead || !until.IsZero() {
+	if caps, until, _ := p.Match(exe, dev, ino, soon); caps != domain.CapRead || !until.IsZero() {
 		t.Fatalf("after admin expires: %v until %v", caps, until)
 	}
 	if next, ok := p.NextExpiry(soon); !ok || !next.Equal(inputEnd) {

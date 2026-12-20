@@ -59,10 +59,21 @@ var capNames = [...]struct {
 	{CapOutputs, "outputs"},
 }
 
-// ParseCaps parses a comma-separated list of cap names. Whitespace around
-// names is ignored and duplicates are allowed. It rejects an empty list, an
-// empty name, an unknown name, and input without admin.
+// ParseCaps parses a comma-separated list of cap names as ParseCapNames
+// does, and also rejects input without admin.
 func ParseCaps(s string) (Caps, error) {
+	caps, err := ParseCapNames(s)
+	if err == nil && caps&CapInput != 0 && caps&CapAdmin == 0 {
+		return 0, errors.New("cap input requires admin")
+	}
+	return caps, err
+}
+
+// ParseCapNames parses a comma-separated list of cap names. Whitespace
+// around names is ignored and duplicates are allowed. It rejects an empty
+// list, an empty name and an unknown name, but not input alone: a denial or
+// a single line may name it.
+func ParseCapNames(s string) (Caps, error) {
 	if strings.TrimSpace(s) == "" {
 		return 0, errors.New("empty caps")
 	}
@@ -72,19 +83,17 @@ func ParseCaps(s string) (Caps, error) {
 		if token == "" {
 			return 0, fmt.Errorf("empty cap in %q", s)
 		}
-		bit, ok := lookupCap(token)
+		bit, ok := LookupCap(token)
 		if !ok {
 			return 0, fmt.Errorf("unknown cap %q", token)
 		}
 		caps |= bit
 	}
-	if caps&CapInput != 0 && caps&CapAdmin == 0 {
-		return 0, errors.New("cap input requires admin")
-	}
 	return caps, nil
 }
 
-func lookupCap(name string) (Caps, bool) {
+// LookupCap returns the single cap named name.
+func LookupCap(name string) (Caps, bool) {
 	for _, c := range capNames {
 		if c.name == name {
 			return c.bit, true

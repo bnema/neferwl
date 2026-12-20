@@ -180,26 +180,9 @@ func parseDenial(line string) (Denial, bool) {
 	}
 	dev, err1 := strconv.ParseUint(fields[0], 10, 64)
 	ino, err2 := strconv.ParseUint(fields[1], 10, 64)
-	caps, err3 := parseCapList(fields[2])
+	caps, err3 := domain.ParseCapNames(fields[2])
 	if err1 != nil || err2 != nil || err3 != nil || !DisplayableExe(fields[3]) {
 		return Denial{}, false
 	}
 	return Denial{Exe: fields[3], Dev: dev, Ino: ino, Caps: caps}, true
-}
-
-// parseCapList parses cap names without ParseCaps' input-needs-admin rule:
-// a denial may name input alone.
-func parseCapList(s string) (domain.Caps, error) {
-	var caps domain.Caps
-	for name := range strings.SplitSeq(s, ",") {
-		c, err := domain.ParseCaps(name)
-		if err != nil && name == "input" {
-			c, err = domain.CapInput, nil
-		}
-		if err != nil {
-			return 0, err
-		}
-		caps |= c
-	}
-	return caps, nil
 }

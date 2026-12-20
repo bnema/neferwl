@@ -282,9 +282,16 @@ func displayPath(path string) string {
 }
 
 // edit applies fn to the permissions file at path, creating its directory
-// when missing.
-func (p permCmd) edit(path string, expected []permissions.ExpectedIdentity, fn func(*permissions.Rules, time.Time) error) error {
-	return permissions.Edit(path, p.priv.FileOwner(), p.clock, expected, fn)
+// when missing. A committed edit whose directory sync failed only warns,
+// naming the change done.
+func (p permCmd) edit(path, done string, expected []permissions.ExpectedIdentity, fn func(*permissions.Rules, time.Time) error) error {
+	err := permissions.Edit(path, p.priv.FileOwner(), p.clock, expected, fn)
+	var committed *permissions.ErrCommittedNotDurable
+	if errors.As(err, &committed) {
+		p.warn("%s, but the directory sync failed: %v", done, committed.Err)
+		return nil
+	}
+	return err
 }
 
 func ruleLines(rs *permissions.Rules, exe string) string {
@@ -353,7 +360,7 @@ func (p permCmd) add(argv []string) error {
 		expected[i].Path = grants[i].Exe
 	}
 	var lines []string
-	err := p.edit(*file, expected, func(rs *permissions.Rules, now time.Time) error {
+	err := p.edit(*file, "granted", expected, func(rs *permissions.Rules, now time.Time) error {
 		at, err := rs.AddAll(grants, dur, now)
 		if err != nil {
 			return err
@@ -364,11 +371,6 @@ func (p permCmd) add(argv []string) error {
 		}
 		return nil
 	})
-	var committed *permissions.ErrCommittedNotDurable
-	if errors.As(err, &committed) {
-		p.warn("granted, but the directory sync failed: %v", committed.Err)
-		err = nil
-	}
 	if err != nil {
 		return err
 	}
@@ -400,15 +402,10 @@ func (p permCmd) allowAll(argv []string) error {
 		return errors.New("allow-all cannot be changed through pkexec; run it with sudo in a terminal")
 	}
 	on := set.Arg(0) == "on"
-	err := p.edit(*file, nil, func(rs *permissions.Rules, _ time.Time) error {
+	err := p.edit(*file, "changed", nil, func(rs *permissions.Rules, _ time.Time) error {
 		rs.SetAllowAll(on)
 		return nil
 	})
-	var committed *permissions.ErrCommittedNotDurable
-	if errors.As(err, &committed) {
-		p.warn("changed, but the directory sync failed: %v", committed.Err)
-		err = nil
-	}
 	if err != nil {
 		return err
 	}
@@ -455,7 +452,7 @@ func (p permCmd) reset(argv []string) error {
 			return err
 		}
 	}
-	err = p.edit(*file, nil, func(rs *permissions.Rules, _ time.Time) error {
+	err = p.edit(*file, "reset", nil, func(rs *permissions.Rules, _ time.Time) error {
 		// The directory is trusted and locked: back up before replacing.
 		if err := os.WriteFile(*file+".bak", rs.Bytes(), 0o600); err != nil {
 			return fmt.Errorf("back up %s: %w", *file, err)
@@ -463,11 +460,6 @@ func (p permCmd) reset(argv []string) error {
 		rs.Lines = defaults.Lines
 		return nil
 	})
-	var committed *permissions.ErrCommittedNotDurable
-	if errors.As(err, &committed) {
-		p.warn("reset, but the directory sync failed: %v", committed.Err)
-		err = nil
-	}
 	if err != nil {
 		return err
 	}
@@ -498,7 +490,7 @@ func (p permCmd) rm(argv []string) error {
 		return err
 	}
 	var line string
-	err := p.edit(*file, nil, func(rs *permissions.Rules, now time.Time) error {
+	err := p.edit(*file, "revoked", nil, func(rs *permissions.Rules, now time.Time) error {
 		if ruleLines(rs, exe) == "" {
 			return fmt.Errorf("%s is not listed in %s", displayPath(exe), *file)
 		}
@@ -513,11 +505,6 @@ func (p permCmd) rm(argv []string) error {
 		line = ruleLines(rs, exe)
 		return nil
 	})
-	var committed *permissions.ErrCommittedNotDurable
-	if errors.As(err, &committed) {
-		p.warn("revoked, but the directory sync failed: %v", committed.Err)
-		err = nil
-	}
 	if err != nil {
 		return err
 	}
@@ -551,7 +538,7 @@ func (p permCmd) why(argv []string) error {
 	default:
 		return usagef("expected (--pid PID | EXE) CAP")
 	}
-	c, ok := capByName(capName)
+	c, ok := domain.LookupCap(capName)
 	if !ok {
 		return usagef("unknown cap %q (known: %s)", capName, strings.Join(domain.CapsEvery.Names(), ","))
 	}
@@ -662,28 +649,12 @@ func fileID(path string) (dev, ino uint64, err error) {
 	return uint64(st.Dev), st.Ino, nil //nolint:unconvert // Dev is not uint64 on every arch
 }
 
-// capByName returns the single cap named name.
-func capByName(name string) (domain.Caps, bool) {
-	for b := domain.Caps(1); b != 0; b <<= 1 {
-		if b&domain.CapsEvery != 0 && b.Names()[0] == name {
-			return b, true
-		}
-	}
-	return 0, false
-}
-
-// parseCapNames parses a comma-separated list of cap names. Unlike
-// domain.ParseCaps it accepts input alone: the rule checked is that of the
-// resulting line.
+// parseCapNames is domain.ParseCapNames naming the known caps on error:
+// the input/admin rule checked is that of the resulting line.
 func parseCapNames(s string) (domain.Caps, error) {
-	var caps domain.Caps
-	for name := range strings.SplitSeq(s, ",") {
-		name = strings.TrimSpace(name)
-		c, ok := capByName(name)
-		if !ok {
-			return 0, fmt.Errorf("unknown cap %q (known: %s)", name, strings.Join(domain.CapsEvery.Names(), ","))
-		}
-		caps |= c
+	caps, err := domain.ParseCapNames(s)
+	if err != nil {
+		return 0, fmt.Errorf("%w (known: %s)", err, strings.Join(domain.CapsEvery.Names(), ","))
 	}
 	return caps, nil
 }

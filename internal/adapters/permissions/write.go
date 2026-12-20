@@ -118,13 +118,6 @@ func validLine(l Line) error {
 	return nil
 }
 
-// Add prunes expired grants, then merges into a permanent line or appends
-// an independent timed line. On error rs is unchanged.
-func (rs *Rules) Add(exe string, caps domain.Caps, dur time.Duration, now time.Time) error {
-	_, err := rs.AddAll([]Grant{{Exe: exe, Caps: caps}}, dur, now)
-	return err
-}
-
 // Grant is one executable and the caps AddAll gives it.
 type Grant struct {
 	Exe  string
@@ -194,12 +187,8 @@ func (rs *Rules) SetAllowAll(on bool) bool {
 	return true
 }
 
-// Remove revokes caps across all lines. A zero caps removes every line for exe.
-func (rs *Rules) Remove(exe string, caps domain.Caps) (bool, error) {
-	return rs.RemoveAt(exe, caps, time.Now())
-}
-
-// RemoveAt is Remove with an explicit edit time.
+// RemoveAt revokes caps across all lines at now. A zero caps removes every
+// line for exe.
 func (rs *Rules) RemoveAt(exe string, caps domain.Caps, now time.Time) (bool, error) {
 	if err := ValidExe(exe); err != nil {
 		return false, err
@@ -456,12 +445,4 @@ func (l Line) String() string {
 		return formatRule(l)
 	}
 	return l.Text
-}
-
-// Load reads the permissions file at path with the trust checks of the
-// compositor: owner (0 in production) must own the file, which nobody else
-// may write, and every directory down to it must be safe. A missing file
-// gives an error wrapping fs.ErrNotExist, an invalid one a *ParseError.
-func Load(path string, owner uint32) (*Policy, error) {
-	return load(path, owner)
 }

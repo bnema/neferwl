@@ -32,7 +32,9 @@ const wallCheckInterval = 10 * time.Second
 // missingFix tells the user how to create the file.
 const missingFix = "sudo neferwl permission add -- <exe> <caps>, or reinstall the package"
 
-// load reads the file at path, which must be trustworthy. owner is the uid
+// Load reads the permissions file at path with the trust checks of the
+// compositor; the file must be trustworthy. A missing file gives an error
+// wrapping fs.ErrNotExist, an invalid one a *ParseError. owner is the uid
 // that must own the file, and may own its directories besides root.
 // Production passes 0; tests pass their own uid. Any failure gives a nil
 // policy (no grants) and the error; a missing file gives an error wrapping
@@ -43,7 +45,7 @@ const missingFix = "sudo neferwl permission add -- <exe> <caps>, or reinstall th
 // file, owned by owner, writable by nobody else. Every directory from / down
 // to the file's own must be a real directory (not a symlink), owned by root or
 // owner, and not group- or other-writable unless sticky.
-func load(path string, owner uint32) (p *Policy, err error) {
+func Load(path string, owner uint32) (p *Policy, err error) {
 	path = filepath.Clean(path)
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("%s: path is not absolute", path)
@@ -273,7 +275,7 @@ func (s *Store) reload(startup, quiet bool) {
 			}
 		}()
 	}
-	p, err := load(s.path, s.owner)
+	p, err := Load(s.path, s.owner)
 	s.mu.Lock()
 	now := s.clock.Now()
 	s.pruneLocked(s.cur.Load(), now)

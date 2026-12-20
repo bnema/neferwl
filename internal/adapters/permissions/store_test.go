@@ -353,7 +353,7 @@ func TestStoreKeepsGrantsDuringEdit(t *testing.T) {
 		t.Fatal("watch did not reconcile the initial policy")
 	}
 	if err := Edit(path, uid, editTestClock(t), nil, func(rs *Rules, now time.Time) error {
-		return rs.Add(y.Exe, domain.CapAct, 0, now)
+		return addOne(rs, y.Exe, domain.CapAct, 0, now)
 	}); err != nil {
 		t.Fatalf("Edit: %v", err)
 	}
@@ -647,7 +647,7 @@ func TestLoadRefusesUntrusted(t *testing.T) {
 		mustWrite(t, path, "/usr/bin/a admin\n", 0o644)
 		return dir, path
 	}
-	if p, err := load(func() string { _, p := good(t); return p }(), uid); err != nil || !p.Listed("/usr/bin/a") {
+	if p, err := Load(func() string { _, p := good(t); return p }(), uid); err != nil || !p.Listed("/usr/bin/a") {
 		t.Fatalf("trusted file: %v", err)
 	}
 	for _, tc := range []struct {
@@ -700,7 +700,7 @@ func TestLoadRefusesUntrusted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, path := good(t)
 			path = tc.setup(t, dir, path)
-			p, err := load(path, tc.owner)
+			p, err := Load(path, tc.owner)
 			if err == nil || p != nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("policy %v, err %v; want nil, %q", p, err, tc.want)
 			}
@@ -708,7 +708,7 @@ func TestLoadRefusesUntrusted(t *testing.T) {
 	}
 	t.Run("missing holding directory", func(t *testing.T) {
 		dir, _ := good(t)
-		p, err := load(filepath.Join(dir, "sub", "permissions"), uid)
+		p, err := Load(filepath.Join(dir, "sub", "permissions"), uid)
 		if !errors.Is(err, fs.ErrNotExist) || p != nil {
 			t.Fatalf("policy %v, err %v", p, err)
 		}
@@ -718,12 +718,12 @@ func TestLoadRefusesUntrusted(t *testing.T) {
 		if err := os.Chmod(dir, 0o777|os.ModeSticky); err != nil {
 			t.Fatal(err)
 		}
-		if p, err := load(path, uid); err != nil || len(p.Entries()) != 1 {
+		if p, err := Load(path, uid); err != nil || len(p.Entries()) != 1 {
 			t.Fatalf("policy %v, err %v", p, err)
 		}
 	})
 	t.Run("relative path", func(t *testing.T) {
-		if p, err := load("permissions", uid); err == nil || p != nil {
+		if p, err := Load("permissions", uid); err == nil || p != nil {
 			t.Fatalf("policy %v, err %v", p, err)
 		}
 	})
@@ -736,7 +736,7 @@ func TestLoadProductionOwner(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "permissions")
 	mustWrite(t, path, "/usr/bin/a admin\n", 0o644)
-	if p, err := load(path, 0); err == nil || p != nil {
+	if p, err := Load(path, 0); err == nil || p != nil {
 		t.Fatalf("policy %v, err %v", p, err)
 	}
 }

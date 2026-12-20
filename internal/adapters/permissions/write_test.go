@@ -58,7 +58,7 @@ func TestRulesAdd(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rs := mustRules(t, tc.in)
-			if err := rs.Add(tc.exe, tc.caps, tc.dur, t0); err != nil {
+			if err := addOne(rs, tc.exe, tc.caps, tc.dur, t0); err != nil {
 				t.Fatalf("Add: %v", err)
 			}
 			if got := string(rs.Bytes()); got != tc.want {
@@ -92,7 +92,7 @@ func TestRulesAddRejects(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rs := mustRules(t, "/b read\n")
-			if err := rs.Add(tc.exe, tc.caps, tc.dur, t0); err == nil {
+			if err := addOne(rs, tc.exe, tc.caps, tc.dur, t0); err == nil {
 				t.Fatalf("Add(%q, %v) succeeded", tc.exe, tc.caps)
 			}
 			if got := string(rs.Bytes()); got != "/b read\n" {
@@ -130,7 +130,7 @@ func TestRulesRemove(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rs := mustRules(t, in)
-			changed, err := rs.Remove(tc.exe, tc.caps)
+			changed, err := rs.RemoveAt(tc.exe, tc.caps, time.Now())
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("Remove err = %v, want %q", err, tc.wantErr)
@@ -206,7 +206,7 @@ func TestRulesRoundTrip(t *testing.T) {
 func TestEditCreatesFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "permissions")
 	err := Edit(path, uid, editTestClock(t), nil, func(rs *Rules, now time.Time) error {
-		return rs.Add("/usr/bin/grim", domain.CapCapture, time.Hour, now)
+		return addOne(rs, "/usr/bin/grim", domain.CapCapture, time.Hour, now)
 	})
 	if err != nil {
 		t.Fatalf("Edit: %v", err)
@@ -226,7 +226,7 @@ func TestEditCreatesFile(t *testing.T) {
 		t.Fatalf("mode = %v, want 0644", fi.Mode())
 	}
 	// The written file is accepted by the loader.
-	p, err := load(path, uid)
+	p, err := Load(path, uid)
 	if err != nil || !p.Listed("/usr/bin/grim") {
 		t.Fatalf("load = %v, %v", p, err)
 	}
@@ -240,7 +240,7 @@ func TestEditUpdatesAndPrunes(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := Edit(path, uid, editTestClock(t), nil, func(rs *Rules, now time.Time) error {
-		return rs.Add("/a", domain.CapAct, 0, now)
+		return addOne(rs, "/a", domain.CapAct, 0, now)
 	})
 	if err != nil {
 		t.Fatalf("Edit: %v", err)
@@ -264,7 +264,7 @@ func TestEditFnErrorLeavesOriginal(t *testing.T) {
 	}
 	boom := errors.New("boom")
 	err := Edit(path, uid, editTestClock(t), nil, func(rs *Rules, now time.Time) error {
-		_ = rs.Add("/b", domain.CapRead, 0, now)
+		_ = addOne(rs, "/b", domain.CapRead, 0, now)
 		return boom
 	})
 	if !errors.Is(err, boom) {
@@ -302,7 +302,7 @@ func TestEditRefusesSymlinks(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	add := func(rs *Rules, now time.Time) error { return rs.Add("/b", domain.CapRead, 0, now) }
+	add := func(rs *Rules, now time.Time) error { return addOne(rs, "/b", domain.CapRead, 0, now) }
 	if err := Edit(link, uid, editTestClock(t), nil, add); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("Edit through file symlink err = %v", err)
 	}
@@ -400,7 +400,7 @@ func TestEditPinsDirectory(t *testing.T) {
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			return err
 		}
-		return rs.Add("/a", domain.CapRead, 0, now)
+		return addOne(rs, "/a", domain.CapRead, 0, now)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestEditStableLock(t *testing.T) {
 					if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
 						t.Errorf("stable lock not held by editor: %v", err)
 					}
-					return rs.Add(exe, domain.CapRead, 0, now)
+					return addOne(rs, exe, domain.CapRead, 0, now)
 				})
 			}()
 		}
@@ -529,7 +529,7 @@ func TestRulesSubsecondExpiry(t *testing.T) {
 	const original = "/a read until=2026-12-18T13:00:00.123456789Z\n"
 	rs := mustRules(t, original)
 	now := t0.Add(123 * time.Millisecond)
-	if err := rs.Add("/b", domain.CapAct, time.Nanosecond, now); err != nil {
+	if err := addOne(rs, "/b", domain.CapAct, time.Nanosecond, now); err != nil {
 		t.Fatal(err)
 	}
 	data := rs.Bytes()
@@ -543,7 +543,7 @@ func TestRulesSubsecondExpiry(t *testing.T) {
 	if until, ok := p.NextExpiry(now); !ok || !until.Equal(now.Add(time.Nanosecond)) {
 		t.Fatalf("NextExpiry = %v, %v", until, ok)
 	}
-	if err := rs.Add("/c", domain.CapAct, time.Nanosecond, time.Time{}.Add(-time.Nanosecond)); err == nil {
+	if err := addOne(rs, "/c", domain.CapAct, time.Nanosecond, time.Time{}.Add(-time.Nanosecond)); err == nil {
 		t.Fatal("timed add accepted a zero expiry")
 	}
 	if !bytes.Equal(rs.Bytes(), data) {
@@ -553,7 +553,7 @@ func TestRulesSubsecondExpiry(t *testing.T) {
 
 func TestRulesInputAcrossLines(t *testing.T) {
 	rs := mustRules(t, "/a admin until=2026-12-18T13:00:00Z\n/a read,act\n")
-	if err := rs.Add("/a", domain.CapInput|domain.CapRead, time.Hour, t0); err != nil {
+	if err := addOne(rs, "/a", domain.CapInput|domain.CapRead, time.Hour, t0); err != nil {
 		t.Fatal(err)
 	}
 	before := string(rs.Bytes())
@@ -570,7 +570,7 @@ func TestRulesInputAcrossLines(t *testing.T) {
 		t.Fatalf("rules after remove: %q", got)
 	}
 	expired := mustRules(t, "/a admin until=2026-12-18T12:00:00Z\n")
-	if err := expired.Add("/a", domain.CapInput, time.Hour, t0); err == nil {
+	if err := addOne(expired, "/a", domain.CapInput, time.Hour, t0); err == nil {
 		t.Fatal("expired admin supported input grant")
 	}
 }
@@ -601,7 +601,7 @@ func TestEditRechecksExpectedIdentityBeforeReplacement(t *testing.T) {
 		if err := os.WriteFile(exe, nil, 0o755); err != nil {
 			return err
 		}
-		return rs.Add(exe, domain.CapCapture, 0, now)
+		return addOne(rs, exe, domain.CapCapture, 0, now)
 	}
 	if err := Edit(path, uid, editTestClock(t), []ExpectedIdentity{id}, edit); !called || err == nil || !strings.Contains(err.Error(), "executable identity mismatch") {
 		t.Fatalf("Edit with changed identity: callback called=%v, err=%v", called, err)
@@ -645,9 +645,15 @@ func TestEditReadsTransactionTimeUnderLock(t *testing.T) {
 		return t0.Add(time.Hour)
 	}).Once()
 	if err := Edit(path, uid, clock, nil, func(rs *Rules, now time.Time) error {
-		return rs.Add("/a", domain.CapRead, time.Hour, now)
+		return addOne(rs, "/a", domain.CapRead, time.Hour, now)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	assertUnchanged(t, path, "/a read until=2026-12-18T14:00:00Z\n", 0o644)
+}
+
+// addOne grants one executable as AddAll does.
+func addOne(rs *Rules, exe string, caps domain.Caps, dur time.Duration, now time.Time) error {
+	_, err := rs.AddAll([]Grant{{Exe: exe, Caps: caps}}, dur, now)
+	return err
 }
