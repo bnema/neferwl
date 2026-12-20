@@ -164,7 +164,9 @@ a trusted `notify-send`; headless sessions log denials instead. Denials for the 
 executable (path, device and inode) within a 3-second window are grouped into
 one notification. During the first 10 seconds of the session, denials wait
 until the end of that window, and programs blocked at startup share one
-notification (up to eight per notification). **Always allow all** and
+notification (up to eight per notification), one short line per program.
+Notifications with buttons are critical and do not expire: they stay until
+answered (at most 12 hours). **Always allow all** and
 **Allow all for 1 hour** grant, in one `pkexec` call, every listed program
 whose file only root can modify. **Choose one by one** then shows each
 program on its own. Repeat prompts for an executable are suppressed for

@@ -38,8 +38,11 @@ const (
 	promptRateWindow    = time.Minute
 	// promptsInFlight bounds the prompts shown at once; extra denials drop.
 	promptsInFlight = 3
-	// promptTimeout kills a notify-send or pkexec left unanswered.
+	// promptTimeout kills a pkexec or plain notify-send left unanswered.
 	promptTimeout = 2 * time.Minute
+	// promptAnswerTimeout frees the slot of a prompt that stays on screen
+	// unanswered, e.g. when the notification daemon died.
+	promptAnswerTimeout = 12 * time.Hour
 	// promptExeRunes limits which paths can be shown and acted on.
 	promptExeRunes = 200
 	// neferwlBin is the path the polkit action allows pkexec to run.
@@ -479,48 +482,45 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 // call; "Choose one by one" then shows each program on its own.
 func (p *PermissionPrompter) promptMany(ctx context.Context, log zerowrap.Logger, notifySend string, groups []promptGroup, pkexecMissing *sync.Once) {
 	security := groups[0].security
+	// One short line per program keeps the buttons on screen.
 	var body strings.Builder
 	body.WriteString(strconv.Itoa(len(groups)))
-	body.WriteString(" programs were blocked.")
+	body.WriteString(" programs were blocked:")
 	all := make([]promptEntry, 0, len(groups)) // granted by "Allow all"
 	each := groups[:0]                         // shown by "Choose one by one"
+	terminal := false                          // a line needs `neferwl permission denied`
 	for _, group := range groups {
-		body.WriteString("\n\n")
+		body.WriteString("\n• ")
 		if utf8.RuneCountInString(group.key.exe) > promptExeRunes {
-			body.WriteString(longPathHint)
+			body.WriteString("path too long to display ⚠")
+			terminal = true
 			continue
 		}
 		e := p.entry(group)
 		body.WriteString(e.shown)
-		for _, d := range e.descs {
-			body.WriteString("\n  • ")
-			body.WriteString(d)
-		}
+		body.WriteString(": ")
+		body.WriteString(strings.Join(group.caps.Names(), ", "))
 		switch e.trust {
 		case permissions.TrustTrusted:
 			if e.grantable != 0 {
 				all = append(all, e)
 			}
 		case permissions.TrustReplaceable:
-			body.WriteString("\n  ⚠ Your user can modify this file: choose it one by one.")
-		case trustNonCanonical:
-			body.WriteString("\n  ⚠ Path not canonical, not granted by the buttons.")
-			if e.grantable != 0 {
-				body.WriteString("\n  Run: ")
-				body.WriteString(sudoHint(grantArgs(group.key, strings.Join(e.grantable.Names(), ","), "")))
-			}
-			e.grantable = 0
+			body.WriteString(" ⚠ user-writable file: choose one by one")
 		default:
-			body.WriteString("\n  ⚠ Could not be verified, not granted.")
+			body.WriteString(" ⚠ unverified path")
 			e.grantable = 0
+			terminal = true
 		}
 		if e.manual != "" {
-			body.WriteString("\n  Also needs, from a terminal: ")
-			body.WriteString(sudoHint(grantArgs(group.key, e.manual, "")))
+			terminal = true
 		}
 		if e.grantable != 0 {
 			each = append(each, group)
 		}
+	}
+	if terminal {
+		body.WriteString("\nSome permissions need a terminal: run neferwl permission denied.")
 	}
 	if len(each) == 0 {
 		p.notify(ctx, log, security, notifySend, body.String())
@@ -554,13 +554,14 @@ func (p *PermissionPrompter) promptMany(ctx context.Context, log zerowrap.Logger
 // ask shows body with actions ("name=label") and returns the chosen name.
 func (p *PermissionPrompter) ask(ctx context.Context, log zerowrap.Logger, security domain.SecurityState, notifySend, body string, actions ...string) (string, bool) {
 	args := make([]string, 0, 5+2*len(actions))
-	args = append(args, "--app-name=neferwl", "--wait")
+	// Critical and never expiring: the prompt stays until answered.
+	args = append(args, "--app-name=neferwl", "--urgency=critical", "--expire-time=0", "--wait")
 	for _, a := range actions {
 		args = append(args, "-A", a)
 	}
 	args = append(args, "--", promptSummary, body)
 	var out promptOutput
-	code, err := p.run(ctx, security, notifySend, args, &out)
+	code, err := p.runFor(ctx, security, promptAnswerTimeout, notifySend, args, &out)
 	if out.overflow {
 		err = errPromptOutputTooLong
 	}
@@ -663,9 +664,14 @@ var errPromptStale = errors.New("permission prompt security epoch changed")
 
 // run runs path with the child environment, killing it after promptTimeout.
 func (p *PermissionPrompter) run(ctx context.Context, security domain.SecurityState, path string, args []string, stdout io.Writer) (int, error) {
+	return p.runFor(ctx, security, promptTimeout, path, args, stdout)
+}
+
+// runFor runs path with the child environment, killing it after limit.
+func (p *PermissionPrompter) runFor(ctx context.Context, security domain.SecurityState, limit time.Duration, path string, args []string, stdout io.Writer) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	timer := p.clock.AfterFunc(promptTimeout, cancel)
+	timer := p.clock.AfterFunc(limit, cancel)
 	defer timer.Stop()
 	if !p.admitted(security) {
 		return -1, errPromptStale

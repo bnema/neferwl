@@ -150,7 +150,7 @@ func (h *promptHarness) stop() []call {
 
 func answer(action string) func(context.Context, *promptHarness, string, []string) (string, int, error) {
 	return func(_ context.Context, _ *promptHarness, path string, args []string) (string, int, error) {
-		if path == testNotifySend && args[1] == "--wait" {
+		if path == testNotifySend && slices.Contains(args, "--wait") {
 			return action + "\n", 0, nil
 		}
 		return "", 0, nil
@@ -158,11 +158,11 @@ func answer(action string) func(context.Context, *promptHarness, string, []strin
 }
 
 func promptArgv(body string) []string {
-	return []string{"--app-name=neferwl", "--wait", "-A", "1h=Allow for 1 hour", "-A", "24h=Allow for 24 hours", "-A", "always=Always allow", "--", "NeferWL blocked a program", body}
+	return []string{"--app-name=neferwl", "--urgency=critical", "--expire-time=0", "--wait", "-A", "1h=Allow for 1 hour", "-A", "24h=Allow for 24 hours", "-A", "always=Always allow", "--", "NeferWL blocked a program", body}
 }
 
 func batchArgv(body string) []string {
-	return []string{"--app-name=neferwl", "--wait", "-A", "always=Always allow all", "-A", "1h=Allow all for 1 hour", "-A", "each=Choose one by one", "--", "NeferWL blocked a program", body}
+	return []string{"--app-name=neferwl", "--urgency=critical", "--expire-time=0", "--wait", "-A", "always=Always allow all", "-A", "1h=Allow all for 1 hour", "-A", "each=Choose one by one", "--", "NeferWL blocked a program", body}
 }
 
 func plainArgv(body string) []string {
@@ -284,7 +284,8 @@ func TestPermissionPromptInFlightLimit(t *testing.T) {
 	})
 }
 
-// An unanswered prompt is killed after two minutes, freeing its slot.
+// An unanswered prompt stays on screen for hours, then is killed to free
+// its slot.
 func TestPermissionPromptTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
@@ -300,12 +301,12 @@ func TestPermissionPromptTimeout(t *testing.T) {
 		h.deny(testExe, domain.CapCapture)
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
-		<-time.After(3 * time.Minute)
+		<-time.After(promptAnswerTimeout + time.Minute)
 		h.mu.Lock()
 		got := ended
 		h.mu.Unlock()
-		if got != promptGroupWindow+2*time.Minute {
-			t.Fatalf("prompt killed after %v, want 2m plus grouping window", got)
+		if got != promptGroupWindow+promptAnswerTimeout {
+			t.Fatalf("prompt killed after %v, want promptAnswerTimeout plus grouping window", got)
 		}
 		if !strings.Contains(h.log.String(), "permission prompt failed") {
 			t.Fatalf("timeout not logged:\n%s", h.log)
@@ -338,7 +339,7 @@ func TestPermissionPromptGrantFailures(t *testing.T) {
 					switch {
 					case path == testPkexec:
 						return "", tc.code, tc.err
-					case args[1] == "--wait":
+					case slices.Contains(args, "--wait"):
 						return "always", 0, nil
 					}
 					return "", 0, nil
@@ -537,7 +538,7 @@ func TestPermissionPromptGroupsDenials(t *testing.T) {
 			if path == testPkexec {
 				return "", 1, nil
 			}
-			if args[1] == "--wait" {
+			if slices.Contains(args, "--wait") {
 				return "1h", 0, nil
 			}
 			return "", 0, nil
@@ -829,7 +830,7 @@ func TestPermissionPromptStartupBatch(t *testing.T) {
 			if path == testPkexec {
 				return "", 127, nil
 			}
-			if args[1] == "--wait" {
+			if slices.Contains(args, "--wait") {
 				return "always", 0, nil
 			}
 			return "", 0, nil
@@ -847,7 +848,7 @@ func TestPermissionPromptStartupBatch(t *testing.T) {
 		synctest.Wait()
 		args := []string{neferwlBin, "permission", "add", "--expect-id", "1:2", "--expect-id", "1:2", "--", "/usr/bin/a", "clipboard", "/usr/bin/b", "keyboard"}
 		assertCalls(t, h.stop(),
-			call{testNotifySend, batchArgv("2 programs were blocked.\n\na (/usr/bin/a)\n  • read and set the clipboard of every app\n\nb (/usr/bin/b)\n  • type as a virtual keyboard\n  Also needs, from a terminal: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '/usr/bin/b' 'input,admin'")},
+			call{testNotifySend, batchArgv("2 programs were blocked:\n• a (/usr/bin/a): clipboard\n• b (/usr/bin/b): input, keyboard\nSome permissions need a terminal: run neferwl permission denied.")},
 			call{testPkexec, args},
 			call{testNotifySend, plainArgv("Programs were blocked.\nCould not grant. Is a polkit authentication agent running? Run: " + sudoHint(args))},
 		)
@@ -880,7 +881,7 @@ func TestPermissionPromptBatchChooseEach(t *testing.T) {
 		exe.EXPECT().Trust("/home/u/b").Return(permissions.TrustReplaceable, "").Maybe()
 		var replies []string
 		h := newPromptHarness(t, func(_ context.Context, _ *promptHarness, path string, args []string) (string, int, error) {
-			if path == testNotifySend && args[1] == "--wait" {
+			if path == testNotifySend && slices.Contains(args, "--wait") {
 				r := replies[0]
 				replies = replies[1:]
 				return r, 0, nil
@@ -895,7 +896,7 @@ func TestPermissionPromptBatchChooseEach(t *testing.T) {
 		<-time.After(promptStartupWindow)
 		synctest.Wait()
 		assertCalls(t, h.stop(),
-			call{testNotifySend, batchArgv("2 programs were blocked.\n\na (/usr/bin/a)\n  • read and set the clipboard of every app\n\nb (/home/u/b)\n  • type as a virtual keyboard\n  ⚠ Your user can modify this file: choose it one by one.")},
+			call{testNotifySend, batchArgv("2 programs were blocked:\n• a (/usr/bin/a): clipboard\n• b (/home/u/b): keyboard ⚠ user-writable file: choose one by one")},
 			call{testNotifySend, promptArgv("a (/usr/bin/a) was denied access to: read and set the clipboard of every app.")},
 			call{testNotifySend, promptArgv("b (/home/u/b) was denied access to: type as a virtual keyboard.\n" + writableWarning)},
 			call{testPkexec, []string{neferwlBin, "permission", "add", "--expect-id", "1:2", "--", "/home/u/b", "keyboard"}},
