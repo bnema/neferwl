@@ -351,7 +351,7 @@ func (p *PermissionPrompter) Run(ctx context.Context, denials <-chan domain.Perm
 			if security.Protected {
 				continue
 			}
-			log := p.log.WithFields(map[string]any{"exe": escapedPromptPath(filepath.Base(d.Exe)), "cap": strings.Join(d.Cap.Names(), ",")})
+			log := p.log.WithFields(map[string]any{"exe": escapedPromptPath(filepath.Base(d.Exe)), "cap": d.Cap.CSV()})
 			log.Debug().Str("path", escapedPromptPath(d.Exe)).Msg("permission denied")
 			switch {
 			case d.Dev == 0 || d.Ino == 0:
@@ -464,7 +464,7 @@ func (p *PermissionPrompter) prompt(ctx context.Context, log zerowrap.Logger, no
 	}
 	if e.trust == trustNonCanonical {
 		p.notify(ctx, log, security, notifySend, shown+" was denied access to:"+desc+warning+
-			"\nRun: "+sudoHint(grantArgs(group.key, strings.Join(e.grantable.Names(), ","), ""))+manualHint)
+			"\nRun: "+sudoHint(grantArgs(group.key, e.grantable.CSV(), ""))+manualHint)
 		return
 	}
 	action, ok := p.ask(ctx, log, security, notifySend, shown+" was denied access to:"+desc+warning+manualHint,
@@ -649,7 +649,7 @@ func logGrantFailure(log zerowrap.Logger, err error, code int) {
 }
 
 func (p *PermissionPrompter) groupLog(group promptGroup) zerowrap.Logger {
-	return p.log.WithFields(map[string]any{"exe": escapedPromptPath(filepath.Base(group.key.exe)), "cap": strings.Join(group.caps.Names(), ",")})
+	return p.log.WithFields(map[string]any{"exe": escapedPromptPath(filepath.Base(group.key.exe)), "cap": group.caps.CSV()})
 }
 
 // notify shows a notification without actions.
@@ -703,7 +703,7 @@ func entriesArgs(entries []promptEntry, action string) []string {
 	}
 	args = append(args, "--")
 	for _, e := range entries {
-		args = append(args, e.group.key.exe, strings.Join(e.grantable.Names(), ","))
+		args = append(args, e.group.key.exe, e.grantable.CSV())
 	}
 	return args
 }

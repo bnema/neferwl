@@ -2,14 +2,14 @@ package wayland
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
 	"github.com/bnema/neferwl/internal/adapters/clock"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
 )
 
 // permFile writes content as a permissions file and returns its path.
@@ -44,7 +44,7 @@ func selfExe(t *testing.T) string {
 
 // permLine lists exe with caps in the permissions file format.
 func permLine(exe string, caps domain.Caps) string {
-	return exe + " " + strings.Join(caps.Names(), ",") + "\n"
+	return exe + " " + caps.CSV() + "\n"
 }
 
 // allowAllForTest is a permissions store granting caps to the test binary,

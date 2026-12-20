@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"strings"
 
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/adapters/control"
@@ -52,7 +51,7 @@ func logDenials(ctx context.Context, denials <-chan domain.PermissionDenial, log
 			if !ok {
 				return
 			}
-			log.Debug().Str("exe", d.Exe).Str("cap", strings.Join(d.Cap.Names(), ",")).Msg("permission denial queued")
+			log.Debug().Str("exe", d.Exe).Str("cap", d.Cap.CSV()).Msg("permission denial queued")
 		}
 	}
 }

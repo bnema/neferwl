@@ -67,7 +67,7 @@ func (p permCmd) denied(argv []string) error {
 	}
 	for i, d := range progs {
 		caps := d.grantable | d.manual
-		if _, err := fmt.Fprintf(p.env.Stdout, "%d. %s (%s): %s\n", i+1, filepath.Base(d.Exe), d.Exe, strings.Join(caps.Names(), ",")); err != nil {
+		if _, err := fmt.Fprintf(p.env.Stdout, "%d. %s (%s): %s\n", i+1, filepath.Base(d.Exe), d.Exe, caps.CSV()); err != nil {
 			return err
 		}
 		if d.warning != "" {
@@ -77,7 +77,7 @@ func (p permCmd) denied(argv []string) error {
 		}
 		if d.manual != 0 {
 			cmd := sudoBin + " " + shellJoin(grantArgs(*file, "", []deniedProgram{{Denial: d.Denial, grantable: d.manual}}, manualCaps))
-			if _, err := fmt.Fprintf(p.env.Stdout, "   %s is granted only by hand: %s\n", strings.Join(d.manual.Names(), ","), cmd); err != nil {
+			if _, err := fmt.Fprintf(p.env.Stdout, "   %s is granted only by hand: %s\n", d.manual.CSV(), cmd); err != nil {
 				return err
 			}
 		}
@@ -126,11 +126,8 @@ func manualCaps(c domain.Caps) string {
 	if c&domain.CapInput != 0 {
 		c |= domain.CapAdmin
 	}
-	return strings.Join(c.Names(), ",")
+	return c.CSV()
 }
-
-// grantableCaps is the caps argument for buttons and answers.
-func grantableCaps(c domain.Caps) string { return strings.Join(c.Names(), ",") }
 
 // grantArgs is the privileged permission add for progs, each pinned to the
 // file identity that was refused; caps formats each program's caps.
@@ -169,7 +166,7 @@ func (p permCmd) offer(progs []deniedProgram, file string) error {
 	if len(safe) > 0 {
 		names := make([]string, len(safe))
 		for i, d := range safe {
-			names[i] = d.Exe + " " + grantableCaps(d.grantable)
+			names[i] = d.Exe + " " + d.grantable.CSV()
 		}
 		question := "Allow all of:\n  " + strings.Join(names, "\n  ") + "\n? [a]lways, [1]h, [24]h, [c]hoose one by one, [N]o: "
 		answer, err := p.ask(in, question)
@@ -188,7 +185,7 @@ func (p permCmd) offer(progs []deniedProgram, file string) error {
 		if d.grantable == 0 {
 			continue
 		}
-		answer, err := p.ask(in, fmt.Sprintf("Allow %s %s? [a]lways, [1]h, [24]h, [N]o: ", d.Exe, grantableCaps(d.grantable)))
+		answer, err := p.ask(in, fmt.Sprintf("Allow %s %s? [a]lways, [1]h, [24]h, [N]o: ", d.Exe, d.grantable.CSV()))
 		if err != nil {
 			return err
 		}
@@ -234,7 +231,7 @@ func (p permCmd) grantDenied(accepted map[string][]deniedProgram, file string) e
 		if len(progs) == 0 {
 			continue
 		}
-		if err := p.priv.Sudo(grantArgs(file, dur, progs, grantableCaps)); err != nil {
+		if err := p.priv.Sudo(grantArgs(file, dur, progs, domain.Caps.CSV)); err != nil {
 			return fmt.Errorf("grant failed (earlier durations, if any, were granted): %w", err)
 		}
 	}

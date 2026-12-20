@@ -71,7 +71,7 @@ func (rs *Rules) Bytes() []byte {
 }
 
 func formatRule(l Line) string {
-	s := l.Exe + " " + strings.Join(l.Caps.Names(), ",")
+	s := l.Exe + " " + l.Caps.CSV()
 	if !l.Until.IsZero() {
 		s += " " + untilPrefix + l.Until.Format(time.RFC3339Nano)
 	}

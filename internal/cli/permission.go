@@ -200,7 +200,7 @@ func (p permCmd) list(argv []string) error {
 	w := tabwriter.NewWriter(p.env.Stdout, 0, 4, 2, ' ', 0)
 	now := p.clock.Now()
 	for _, e := range entries {
-		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", displayPath(e.Exe), strings.Join(e.Caps.Names(), ","), status(e.Until, now)); err != nil {
+		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", displayPath(e.Exe), e.Caps.CSV(), status(e.Until, now)); err != nil {
 			return err
 		}
 	}
@@ -499,7 +499,7 @@ func (p permCmd) rm(argv []string) error {
 			return err
 		}
 		if !changed {
-			return fmt.Errorf("%s holds none of %s", displayPath(exe), strings.Join(caps.Names(), ","))
+			return fmt.Errorf("%s holds none of %s", displayPath(exe), caps.CSV())
 		}
 		rs.PruneExpired(now)
 		line = ruleLines(rs, exe)
@@ -540,7 +540,7 @@ func (p permCmd) why(argv []string) error {
 	}
 	c, ok := domain.LookupCap(capName)
 	if !ok {
-		return usagef("unknown cap %q (known: %s)", capName, strings.Join(domain.CapsEvery.Names(), ","))
+		return usagef("unknown cap %q (known: %s)", capName, domain.CapsEvery.CSV())
 	}
 	path := *file
 	pol, err := permissions.Load(path, p.priv.FileOwner())
@@ -612,7 +612,7 @@ func explain(pol *permissions.Policy, exe string, dev, ino uint64, c domain.Caps
 	}
 	switch {
 	case all&c == 0:
-		return denied("cap not granted: %s holds %s", displayPath(path), strings.Join(all.Names(), ","))
+		return denied("cap not granted: %s holds %s", displayPath(path), all.CSV())
 	case active&c == 0:
 		return denied("expired at %s", expired.Format(time.RFC3339Nano))
 	case c == domain.CapInput && active&domain.CapAdmin == 0:
@@ -654,7 +654,7 @@ func fileID(path string) (dev, ino uint64, err error) {
 func parseCapNames(s string) (domain.Caps, error) {
 	caps, err := domain.ParseCapNames(s)
 	if err != nil {
-		return 0, fmt.Errorf("%w (known: %s)", err, strings.Join(domain.CapsEvery.Names(), ","))
+		return 0, fmt.Errorf("%w (known: %s)", err, domain.CapsEvery.CSV())
 	}
 	return caps, nil
 }

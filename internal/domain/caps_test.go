@@ -80,7 +80,7 @@ func TestCapsSets(t *testing.T) {
 		t.Fatalf("CapsAll = %b", CapsAll)
 	}
 	// Every name of CapsEvery parses back to the whole set.
-	if got, err := ParseCaps(strings.Join(CapsEvery.Names(), ",")); err != nil || got != CapsEvery {
+	if got, err := ParseCaps(CapsEvery.CSV()); err != nil || got != CapsEvery {
 		t.Fatalf("round trip = %b, %v", got, err)
 	}
 }

@@ -3,7 +3,6 @@ package wayland
 import (
 	"errors"
 	"os"
-	"strings"
 	"time"
 
 	"bnema.dev/purego-libwayland/server"
@@ -311,7 +310,7 @@ func (s *Server) refuseOnce(c server.Client, want domain.Caps, reason, exe strin
 		id.refused = make(map[refusalKey]struct{})
 	}
 	id.refused[key] = struct{}{}
-	name := strings.Join(want.Names(), ",")
+	name := want.CSV()
 	if pid == 0 {
 		if cred, err := c.Credentials(); err == nil {
 			pid = cred.PID

@@ -83,7 +83,7 @@ func encodeDenials(entries *[]Denial) []byte {
 	lines := make([]string, len(*entries))
 	size := 0
 	for i, e := range *entries {
-		lines[i] = strconv.FormatUint(e.Dev, 10) + " " + strconv.FormatUint(e.Ino, 10) + " " + strings.Join(e.Caps.Names(), ",") + " " + e.Exe + "\n"
+		lines[i] = strconv.FormatUint(e.Dev, 10) + " " + strconv.FormatUint(e.Ino, 10) + " " + e.Caps.CSV() + " " + e.Exe + "\n"
 		size += len(lines[i])
 	}
 	drop := 0

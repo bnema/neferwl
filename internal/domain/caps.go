@@ -102,6 +102,9 @@ func LookupCap(name string) (Caps, bool) {
 	return 0, false
 }
 
+// CSV returns Names joined by commas, the form ParseCaps reads.
+func (c Caps) CSV() string { return strings.Join(c.Names(), ",") }
+
 // Names returns the names of the caps set in c, in the fixed display order.
 func (c Caps) Names() []string {
 	var names []string

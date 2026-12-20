@@ -3,7 +3,6 @@ package app
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/bnema/neferwl/internal/domain"
@@ -25,7 +24,7 @@ func selfExe(t *testing.T) string {
 
 // permissionLine grants caps to exe in the permissions file format.
 func permissionLine(exe string, caps domain.Caps) string {
-	return exe + " " + strings.Join(caps.Names(), ",") + "\n"
+	return exe + " " + caps.CSV() + "\n"
 }
 
 // writePermissions writes content as a permissions file owned by the test's
