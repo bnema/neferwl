@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/bnema/neferwl/internal/domain"
@@ -65,11 +66,67 @@ func TestDenialJournalBounded(t *testing.T) {
 	}
 }
 
+// A new journal removes a file a previous session left; a failed write
+// keeps the denial pending, so the same denial is written once it can be.
+func TestDenialJournalStaleAndRetry(t *testing.T) {
+	dir := t.TempDir()
+	path := DenialsPath(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("1 2 keyboard /usr/bin/old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := NewDenialJournal(path)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("stale journal kept: %v", err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	d := domain.PermissionDenial{Exe: "/usr/bin/a", Dev: 1, Ino: 2, Cap: domain.CapKeyboard}
+	if err := j.Record(d); err == nil && os.Geteuid() != 0 {
+		t.Fatal("write into a read-only directory succeeded")
+	}
+	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Record(d); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadDenials(path); err != nil || len(got) != 1 {
+		t.Fatalf("retried denial: %v, %v", got, err)
+	}
+}
+
+// Long paths: the journal drops its oldest programs to stay within the
+// size the reader accepts, and the reader refuses a larger file.
+func TestDenialJournalSizeBound(t *testing.T) {
+	path := DenialsPath(t.TempDir())
+	j := NewDenialJournal(path)
+	long := "/usr/" + strings.Repeat("x", 4000)
+	for i := range 20 {
+		if err := j.Record(domain.PermissionDenial{Exe: long + strconv.Itoa(i), Dev: 1, Ino: uint64(i + 1), Cap: domain.CapRead}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ReadDenials(path)
+	if err != nil || len(got) == 0 || len(got) >= 20 || got[len(got)-1].Exe != long+"19" {
+		t.Fatalf("read %d entries, %v", len(got), err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat("1 2 read /a\n", maxDenialsSize)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadDenials(path); err == nil {
+		t.Fatal("oversized file read")
+	}
+}
+
 // Malformed lines are skipped and a symlink is refused.
 func TestReadDenialsUntrusted(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "denied")
-	content := "1 2 keyboard /usr/bin/a\nbad line\n1 x read /b\n1 2 bogus /c\n1 2 read relative\n3 4 input /usr/bin/d\n"
+	content := "1 2 keyboard /usr/bin/a\nbad line\n1 x read /b\n1 2 bogus /c\n1 2 read relative\n1 2 read /usr/bin/\u202ex\n3 4 input /usr/bin/d\n5 6 read /usr/bin/partial"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}

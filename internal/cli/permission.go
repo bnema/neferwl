@@ -38,9 +38,11 @@ type privilege interface {
 	ExeOwner() uint32
 	// Getenv reads the process environment.
 	Getenv(key string) string
-	// Interactive reports whether stdin is a terminal a person answers.
+	// Interactive reports whether a person reads the questions and answers
+	// them: stdin and stdout are terminals.
 	Interactive() bool
-	// Sudo runs args through sudo, attached to the terminal.
+	// Sudo runs args through a sudo only root can replace, attached to the
+	// terminal. args[0] must be such a program too.
 	Sudo(args []string) error
 }
 
@@ -53,10 +55,19 @@ func (osPrivilege) ExeOwner() uint32  { return 0 }
 
 func (osPrivilege) Getenv(key string) string { return os.Getenv(key) }
 
-func (osPrivilege) Interactive() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+func (osPrivilege) Interactive() bool {
+	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+}
 
 func (osPrivilege) Sudo(args []string) error {
-	cmd := exec.Command("sudo", args...)
+	if len(args) == 0 || !permissions.TrustedHelper(args[0]) {
+		return errors.New("no trusted neferwl to run as root: install the package (/usr/bin/neferwl)")
+	}
+	sudo := "/usr/bin/sudo"
+	if !permissions.TrustedHelper(sudo) {
+		return errors.New("no trusted sudo at /usr/bin/sudo")
+	}
+	cmd := exec.Command(sudo, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }

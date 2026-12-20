@@ -80,3 +80,77 @@ func ExeTrustOwnedBy(path string, owner uint32) (Trust, string) {
 	}
 	return TrustTrusted, ""
 }
+
+// CanonicalTrust is ExeTrustOwnedBy for a path that must be its own
+// canonical file: a path through a symlink is unverifiable, since the link
+// itself could be replaced after a grant.
+func CanonicalTrust(path string, owner uint32) (Trust, string) {
+	if resolved, err := filepath.EvalSymlinks(path); err != nil || resolved != path {
+		return TrustUnverifiable, "the path is not its canonical file (a symbolic link or missing)"
+	}
+	return ExeTrustOwnedBy(path, owner)
+}
+
+// TrustedHelper reports whether path is a root-owned executable that only
+// root can replace: every component, including symlinks and their target
+// chains. Linux symlink permission bits are not meaningful; ownership and
+// the containing directory's permissions protect the link itself.
+func TrustedHelper(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	dir := "/"
+	info, err := os.Lstat(dir)
+	if err != nil || !rootOwned(info) || info.Mode().Perm()&0o022 != 0 {
+		return false
+	}
+	parts := strings.Split(path[1:], "/")
+	links := 0
+	for len(parts) != 0 {
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+		next := filepath.Join(dir, part)
+		info, err := os.Lstat(next)
+		if err != nil || !rootOwned(info) {
+			return false
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			links++
+			if links > 40 {
+				return false
+			}
+			target, err := os.Readlink(next)
+			if err != nil {
+				return false
+			}
+			if filepath.IsAbs(target) {
+				dir = "/"
+			}
+			parts = append(strings.Split(target, "/"), parts...)
+			continue
+		}
+		if info.Mode().Perm()&0o022 != 0 {
+			return false
+		}
+		if len(parts) == 0 {
+			return info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+		}
+		if !info.IsDir() {
+			return false
+		}
+		dir = next
+	}
+	return false
+}
+
+func rootOwned(info fs.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == 0
+}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,6 +12,10 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/permissions"
 	"github.com/bnema/neferwl/internal/domain"
 )
+
+// neferwlBin is the trusted neferwl that sudo runs to grant: never the
+// running binary, which may sit in a user-writable directory.
+const neferwlBin = "/usr/bin/neferwl"
 
 // deniedProgram is a refused program still refused under the current policy.
 type deniedProgram struct {
@@ -55,9 +58,12 @@ func (p permCmd) denied(argv []string) error {
 		_, err := fmt.Fprintln(p.env.Stdout, "no denied program waits for a permission")
 		return err
 	}
+	if _, err := fmt.Fprintln(p.env.Stdout, "Programs the desktop refused (this list is written by your session; check each one):"); err != nil {
+		return err
+	}
 	for i, d := range progs {
 		caps := d.grantable | d.manual
-		if _, err := fmt.Fprintf(p.env.Stdout, "%d. %s (%s): %s\n", i+1, displayPath(filepath.Base(d.Exe)), displayPath(d.Exe), strings.Join(caps.Names(), ",")); err != nil {
+		if _, err := fmt.Fprintf(p.env.Stdout, "%d. %s (%s): %s\n", i+1, filepath.Base(d.Exe), d.Exe, strings.Join(caps.Names(), ",")); err != nil {
 			return err
 		}
 		if d.warning != "" {
@@ -66,7 +72,8 @@ func (p permCmd) denied(argv []string) error {
 			}
 		}
 		if d.manual != 0 {
-			if _, err := fmt.Fprintf(p.env.Stdout, "   %s is granted only by hand: sudo neferwl permission add -- %s %s\n", strings.Join(d.manual.Names(), ","), shellJoin([]string{d.Exe}), manualCaps(d.manual)); err != nil {
+			cmd := "sudo " + shellJoin(grantArgs(*file, "", []deniedProgram{{Denial: d.Denial, grantable: d.manual}}, manualCaps))
+			if _, err := fmt.Fprintf(p.env.Stdout, "   %s is granted only by hand: %s\n", strings.Join(d.manual.Names(), ","), cmd); err != nil {
 				return err
 			}
 		}
@@ -95,12 +102,19 @@ func (p permCmd) stillDenied(recorded []permissions.Denial, pol *permissions.Pol
 		}
 		prog := deniedProgram{Denial: d, grantable: missing &^ (domain.CapInput | domain.CapAdmin), manual: missing & (domain.CapInput | domain.CapAdmin)}
 		prog.Caps = missing
-		if trust, msg := permissions.ExeTrustOwnedBy(d.Exe, p.priv.ExeOwner()); trust != permissions.TrustTrusted {
-			prog.warning = msg
-		}
+		prog.warning = p.unsafe(d.Exe)
 		out = append(out, prog)
 	}
 	return out
+}
+
+// unsafe says why granting exe is unsafe, or "" when only root can replace
+// it and the path is its canonical file.
+func (p permCmd) unsafe(exe string) string {
+	if trust, msg := permissions.CanonicalTrust(exe, p.priv.ExeOwner()); trust != permissions.TrustTrusted {
+		return msg
+	}
+	return ""
 }
 
 // manualCaps is the caps argument that grants c by hand: input needs admin.
@@ -111,11 +125,34 @@ func manualCaps(c domain.Caps) string {
 	return strings.Join(c.Names(), ",")
 }
 
+// grantableCaps is the caps argument for buttons and answers.
+func grantableCaps(c domain.Caps) string { return strings.Join(c.Names(), ",") }
+
+// grantArgs is the privileged permission add for progs, each pinned to the
+// file identity that was refused; caps formats each program's caps.
+func grantArgs(file, dur string, progs []deniedProgram, caps func(domain.Caps) string) []string {
+	args := []string{neferwlBin, "permission", "add"}
+	if file != permissions.DefaultPath {
+		args = append(args, "--file", file)
+	}
+	if dur != "" {
+		args = append(args, "--for", dur)
+	}
+	for _, d := range progs {
+		args = append(args, "--expect-id", strconv.FormatUint(d.Dev, 10)+":"+strconv.FormatUint(d.Ino, 10))
+	}
+	args = append(args, "--")
+	for _, d := range progs {
+		args = append(args, d.Exe, caps(d.grantable))
+	}
+	return args
+}
+
 // durations are the answers that grant, and their --for value.
 var durations = map[string]string{"a": "", "always": "", "1": "1h", "1h": "1h", "24": "24h", "24h": "24h"}
 
 // offer asks how to grant progs, at once or one by one, and grants the
-// accepted ones in a single sudo call.
+// accepted ones with one sudo call per duration.
 func (p permCmd) offer(progs []deniedProgram, file string) error {
 	in := bufio.NewReader(p.env.Stdin)
 	var safe []deniedProgram
@@ -125,12 +162,13 @@ func (p permCmd) offer(progs []deniedProgram, file string) error {
 		}
 	}
 	accepted := map[string][]deniedProgram{}
-	all := "Allow all"
-	if len(safe) < len(progs) {
-		all = "Allow the " + strconv.Itoa(len(safe)) + " without warning"
-	}
 	if len(safe) > 0 {
-		answer, err := p.ask(in, all+"? [a]lways, [1]h, [24]h, [c]hoose one by one, [N]o: ")
+		names := make([]string, len(safe))
+		for i, d := range safe {
+			names[i] = d.Exe + " " + grantableCaps(d.grantable)
+		}
+		question := "Allow all of:\n  " + strings.Join(names, "\n  ") + "\n? [a]lways, [1]h, [24]h, [c]hoose one by one, [N]o: "
+		answer, err := p.ask(in, question)
 		if err != nil {
 			return err
 		}
@@ -146,7 +184,7 @@ func (p permCmd) offer(progs []deniedProgram, file string) error {
 		if d.grantable == 0 {
 			continue
 		}
-		answer, err := p.ask(in, fmt.Sprintf("Allow %s %s? [a]lways, [1]h, [24]h, [N]o: ", displayPath(d.Exe), strings.Join(d.grantable.Names(), ",")))
+		answer, err := p.ask(in, fmt.Sprintf("Allow %s %s? [a]lways, [1]h, [24]h, [N]o: ", d.Exe, grantableCaps(d.grantable)))
 		if err != nil {
 			return err
 		}
@@ -157,46 +195,43 @@ func (p permCmd) offer(progs []deniedProgram, file string) error {
 	return p.grantDenied(accepted, file)
 }
 
-// ask prints question and reads a lowercase answer; end of input is no.
+// ask prints question and reads a lowercase answer. Only a complete line
+// answers: end of input is no.
 func (p permCmd) ask(in *bufio.Reader, question string) (string, error) {
 	if _, err := fmt.Fprint(p.env.Stdout, question); err != nil {
 		return "", err
 	}
 	line, err := in.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) {
+		return "", nil
+	}
+	if err != nil {
 		return "", err
 	}
 	return strings.ToLower(strings.TrimSpace(line)), nil
 }
 
-// grantDenied grants the accepted programs, one sudo call per duration, each
-// pinned to the file identity that was refused.
+// grantDenied grants the accepted programs, one sudo call per duration. Each
+// program is checked again right before: same file, still safe if it was.
 func (p permCmd) grantDenied(accepted map[string][]deniedProgram, file string) error {
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
 	for _, dur := range []string{"", "1h", "24h"} {
-		progs := accepted[dur]
+		var progs []deniedProgram
+		for _, d := range accepted[dur] {
+			if dev, ino, err := fileID(d.Exe); err != nil || dev != d.Dev || ino != d.Ino {
+				p.warn("%s changed since it was listed; not granted", d.Exe)
+				continue
+			}
+			if d.warning == "" && p.unsafe(d.Exe) != "" {
+				p.warn("%s became replaceable since it was listed; not granted", d.Exe)
+				continue
+			}
+			progs = append(progs, d)
+		}
 		if len(progs) == 0 {
 			continue
 		}
-		args := []string{self, "permission", "add"}
-		if file != permissions.DefaultPath {
-			args = append(args, "--file", file)
-		}
-		if dur != "" {
-			args = append(args, "--for", dur)
-		}
-		for _, d := range progs {
-			args = append(args, "--expect-id", strconv.FormatUint(d.Dev, 10)+":"+strconv.FormatUint(d.Ino, 10))
-		}
-		args = append(args, "--")
-		for _, d := range progs {
-			args = append(args, d.Exe, strings.Join(d.grantable.Names(), ","))
-		}
-		if err := p.priv.Sudo(args); err != nil {
-			return fmt.Errorf("grant failed: %w", err)
+		if err := p.priv.Sudo(grantArgs(file, dur, progs, grantableCaps)); err != nil {
+			return fmt.Errorf("grant failed (earlier durations, if any, were granted): %w", err)
 		}
 	}
 	return nil

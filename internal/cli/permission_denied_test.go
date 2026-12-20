@@ -84,7 +84,7 @@ func TestPermissionDeniedList(t *testing.T) {
 	from, _ := deniedFixture(t, domain.CapKeyboard, exes...)
 	path := permFile(t, exes[1]+" keyboard\n", 0o644)
 	code, out, errOut := runDenied(t, trustedUser(t, false), "", "--file", path, "--from", from)
-	if code != 0 || errOut != "" || out != "1. true ("+exes[0]+"): keyboard\n" {
+	if code != 0 || errOut != "" || !strings.HasSuffix(out, "\n1. true ("+exes[0]+"): keyboard\n") || strings.Contains(out, "Allow") {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	empty := filepath.Join(t.TempDir(), "denied")
@@ -106,11 +106,10 @@ func TestPermissionDeniedAllowAll(t *testing.T) {
 		return nil
 	})
 	code, out, errOut := runDenied(t, priv, "1\n", "--file", path, "--from", from)
-	if code != 0 || !strings.Contains(out, "Allow all?") {
+	if code != 0 || !strings.Contains(out, "Allow all of:\n  "+exes[0]+" clipboard\n  "+exes[1]+" clipboard\n?") {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
 	}
-	self, _ := os.Executable()
-	want := []string{self, "permission", "add", "--file", path, "--for", "1h", "--expect-id", ids[0], "--expect-id", ids[1], "--", exes[0], "clipboard", exes[1], "clipboard"}
+	want := []string{neferwlBin, "permission", "add", "--file", path, "--for", "1h", "--expect-id", ids[0], "--expect-id", ids[1], "--", exes[0], "clipboard", exes[1], "clipboard"}
 	if len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Fatalf("sudo %q, want %q", got, want)
 	}
@@ -132,8 +131,7 @@ func TestPermissionDeniedOneByOne(t *testing.T) {
 	if code != 0 || strings.Count(out, "Allow "+exes[0]) != 1 {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
 	}
-	self, _ := os.Executable()
-	want := []string{self, "permission", "add", "--file", path, "--expect-id", ids[1], "--", exes[1], "keyboard"}
+	want := []string{neferwlBin, "permission", "add", "--file", path, "--expect-id", ids[1], "--", exes[1], "keyboard"}
 	if len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Fatalf("sudo %q, want %q", got, want)
 	}
@@ -150,14 +148,33 @@ func TestPermissionDeniedOneByOne(t *testing.T) {
 	}
 }
 
+// A path through a symlink is never safe to grant, even to a root-owned
+// file: the link (or a link in its directories) could be replaced after.
+func TestPermissionDeniedSymlinkUnsafe(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "true")
+	if err := os.Symlink("/usr/bin/true", link); err != nil {
+		t.Fatal(err)
+	}
+	for _, exe := range []string{link, "/bin/true"} {
+		from, _ := deniedFixture(t, domain.CapKeyboard, exe)
+		path := permFile(t, "", 0o644)
+		// End of input: no grant, and no "allow all" offered.
+		code, out, _ := runDenied(t, trustedUser(t, true), "a", "--file", path, "--from", from)
+		if code != 0 || strings.Contains(out, "Allow all") || !strings.Contains(out, "warning: the path is not its canonical file") {
+			t.Fatalf("%s: code %d, stdout %q", exe, code, out)
+		}
+	}
+}
+
 // input and admin are never granted from the list: the command to type is
 // shown instead.
 func TestPermissionDeniedManualCaps(t *testing.T) {
 	exes := rootExes[:1]
-	from, _ := deniedFixture(t, domain.CapInput, exes...)
+	from, ids := deniedFixture(t, domain.CapInput, exes...)
 	path := permFile(t, "", 0o644)
 	code, out, _ := runDenied(t, trustedUser(t, true), "", "--file", path, "--from", from)
-	if code != 0 || !strings.Contains(out, "input is granted only by hand: sudo neferwl permission add -- "+exes[0]+" input,admin") || strings.Contains(out, "Allow") {
-		t.Fatalf("code %d, stdout %q", code, out)
+	want := "input is granted only by hand: sudo " + neferwlBin + " permission add --file " + path + " --expect-id " + ids[0] + " -- " + exes[0] + " input,admin"
+	if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "Allow") {
+		t.Fatalf("code %d, stdout %q, want %q", code, out, want)
 	}
 }

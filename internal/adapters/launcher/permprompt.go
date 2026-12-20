@@ -75,68 +75,8 @@ func (execRunner) Resolve(name string) (string, error) {
 	return "", fs.ErrNotExist
 }
 
-// trustedHelper checks every component, including symlinks and their target
-// chains. Linux symlink permission bits are not meaningful; ownership and
-// the containing directory's permissions protect the link itself.
-func trustedHelper(path string) bool {
-	if !filepath.IsAbs(path) {
-		return false
-	}
-	dir := "/"
-	info, err := os.Lstat(dir)
-	if err != nil || !rootOwned(info) || info.Mode().Perm()&0o022 != 0 {
-		return false
-	}
-	parts := strings.Split(path[1:], "/")
-	links := 0
-	for len(parts) != 0 {
-		part := parts[0]
-		parts = parts[1:]
-		switch part {
-		case "", ".":
-			continue
-		case "..":
-			dir = filepath.Dir(dir)
-			continue
-		}
-		next := filepath.Join(dir, part)
-		info, err := os.Lstat(next)
-		if err != nil || !rootOwned(info) {
-			return false
-		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			links++
-			if links > 40 {
-				return false
-			}
-			target, err := os.Readlink(next)
-			if err != nil {
-				return false
-			}
-			if filepath.IsAbs(target) {
-				dir = "/"
-			}
-			parts = append(strings.Split(target, "/"), parts...)
-			continue
-		}
-		if info.Mode().Perm()&0o022 != 0 {
-			return false
-		}
-		if len(parts) == 0 {
-			return info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
-		}
-		if !info.IsDir() {
-			return false
-		}
-		dir = next
-	}
-	return false
-}
-
-func rootOwned(info fs.FileInfo) bool {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && st.Uid == 0
-}
+// trustedHelper is permissions.TrustedHelper.
+func trustedHelper(path string) bool { return permissions.TrustedHelper(path) }
 
 func (execRunner) Run(ctx context.Context, path string, args, env []string, stdout io.Writer) (int, error) {
 	if !filepath.IsAbs(path) {

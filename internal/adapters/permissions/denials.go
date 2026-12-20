@@ -1,8 +1,6 @@
 package permissions
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"
@@ -23,7 +23,8 @@ const DenialsName = "denied"
 // maxDenials bounds the programs a denials file lists; the oldest go first.
 const maxDenials = 64
 
-// maxDenialsSize bounds what ReadDenials reads.
+// maxDenialsSize bounds the file: the journal drops its oldest programs to
+// fit, and ReadDenials refuses a larger one.
 const maxDenialsSize = 64 << 10
 
 // DenialsPath is the denials file of the desktop session under runtimeDir.
@@ -46,29 +47,65 @@ type DenialJournal struct {
 	entries []Denial // oldest first
 }
 
-// NewDenialJournal starts an empty journal at path; the file is written at
-// the first denial.
-func NewDenialJournal(path string) *DenialJournal { return &DenialJournal{path: path} }
+// NewDenialJournal starts an empty journal at path and removes the file a
+// previous session may have left. The file is written at the first denial.
+func NewDenialJournal(path string) *DenialJournal {
+	j := &DenialJournal{path: path}
+	_ = j.Remove() // a missing file is fine; a stuck one fails the next write
+	return j
+}
 
 // Record adds d to the journal and rewrites the file when it gains a program
-// or a cap. A denial without executable identity is not recorded.
+// or a cap. A denial without executable identity, or whose path cannot be
+// shown safely, is not recorded. A failed write keeps the journal as it was,
+// so the same denial is tried again.
 func (j *DenialJournal) Record(d domain.PermissionDenial) error {
-	if d.Dev == 0 && d.Ino == 0 || ValidExe(d.Exe) != nil || d.Cap == 0 {
+	if d.Dev == 0 && d.Ino == 0 || !DisplayableExe(d.Exe) || d.Cap == 0 {
 		return nil
 	}
 	i := slices.IndexFunc(j.entries, func(e Denial) bool { return e.Exe == d.Exe && e.Dev == d.Dev && e.Ino == d.Ino })
-	switch {
-	case i >= 0 && j.entries[i].Caps&d.Cap == d.Cap:
+	if i >= 0 && j.entries[i].Caps&d.Cap == d.Cap {
 		return nil
-	case i >= 0:
-		j.entries[i].Caps |= d.Cap
-	default:
-		if len(j.entries) == maxDenials {
-			j.entries = slices.Delete(j.entries, 0, 1)
-		}
-		j.entries = append(j.entries, Denial{Exe: d.Exe, Dev: d.Dev, Ino: d.Ino, Caps: d.Cap})
 	}
-	return j.write()
+	next := slices.Clone(j.entries)
+	if i >= 0 {
+		next[i].Caps |= d.Cap
+	} else {
+		next = append(next, Denial{Exe: d.Exe, Dev: d.Dev, Ino: d.Ino, Caps: d.Cap})
+	}
+	data := encodeDenials(&next)
+	if err := j.write(data); err != nil {
+		return err
+	}
+	j.entries = next
+	return nil
+}
+
+// encodeDenials serialises entries, first dropping the oldest until they fit
+// maxDenials and maxDenialsSize.
+func encodeDenials(entries *[]Denial) []byte {
+	lines := make([]string, len(*entries))
+	size := 0
+	for i, e := range *entries {
+		lines[i] = strconv.FormatUint(e.Dev, 10) + " " + strconv.FormatUint(e.Ino, 10) + " " + strings.Join(e.Caps.Names(), ",") + " " + e.Exe + "\n"
+		size += len(lines[i])
+	}
+	drop := 0
+	for len(lines)-drop > maxDenials || size > maxDenialsSize {
+		size -= len(lines[drop])
+		drop++
+	}
+	*entries = (*entries)[drop:]
+	return []byte(strings.Join(lines[drop:], ""))
+}
+
+// DisplayableExe reports whether exe is a clean absolute path that shows in a
+// terminal or notification as it is: valid UTF-8 without control, format,
+// bidirectional or separator characters.
+func DisplayableExe(exe string) bool {
+	return ValidExe(exe) == nil && utf8.ValidString(exe) && !strings.ContainsFunc(exe, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Bidi_Control, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+	})
 }
 
 // Remove deletes the journal file.
@@ -79,12 +116,8 @@ func (j *DenialJournal) Remove() error {
 	return nil
 }
 
-// write replaces the file atomically, readable by its owner only.
-func (j *DenialJournal) write() error {
-	var b bytes.Buffer
-	for _, e := range j.entries {
-		fmt.Fprintf(&b, "%d %d %s %s\n", e.Dev, e.Ino, strings.Join(e.Caps.Names(), ","), e.Exe)
-	}
+// write replaces the file with data atomically, readable by its owner only.
+func (j *DenialJournal) write(data []byte) error {
 	dir := filepath.Dir(j.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -94,7 +127,7 @@ func (j *DenialJournal) write() error {
 		return err
 	}
 	tmp := f.Name()
-	_, werr := f.Write(b.Bytes())
+	_, werr := f.Write(data)
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
@@ -107,8 +140,9 @@ func (j *DenialJournal) write() error {
 	return werr
 }
 
-// ReadDenials reads a denials file. It does not follow a symlink, reads at
-// most 64 KiB and skips malformed lines; a missing file lists nothing.
+// ReadDenials reads a denials file. It does not follow a symlink, refuses a
+// file over 64 KiB and skips malformed lines and paths unsafe to show; a
+// missing file lists nothing.
 func ReadDenials(path string) ([]Denial, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, os.ErrNotExist) {
@@ -123,14 +157,23 @@ func ReadDenials(path string) ([]Denial, error) {
 	} else if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s: not a regular file", path)
 	}
+	data, err := io.ReadAll(io.LimitReader(f, maxDenialsSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxDenialsSize {
+		return nil, fmt.Errorf("%s: larger than %d bytes", path, maxDenialsSize)
+	}
 	var out []Denial
-	sc := bufio.NewScanner(io.LimitReader(f, maxDenialsSize))
-	for sc.Scan() && len(out) < maxDenials {
-		if d, ok := parseDenial(sc.Text()); ok {
+	for line := range strings.Lines(string(data)) {
+		if len(out) == maxDenials {
+			break
+		}
+		if d, ok := parseDenial(strings.TrimSuffix(line, "\n")); ok && strings.HasSuffix(line, "\n") {
 			out = append(out, d)
 		}
 	}
-	return out, sc.Err()
+	return out, nil
 }
 
 // parseDenial parses "DEV INO CAPS EXE"; EXE may hold spaces.
@@ -142,7 +185,7 @@ func parseDenial(line string) (Denial, bool) {
 	dev, err1 := strconv.ParseUint(fields[0], 10, 64)
 	ino, err2 := strconv.ParseUint(fields[1], 10, 64)
 	caps, err3 := parseCapList(fields[2])
-	if err1 != nil || err2 != nil || err3 != nil || ValidExe(fields[3]) != nil {
+	if err1 != nil || err2 != nil || err3 != nil || !DisplayableExe(fields[3]) {
 		return Denial{}, false
 	}
 	return Denial{Exe: fields[3], Dev: dev, Ino: ino, Caps: caps}, true

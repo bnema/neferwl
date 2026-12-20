@@ -195,13 +195,16 @@ sudo neferwl permission add --for 1h -- /usr/bin/wtype keyboard
 To see what the desktop refused, run `neferwl permission denied` as your
 user, without `sudo`. It lists the programs refused since the session
 started and still refused, with their missing caps, including those whose
-notification was missed. In a terminal it then offers to allow them all, for
-an hour, a day or always, or to choose one by one, and grants the accepted
-ones with one `sudo neferwl permission add --expect-id …` call. Programs
-your user can replace are left out of "allow all" and offered one by one
-with a warning. `input` and `admin` show the command to type instead. The
-session keeps the list in `$XDG_RUNTIME_DIR/neferwl/denied` (mode 0600,
-at most 64 programs) and removes it when it stops.
+notification was missed. In a terminal it then shows exactly what "allow
+all" grants and offers it for an hour, a day or always, or to choose one by
+one. It grants the accepted ones with `sudo /usr/bin/neferwl permission add
+--expect-id …`, one call per duration, after checking each file again.
+Programs your user can replace, and paths through a symbolic link, are left
+out of "allow all" and offered one by one with a warning. `input` and
+`admin` show the command to type instead. The session keeps the list in
+`$XDG_RUNTIME_DIR/neferwl/denied` (mode 0600, at most 64 programs and
+64 KiB) and removes it when it starts and stops. Any program running as
+your user can write that file, so read the list before you allow it.
 
 An object refused at creation waits, silent, instead of failing: virtual
 keyboards and pointers, clipboard managers, window and workspace lists,
