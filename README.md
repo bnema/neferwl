@@ -4,12 +4,15 @@ A Vulkan-based tiling Wayland compositor written in Go without cgo.
 
 ## Features
 
+- [Secure by default](docs/permissions.md): programs cannot capture the screen,
+  read the clipboard, type, or control windows until you allow them. A
+  notification asks the first time; grants are tied to the executable file.
 - Column-based tiling, tabbed groups, floating windows and per-output layouts.
 - Live workspace overview and a stash for windows set aside from the layout.
 - Direct scanout, variable refresh rate (VRR), explicit sync and HDR.
 - [Hidden windows](docs/performance.md#window-visibility) idle at 1 FPS unless captured.
 - [X11 applications via Xwayland and desktop integration](docs/desktop.md).
-- [Screen, workspace and window capture](docs/capture.md) with per-executable permissions.
+- [Screen, workspace and window capture](docs/capture.md).
 - [Virtual outputs and headless sessions](docs/server.md).
 - [Command-line control](docs/control.md) for querying state, sending input and taking screenshots.
 
@@ -67,6 +70,9 @@ Use `cmd+Left` and `cmd+Right` to switch between columns.
 | `cmd+Shift+S` | Move a window into or out of the stash |
 | `cmd+Shift+F` | Toggle fullscreen |
 | `Ctrl+Alt+Backspace` | Quit NeferWL |
+
+On first launch, bars, clipboard managers or screenshot tools may be blocked.
+Allow them from the notification, or later with `neferwl permission denied`.
 
 ## Configuration
 
