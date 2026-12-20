@@ -37,7 +37,7 @@ type Channels struct {
 	Spawn      chan<- domain.SpawnRequest
 	Scenes     chan []domain.Scene
 	// UserInput optionally receives rate-limited non-control input signals.
-	UserInput chan<- domain.UserInput
+	UserInput *ports.UserInputMailbox
 	// Layouts, when set, receives the output layout whenever it changes,
 	// latest first (capacity 1, drained like Scenes). Input and cursors use it.
 	Layouts chan domain.Layout

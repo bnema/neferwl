@@ -167,8 +167,7 @@ func assembleSession(ctx context.Context, opts Options) (s *session, err error) 
 	s.p = newPipes(s.plan.PersistScales, opts.Config.Hint.Enable)
 	if s.plan.Control {
 		s.p.events = make(chan domain.StateEvent, 1)
-		// Allow one signal from each source before the hub drains the channel.
-		s.p.userInput = make(chan domain.UserInput, 2)
+		s.p.userInput = ports.NewUserInputMailbox()
 	}
 	if s.plan.Control {
 		s.p.control = make(chan ports.ControlRequest, 32)

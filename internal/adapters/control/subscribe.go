@@ -19,8 +19,8 @@ import (
 // maxSubscribers is how many state subscriptions a server serves at once.
 const maxSubscribers = 8
 
-// streamEventKinds lists the base kinds followed by optional input.
-var streamEventKinds = [...]string{"state", "locked", "end", "input"}
+// streamEventKinds lists base kinds followed by optional input and its tagging capability.
+var streamEventKinds = [...]string{"state", "locked", "end", "input", "input-virtual"}
 
 // errSubscribersBusy refuses a subscription beyond maxSubscribers.
 var errSubscribersBusy = errors.New("too many subscribers")
@@ -121,7 +121,7 @@ func newHub(ids *workspaceid.IDs, security ports.SessionSecurity, timeout time.D
 }
 
 // run feeds the hub from the core's events until ctx ends.
-func (h *hub) run(ctx context.Context, events <-chan domain.StateEvent, input <-chan domain.UserInput) {
+func (h *hub) run(ctx context.Context, events <-chan domain.StateEvent, input *ports.UserInputMailbox) {
 	for {
 		select {
 		case ev, ok := <-events:
@@ -130,12 +130,10 @@ func (h *hub) run(ctx context.Context, events <-chan domain.StateEvent, input <-
 				continue
 			}
 			h.publish(ev)
-		case ev, ok := <-input:
-			if !ok {
-				input = nil
-				continue
+		case <-input.Wake():
+			if pending := input.Take(); pending != 0 {
+				h.input(pending)
 			}
-			h.input(ev)
 		case <-ctx.Done():
 			return
 		}
@@ -166,11 +164,8 @@ func (h *hub) input(ev domain.UserInput) {
 	}
 	for s := range h.subs {
 		s.mu.Lock()
-		if ev.Virtual {
-			s.pendingVirtual = true
-		} else {
-			s.pendingInput = true
-		}
+		s.pendingInput = s.pendingInput || ev&domain.PhysicalInput != 0
+		s.pendingVirtual = s.pendingVirtual || ev&domain.VirtualInput != 0
 		s.mu.Unlock()
 		s.notify()
 	}

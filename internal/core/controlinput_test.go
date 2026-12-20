@@ -1,6 +1,7 @@
 package core
 
 import (
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,16 +27,16 @@ func TestUserInputSignal(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		run  func(t *testing.T, r userInputRig)
-		want []bool
+		want []domain.UserInput
 	}{
-		{"native", func(t *testing.T, r userInputRig) { input(t, r, ev) }, []bool{false}},
+		{"native", func(t *testing.T, r userInputRig) { input(t, r, ev) }, []domain.UserInput{domain.PhysicalInput}},
 		{"burst", func(t *testing.T, r userInputRig) {
 			input(t, r, ev)
 			r.advance(ports.ActivityInterval - time.Millisecond)
 			input(t, r, ev) // Within the interval: coalesced.
 			r.advance(time.Millisecond)
 			input(t, r, ev)
-		}, []bool{false, false}},
+		}, []domain.UserInput{domain.PhysicalInput, domain.PhysicalInput}},
 		{"virtual pointer burst and native", func(t *testing.T, r userInputRig) {
 			for range 3 {
 				if err := r.c.virtualPointer(t.Context(), ports.VirtualPointerInput{Event: ev}); err != nil {
@@ -49,7 +50,7 @@ func TestUserInputSignal(t *testing.T) {
 				t.Fatal(err)
 			}
 			input(t, r, ev) // The physical source is still within its own interval.
-		}, []bool{true, false, true}},
+		}, []domain.UserInput{domain.VirtualInput, domain.PhysicalInput, domain.VirtualInput}},
 		{"control inject", func(t *testing.T, r userInputRig) {
 			reply := make(chan ports.ControlReply, 1)
 			if err := r.c.controlInject(t.Context(), ports.ControlInject{Caps: domain.CapInput, Events: []ports.InputEvent{ev}, Reply: reply}); err != nil {
@@ -85,7 +86,7 @@ func TestUserInputSignal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				signals := make(chan domain.UserInput, 4)
+				signals := ports.NewUserInputMailbox()
 				var cfg domain.Config
 				cfg.Layout.MaxColumns = 2
 				cfg.Keyboard.CmdKey = "super"
@@ -93,14 +94,21 @@ func TestUserInputSignal(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				tc.run(t, userInputRig{c: c, advance: func(d time.Duration) { time.Sleep(d) }})
-				if got := len(signals); got != len(tc.want) {
-					t.Fatalf("got %d signals, want %d", got, len(tc.want))
-				}
-				for _, want := range tc.want {
-					if got := <-signals; got.Virtual != want {
-						t.Fatalf("virtual = %t, want %t", got.Virtual, want)
+				var got []domain.UserInput
+				drain := func() {
+					select {
+					case <-signals.Wake():
+						got = append(got, signals.Take())
+					default:
 					}
+				}
+				tc.run(t, userInputRig{c: c, advance: func(d time.Duration) {
+					drain()
+					time.Sleep(d)
+				}})
+				drain()
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("signals = %v, want %v", got, tc.want)
 				}
 			})
 		})
@@ -110,10 +118,10 @@ func TestUserInputSignal(t *testing.T) {
 func TestUserInputSignalAllocations(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		ch   chan domain.UserInput
+		ch   *ports.UserInputMailbox
 	}{
 		{"without channel", nil},
-		{"with channel", make(chan domain.UserInput, 1)},
+		{"with channel", ports.NewUserInputMailbox()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := Core{ch: Channels{UserInput: tc.ch}, opts: Options{Clock: testSystemClock()}}
@@ -127,7 +135,8 @@ func TestUserInputSignalAllocations(t *testing.T) {
 				}
 				if tc.ch != nil {
 					select {
-					case <-tc.ch:
+					case <-tc.ch.Wake():
+						tc.ch.Take()
 					default:
 						t.Fatal("missing signal")
 					}
@@ -145,19 +154,19 @@ func TestWaylandKeyAndTextInputSignals(t *testing.T) {
 		name   string
 		locked bool
 		event  ports.ClientEvent
-		want   *domain.UserInput
+		want   domain.UserInput
 	}{
-		{"virtual key", false, ports.VirtualKeyInput{}, &domain.UserInput{Virtual: true}},
-		{"input method commit", false, ports.InputMethodCommit{}, &domain.UserInput{}},
-		{"locked virtual key", true, ports.VirtualKeyInput{}, nil},
-		{"locked input method commit", true, ports.InputMethodCommit{}, nil},
+		{"virtual key", false, ports.VirtualKeyInput{}, domain.VirtualInput},
+		{"input method commit", false, ports.InputMethodCommit{}, domain.PhysicalInput},
+		{"locked virtual key", true, ports.VirtualKeyInput{}, 0},
+		{"locked input method commit", true, ports.InputMethodCommit{}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				security := portsmocks.NewMockSessionSecurity(t)
 				security.EXPECT().Snapshot().Return(domain.SecurityState{Protected: tc.locked})
 				client := make(chan ports.ClientEvent, 1)
-				signals := make(chan domain.UserInput, 1)
+				signals := ports.NewUserInputMailbox()
 				var cfg domain.Config
 				cfg.Layout.MaxColumns = 2
 				cfg.Keyboard.CmdKey = "super"
@@ -175,12 +184,12 @@ func TestWaylandKeyAndTextInputSignals(t *testing.T) {
 				default:
 				}
 				select {
-				case got := <-signals:
-					if tc.want == nil || got != *tc.want {
+				case <-signals.Wake():
+					if got := signals.Take(); got != tc.want {
 						t.Fatalf("signal = %+v, want %+v", got, tc.want)
 					}
 				default:
-					if tc.want != nil {
+					if tc.want != 0 {
 						t.Fatalf("missing signal %+v", tc.want)
 					}
 				}

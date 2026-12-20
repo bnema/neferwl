@@ -26,7 +26,7 @@ func (c *Core) inputEvent(ctx context.Context, ev ports.InputEvent, user bool) e
 		return nil
 	}
 	if user && !lifecycle {
-		c.signalUserInput(domain.UserInput{})
+		c.signalUserInput(domain.PhysicalInput)
 	}
 	return c.handleInput(ctx, ev)
 }
@@ -38,16 +38,13 @@ func (c *Core) signalUserInput(input domain.UserInput) {
 		return
 	}
 	last := &c.lastUserInput
-	if input.Virtual {
+	if input == domain.VirtualInput {
 		last = &c.lastVirtualInput
 	}
 	now := c.now()
 	if now.Sub(*last) < ports.ActivityInterval {
 		return
 	}
-	select {
-	case c.ch.UserInput <- input:
-		*last = now
-	default:
-	}
+	c.ch.UserInput.Offer(input)
+	*last = now
 }

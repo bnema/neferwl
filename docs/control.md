@@ -161,13 +161,15 @@ SOCK=$XDG_RUNTIME_DIR/neferwl/sessions/demo/control.sock
 
 The stream sends `{"event":"input"}` for physical input and text committed
 by an input method (not its preedit). Input from Wayland virtual keyboards and
-pointers is reported as `{"event":"input","virtual":true}`. Control-socket
-injection does not produce an input event, even when an input method grabs the
-injected keys and commits text for them. Pending input coalesces per source,
+pointers is reported as `{"event":"input","virtual":true}`. Commits while an
+input method holds a keyboard grab are not reported separately: they are
+attributed to the grabbed keys. Control-socket injection does not produce an
+input event, including when those keys are grabbed by an input method. Pending input coalesces per source,
 and subscribers receive none while locked or without `read`. Each source is
 limited to one signal per 100 ms. The event carries no key,
-text, button or pointer data. The `hello` reply lists supported stream kinds in
-`events`; check for `input` before relying on it.
+text, button or pointer data. Check for `input` in the `hello` reply's `events`
+list before relying on input events. Check for `input-virtual` before treating
+an input event without `virtual` as physical.
 
 A server holds 8 subscriptions at most (`busy`), and closes a subscriber
 it cannot write a line to within 2 s. See
@@ -267,7 +269,11 @@ terminal, slots, and the terminals of `terminal.auto-open`. A client without
 `admin` that closes a window or switches workspace never makes the compositor
 start one; the compositor skips it and does not queue it.
 
-`hello` returns the caller's caps and only the commands it may run. A request
+`hello` returns the caller's caps and only the commands it may run. Its `events`
+list advertises `state`, `locked`, and `end` when subscriptions are available,
+followed by `input` when input events are available and `input-virtual` when
+those events tag virtual input. `input-virtual` is not a separate event kind.
+A request
 beyond the caller's caps is refused with `forbidden`.
 
 On the desktop, `output add`, `output rm` and continuous shots

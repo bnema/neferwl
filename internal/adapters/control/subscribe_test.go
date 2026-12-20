@@ -303,7 +303,7 @@ func TestHubRunFeedsSubscribers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, ctx := hubRig(t, nil)
 		events := make(chan domain.StateEvent, 1)
-		input := make(chan domain.UserInput, 1)
+		input := ports.NewUserInputMailbox()
 		go h.run(ctx, events, input)
 		c, err := join(t, ctx, h, readCaps(t))
 		if err != nil {
@@ -313,9 +313,39 @@ func TestHubRunFeedsSubscribers(t *testing.T) {
 		if m := c.decode(t); string(m["rev"]) != "1" || string(m["reset"]) != "true" {
 			t.Fatalf("%v", m)
 		}
-		input <- domain.UserInput{Virtual: true}
+		input.Offer(domain.VirtualInput)
 		if got := c.line(t); got != `{"event":"input","virtual":true}`+"\n" {
 			t.Fatalf("input line = %q", got)
+		}
+	})
+}
+
+// A stalled hub cannot lose physical input behind a backlog of virtual input.
+func TestHubInputMailboxKeepsBothSources(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, ctx := hubRig(t, nil)
+		h.publish(rev(1))
+		c, err := join(t, ctx, h, readCaps(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.line(t) // Initial reset.
+		synctest.Wait()
+
+		input := ports.NewUserInputMailbox()
+		for range 100 {
+			input.Offer(domain.VirtualInput)
+		}
+		input.Offer(domain.PhysicalInput)
+		go h.run(ctx, nil, input)
+		for _, want := range []string{`{"event":"input"}`, `{"event":"input","virtual":true}`} {
+			if got := c.line(t); got != want+"\n" {
+				t.Fatalf("got %q, want %s", got, want)
+			}
+		}
+		h.publish(rev(2))
+		if got := c.decode(t); string(got["rev"]) != "2" {
+			t.Fatalf("expected state after one line per source: %v", got)
 		}
 	})
 }
@@ -442,12 +472,12 @@ func TestSubscribeSlotsFreedOnClose(t *testing.T) {
 
 func TestSubscribeForbiddenWithoutRead(t *testing.T) {
 	events := make(chan domain.StateEvent, 1)
-	r := newGrantsRigEvents(t, nil, events, make(chan domain.UserInput, 1))
+	r := newGrantsRigEvents(t, nil, events, ports.NewUserInputMailbox())
 	r.setExe(exeReader)
 	r.grant(exeReader, domain.CapAct)
 	r.forbidden(`{"id":1,"op":"subscribe"}`)
 	// Still in request mode.
-	if got := r.exchange(`{"id":2,"op":"hello"}`); string(got["ok"]) != "true" || string(got["events"]) != `["state","locked","end","input"]` {
+	if got := r.exchange(`{"id":2,"op":"hello"}`); string(got["ok"]) != "true" || string(got["events"]) != `["state","locked","end","input","input-virtual"]` {
 		t.Fatal(got)
 	}
 }
@@ -637,8 +667,8 @@ func TestHubInputCoalescesBeforeState(t *testing.T) {
 		h.publish(rev(1))
 		synctest.Wait() // Writer is blocked sending the initial reset.
 		for range 3 {
-			h.input(domain.UserInput{Virtual: true})
-			h.input(domain.UserInput{})
+			h.input(domain.VirtualInput)
+			h.input(domain.PhysicalInput)
 		}
 		h.publish(rev(2))
 		if m := c.decode(t); string(m["reset"]) != "true" {
@@ -667,19 +697,19 @@ func TestHubInputSuppressedByLock(t *testing.T) {
 		c.line(t)
 		h.publish(rev(2))
 		synctest.Wait() // Writer is blocked sending state, so input stays pending.
-		h.input(domain.UserInput{Virtual: true})
-		h.input(domain.UserInput{})
+		h.input(domain.VirtualInput)
+		h.input(domain.PhysicalInput)
 		h.publish(domain.StateEvent{Locked: true})
-		h.input(domain.UserInput{Virtual: true})
-		h.input(domain.UserInput{})
+		h.input(domain.VirtualInput)
+		h.input(domain.PhysicalInput)
 		if m := c.decode(t); string(m["rev"]) != "2" {
 			t.Fatalf("expected in-flight state: %v", m)
 		}
 		if m := c.decode(t); string(m["event"]) != `"locked"` {
 			t.Fatalf("expected lock, not input: %v", m)
 		}
-		h.input(domain.UserInput{Virtual: true})
-		h.input(domain.UserInput{})
+		h.input(domain.VirtualInput)
+		h.input(domain.PhysicalInput)
 		synctest.Wait()
 		h.publish(rev(3))
 		if m := c.decode(t); string(m["rev"]) != "3" || string(m["reset"]) != "true" {
@@ -704,8 +734,8 @@ func TestHubInputPendingAtUnlockResetDropped(t *testing.T) {
 		unlock := rev(2)
 		unlock.Reset = true
 		h.publish(unlock)
-		h.input(domain.UserInput{Virtual: true})
-		h.input(domain.UserInput{}) // Pending together with the unlock reset.
+		h.input(domain.VirtualInput)
+		h.input(domain.PhysicalInput) // Pending together with the unlock reset.
 		if got := c.line(t); got != `{"event":"locked"}`+"\n" {
 			t.Fatalf("%q", got)
 		}
@@ -732,8 +762,8 @@ func TestHubInputRequiresRead(t *testing.T) {
 		}
 		h.publish(rev(1))
 		c.line(t)
-		h.input(domain.UserInput{Virtual: true})
-		h.input(domain.UserInput{})
+		h.input(domain.VirtualInput)
+		h.input(domain.PhysicalInput)
 		if m := c.decode(t); string(m["event"]) != `"end"` || string(m["error"]) != `"forbidden"` {
 			t.Fatalf("expected forbidden end, not input: %v", m)
 		}
@@ -743,7 +773,7 @@ func TestHubInputRequiresRead(t *testing.T) {
 func TestHubInputWithoutSubscribersAllocations(t *testing.T) {
 	// The empty-hub path must not even consult security.
 	h := newHub(nil, portsmocks.NewMockSessionSecurity(t), 0)
-	if got := testing.AllocsPerRun(100, func() { h.input(domain.UserInput{}) }); got != 0 {
+	if got := testing.AllocsPerRun(100, func() { h.input(domain.PhysicalInput) }); got != 0 {
 		t.Fatalf("input without subscribers: %g allocations, want 0", got)
 	}
 }
@@ -762,8 +792,8 @@ func TestHubInputRechecksLiveGuard(t *testing.T) {
 		}
 		h.publish(rev(1))
 		synctest.Wait() // Keep the writer busy so input is checked after protection starts.
-		h.input(domain.UserInput{Virtual: true})
-		h.input(domain.UserInput{})
+		h.input(domain.VirtualInput)
+		h.input(domain.PhysicalInput)
 		protected = true
 		if m := c.decode(t); string(m["reset"]) != "true" {
 			t.Fatalf("expected in-flight reset: %v", m)
@@ -783,9 +813,9 @@ func TestHelloStreamEventKinds(t *testing.T) {
 		opts Options
 		want string
 	}{
-		{"state and input", Options{Events: make(chan domain.StateEvent, 1), UserInput: make(chan domain.UserInput, 1)}, `["state","locked","end","input"]`},
+		{"state and input", Options{Events: make(chan domain.StateEvent, 1), UserInput: ports.NewUserInputMailbox()}, `["state","locked","end","input","input-virtual"]`},
 		{"state only", Options{Events: make(chan domain.StateEvent, 1)}, `["state","locked","end"]`},
-		{"input without subscriptions", Options{UserInput: make(chan domain.UserInput, 1)}, `[]`},
+		{"input without subscriptions", Options{UserInput: ports.NewUserInputMailbox()}, `[]`},
 		{"neither", Options{}, `[]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

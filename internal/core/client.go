@@ -146,10 +146,10 @@ func (c *Core) clientEvent(ctx context.Context, ev ports.ClientEvent) (publish, 
 			return false, true
 		}
 	case ports.VirtualKeyInput:
-		c.signalUserInput(domain.UserInput{Virtual: true})
+		c.signalUserInput(domain.VirtualInput)
 		return false, false
 	case ports.InputMethodCommit:
-		c.signalUserInput(domain.UserInput{})
+		c.signalUserInput(domain.PhysicalInput)
 		return false, false
 	case ports.VirtualPointerInput:
 		if err := c.virtualPointer(ctx, v); err != nil && !errors.Is(err, errSecurityChanged) {
