@@ -68,8 +68,18 @@ func (w *Workspace) columnRectsAt(dst []Rect, ignoreFullWidth bool, shift int) [
 }
 
 // FocusLane focuses the column in the lane dir away; a maximized column
-// keeps its own band, so it stays maximized.
+// keeps its own band, so it stays maximized. From a pinned covering
+// fullscreen window it leaves the cover as FocusWindow does: the window is
+// held fullscreen off screen.
 func (w *Workspace) FocusLane(dir int) bool {
+	if w.Pinned() && !w.stashOverCover() {
+		moved := false
+		return w.leaveCover(func() { moved = w.focusLane(dir) }) && moved
+	}
+	return w.focusLane(dir)
+}
+
+func (w *Workspace) focusLane(dir int) bool {
 	i := w.LaneNeighbor(dir)
 	if i < 0 {
 		return false

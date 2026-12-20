@@ -445,8 +445,10 @@ func (c *Core) swipeEnd(e ports.SwipeEnd) (shown bool, spawn *Workspace) {
 				a = ActionFocusWorkspacePrev
 			}
 		} else if w.Engine().LaneGestures() {
-			// A content swipe cannot escape the last band to another workspace.
-			if w.OnFloat() || w.Fullscreen != 0 || w.LaneNeighbor(step) < 0 {
+			// A content swipe cannot escape the last band to another
+			// workspace. From a fullscreen band it steps as
+			// focus-window-up/down do, holding the window fullscreen.
+			if w.OnFloat() || w.LaneNeighbor(step) < 0 {
 				return false, nil
 			}
 		}
