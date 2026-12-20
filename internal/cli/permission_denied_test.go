@@ -151,16 +151,20 @@ func TestPermissionDeniedOneByOne(t *testing.T) {
 // A path through a symlink is never safe to grant, even to a root-owned
 // file: the link (or a link in its directories) could be replaced after.
 func TestPermissionDeniedSymlinkUnsafe(t *testing.T) {
-	link := filepath.Join(t.TempDir(), "true")
+	dir := t.TempDir()
+	link, linkedDir := filepath.Join(dir, "true"), filepath.Join(dir, "bin")
 	if err := os.Symlink("/usr/bin/true", link); err != nil {
 		t.Fatal(err)
 	}
-	for _, exe := range []string{link, "/bin/true"} {
+	if err := os.Symlink("/usr/bin", linkedDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, exe := range []string{link, filepath.Join(linkedDir, "true")} {
 		from, _ := deniedFixture(t, domain.CapKeyboard, exe)
 		path := permFile(t, "", 0o644)
 		// End of input: no grant, and no "allow all" offered.
 		code, out, _ := runDenied(t, trustedUser(t, true), "a", "--file", path, "--from", from)
-		if code != 0 || strings.Contains(out, "Allow all") || !strings.Contains(out, "warning: the path is not its canonical file") {
+		if code != 0 || strings.Contains(out, "Allow all") || !strings.Contains(out, "   warning: ") {
 			t.Fatalf("%s: code %d, stdout %q", exe, code, out)
 		}
 	}
@@ -173,7 +177,7 @@ func TestPermissionDeniedManualCaps(t *testing.T) {
 	from, ids := deniedFixture(t, domain.CapInput, exes...)
 	path := permFile(t, "", 0o644)
 	code, out, _ := runDenied(t, trustedUser(t, true), "", "--file", path, "--from", from)
-	want := "input is granted only by hand: sudo " + neferwlBin + " permission add --file " + path + " --expect-id " + ids[0] + " -- " + exes[0] + " input,admin"
+	want := "input is granted only by hand: " + sudoBin + " " + neferwlBin + " permission add --file " + path + " --expect-id " + ids[0] + " -- " + exes[0] + " input,admin"
 	if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "Allow") {
 		t.Fatalf("code %d, stdout %q, want %q", code, out, want)
 	}

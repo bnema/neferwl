@@ -81,14 +81,47 @@ func ExeTrustOwnedBy(path string, owner uint32) (Trust, string) {
 	return TrustTrusted, ""
 }
 
-// CanonicalTrust is ExeTrustOwnedBy for a path that must be its own
-// canonical file: a path through a symlink is unverifiable, since the link
-// itself could be replaced after a grant.
+// CanonicalTrust checks path itself, from / down, without following any
+// symlink: every component must be a real directory (the last a regular
+// file) owned by owner and not writable by group or others, a sticky
+// directory excepted. The walk is top-down, so each component is checked
+// inside a directory already known to be one only owner can change: the
+// verdict cannot be split between two filesystem states.
 func CanonicalTrust(path string, owner uint32) (Trust, string) {
-	if resolved, err := filepath.EvalSymlinks(path); err != nil || resolved != path {
-		return TrustUnverifiable, "the path is not its canonical file (a symbolic link or missing)"
+	if err := ValidExe(path); err != nil {
+		return TrustUnverifiable, "unverifiable: " + err.Error()
 	}
-	return ExeTrustOwnedBy(path, owner)
+	p := "/"
+	parts := strings.Split(path[1:], "/")
+	for i := -1; i < len(parts); i++ {
+		if i >= 0 {
+			p = filepath.Join(p, parts[i])
+		}
+		fi, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return TrustMissing, "missing, no program holds its permissions"
+		}
+		if err != nil {
+			return TrustUnverifiable, fmt.Sprintf("unverifiable: %v", err)
+		}
+		last := i == len(parts)-1
+		switch {
+		case fi.Mode()&fs.ModeSymlink != 0:
+			return TrustUnverifiable, p + " is a symbolic link: the path is not its canonical file"
+		case last && !fi.Mode().IsRegular(), !last && !fi.IsDir():
+			return TrustUnverifiable, "unverifiable: " + p + " is not a regular executable or its containing directory"
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		switch {
+		case !ok:
+			return TrustUnverifiable, "unverifiable: " + p + " has no owner"
+		case st.Uid != owner:
+			return TrustReplaceable, fmt.Sprintf("%s is owned by uid %d: any program running as that user can replace it", p, st.Uid)
+		case fi.Mode().Perm()&0o022 != 0 && (!fi.IsDir() || fi.Mode()&fs.ModeSticky == 0):
+			return TrustReplaceable, fmt.Sprintf("%s is writable by group or others (mode %04o): any program running as such a user can replace it", p, fi.Mode().Perm())
+		}
+	}
+	return TrustTrusted, ""
 }
 
 // TrustedHelper reports whether path is a root-owned executable that only

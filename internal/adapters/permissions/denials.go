@@ -47,13 +47,9 @@ type DenialJournal struct {
 	entries []Denial // oldest first
 }
 
-// NewDenialJournal starts an empty journal at path and removes the file a
-// previous session may have left. The file is written at the first denial.
-func NewDenialJournal(path string) *DenialJournal {
-	j := &DenialJournal{path: path}
-	_ = j.Remove() // a missing file is fine; a stuck one fails the next write
-	return j
-}
+// NewDenialJournal starts an empty journal at path. The file is written at
+// the first denial; call Remove first to drop one a previous session left.
+func NewDenialJournal(path string) *DenialJournal { return &DenialJournal{path: path} }
 
 // Record adds d to the journal and rewrites the file when it gains a program
 // or a cap. A denial without executable identity, or whose path cannot be

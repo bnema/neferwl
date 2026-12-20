@@ -14,8 +14,12 @@ import (
 )
 
 // neferwlBin is the trusted neferwl that sudo runs to grant: never the
-// running binary, which may sit in a user-writable directory.
-const neferwlBin = "/usr/bin/neferwl"
+// running binary, which may sit in a user-writable directory. sudoBin is
+// the sudo run and shown, never one found through PATH.
+const (
+	neferwlBin = "/usr/bin/neferwl"
+	sudoBin    = "/usr/bin/sudo"
+)
 
 // deniedProgram is a refused program still refused under the current policy.
 type deniedProgram struct {
@@ -58,7 +62,7 @@ func (p permCmd) denied(argv []string) error {
 		_, err := fmt.Fprintln(p.env.Stdout, "no denied program waits for a permission")
 		return err
 	}
-	if _, err := fmt.Fprintln(p.env.Stdout, "Programs the desktop refused (this list is written by your session; check each one):"); err != nil {
+	if _, err := fmt.Fprintln(p.env.Stdout, "Programs the desktop refused. Any program running as you can add entries to this list: check every program and permission before you allow it."); err != nil {
 		return err
 	}
 	for i, d := range progs {
@@ -72,7 +76,7 @@ func (p permCmd) denied(argv []string) error {
 			}
 		}
 		if d.manual != 0 {
-			cmd := "sudo " + shellJoin(grantArgs(*file, "", []deniedProgram{{Denial: d.Denial, grantable: d.manual}}, manualCaps))
+			cmd := sudoBin + " " + shellJoin(grantArgs(*file, "", []deniedProgram{{Denial: d.Denial, grantable: d.manual}}, manualCaps))
 			if _, err := fmt.Fprintf(p.env.Stdout, "   %s is granted only by hand: %s\n", strings.Join(d.manual.Names(), ","), cmd); err != nil {
 				return err
 			}

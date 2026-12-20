@@ -63,11 +63,10 @@ func (osPrivilege) Sudo(args []string) error {
 	if len(args) == 0 || !permissions.TrustedHelper(args[0]) {
 		return errors.New("no trusted neferwl to run as root: install the package (/usr/bin/neferwl)")
 	}
-	sudo := "/usr/bin/sudo"
-	if !permissions.TrustedHelper(sudo) {
-		return errors.New("no trusted sudo at /usr/bin/sudo")
+	if !permissions.TrustedHelper(sudoBin) {
+		return errors.New("no trusted sudo at " + sudoBin)
 	}
-	cmd := exec.Command(sudo, args...)
+	cmd := exec.Command(sudoBin, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }

@@ -282,6 +282,13 @@ func TestControlEnabled(t *testing.T) {
 // prompt.
 func TestJournalDenials(t *testing.T) {
 	path := permissions.DenialsPath(t.TempDir())
+	// A list a previous session left goes at start.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("1 9 keyboard /usr/bin/old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	synctest.Test(t, func(t *testing.T) {
 		in := make(chan domain.PermissionDenial)
 		out := make(chan domain.PermissionDenial, 1)

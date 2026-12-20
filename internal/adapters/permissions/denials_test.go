@@ -66,26 +66,22 @@ func TestDenialJournalBounded(t *testing.T) {
 	}
 }
 
-// A new journal removes a file a previous session left; a failed write
-// keeps the denial pending, so the same denial is written once it can be.
-func TestDenialJournalStaleAndRetry(t *testing.T) {
-	dir := t.TempDir()
-	path := DenialsPath(dir)
+// A failed write keeps the denial pending, so the same denial is written
+// once it can be; a written duplicate does not rewrite the file.
+func TestDenialJournalRetry(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	path := DenialsPath(t.TempDir())
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("1 2 keyboard /usr/bin/old\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	j := NewDenialJournal(path)
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("stale journal kept: %v", err)
-	}
 	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
 		t.Fatal(err)
 	}
 	d := domain.PermissionDenial{Exe: "/usr/bin/a", Dev: 1, Ino: 2, Cap: domain.CapKeyboard}
-	if err := j.Record(d); err == nil && os.Geteuid() != 0 {
+	if err := j.Record(d); err == nil {
 		t.Fatal("write into a read-only directory succeeded")
 	}
 	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
@@ -96,6 +92,52 @@ func TestDenialJournalStaleAndRetry(t *testing.T) {
 	}
 	if got, err := ReadDenials(path); err != nil || len(got) != 1 {
 		t.Fatalf("retried denial: %v, %v", got, err)
+	}
+	before, _ := os.Stat(path)
+	if err := j.Record(d); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.Stat(path); !os.SameFile(before, after) {
+		t.Fatal("duplicate denial rewrote the file")
+	}
+}
+
+// CanonicalTrust walks the path itself, stopping at the first unsafe
+// component: a symlink, even to a root-owned file, is never trusted; root's
+// own real paths are. Under a user directory the walk stops there first.
+func TestCanonicalTrust(t *testing.T) {
+	dir := t.TempDir()
+	link, linkedDir := filepath.Join(dir, "true"), filepath.Join(dir, "bin")
+	if err := os.Symlink("/usr/bin/true", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/bin", linkedDir); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "tool")
+	if err := os.WriteFile(file, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path string
+		want Trust
+	}{
+		{"/usr/bin/true", TrustTrusted},
+		{link, TrustReplaceable},
+		{filepath.Join(linkedDir, "true"), TrustReplaceable},
+		{file, TrustReplaceable},
+		{"/usr/bin/neferwl-none", TrustMissing},
+	} {
+		if got, msg := CanonicalTrust(tc.path, 0); got != tc.want {
+			t.Errorf("%s: %v (%s), want %v", tc.path, got, msg, tc.want)
+		}
+	}
+	// A root-owned symlink to a root-owned file is refused too; merged-/usr
+	// systems have one in /bin.
+	if fi, err := os.Lstat("/bin"); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if got, msg := CanonicalTrust("/bin/true", 0); got != TrustUnverifiable || !strings.Contains(msg, "symbolic link") {
+			t.Errorf("/bin/true: %v (%s), want a symbolic link refusal", got, msg)
+		}
 	}
 }
 

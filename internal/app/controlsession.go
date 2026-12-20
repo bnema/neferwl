@@ -71,6 +71,13 @@ func journalDenials(ctx context.Context, in <-chan domain.PermissionDenial, out 
 			log.Warn().Err(err).Msg("remove denied programs file")
 		}
 	}()
+	if journal != nil {
+		// A previous session that did not stop cleanly may have left its list.
+		if err := journal.Remove(); err != nil {
+			log.Warn().Err(err).Msg("remove stale denied programs file; denials are not recorded")
+			journal = nil
+		}
+	}
 	failed := false
 	for {
 		select {
