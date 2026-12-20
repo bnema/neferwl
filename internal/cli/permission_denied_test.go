@@ -1,10 +1,6 @@
 package cli
 
 import (
-	"bytes"
-	"context"
-	"flag"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,13 +64,7 @@ func trustedUser(t *testing.T, interactive bool) *mockprivilege {
 
 func runDenied(t *testing.T, priv privilege, stdin string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
-	var out, errOut bytes.Buffer
-	cmd := newPermissionCmd(priv)
-	fs := flag.NewFlagSet(cmd.path(), flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	run := cmd.Setup(fs)
-	err := run(context.Background(), Env{Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errOut}, append([]string{"denied"}, args...))
-	return exitCode(&errOut, err), out.String(), errOut.String()
+	return runVerb(t, priv, stdin, append([]string{"denied"}, args...)...)
 }
 
 // Granted programs leave the list; the others are listed, and without a
@@ -93,56 +83,54 @@ func TestPermissionDeniedList(t *testing.T) {
 	}
 }
 
-// "Allow all" grants every safe program in one sudo call pinned to the
-// refused identities.
-func TestPermissionDeniedAllowAll(t *testing.T) {
+// "Allow all" grants every program in one sudo call for the chosen time;
+// "Choose one by one" asks each program and "no" skips it.
+func TestPermissionDeniedGrants(t *testing.T) {
 	exes := rootExes
-	from, ids := deniedFixture(t, domain.CapClipboard, exes...)
-	path := permFile(t, "", 0o644)
-	priv := trustedUser(t, true)
-	var got [][]string
-	priv.EXPECT().Sudo(mock.Anything).RunAndReturn(func(args []string) error {
-		got = append(got, args)
-		return nil
-	})
-	code, out, errOut := runDenied(t, priv, "1\n", "--file", path, "--from", from)
-	if code != 0 || !strings.Contains(out, "Allow all of:\n  "+exes[0]+" clipboard\n  "+exes[1]+" clipboard\n?") {
-		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
-	}
-	want := []string{neferwlBin, "permission", "add", "--file", path, "--for", "1h", "--expect-id", ids[0], "--expect-id", ids[1], "--", exes[0], "clipboard", exes[1], "clipboard"}
-	if len(got) != 1 || !slices.Equal(got[0], want) {
-		t.Fatalf("sudo %q, want %q", got, want)
+	for _, tc := range []struct {
+		name, answers string
+		cap           domain.Caps
+		out           string
+		want          func(path string, ids []string) []string
+	}{
+		{"allow all", "1\n", domain.CapClipboard, "Allow all of:\n  " + exes[0] + " clipboard\n  " + exes[1] + " clipboard\n?",
+			func(path string, ids []string) []string {
+				return []string{neferwlBin, "permission", "add", "--file", path, "--for", "1h", "--expect-id", ids[0], "--expect-id", ids[1], "--", exes[0], "clipboard", exes[1], "clipboard"}
+			}},
+		{"one by one", "c\nn\na\n", domain.CapKeyboard, "Allow " + exes[0],
+			func(path string, ids []string) []string {
+				return []string{neferwlBin, "permission", "add", "--file", path, "--expect-id", ids[1], "--", exes[1], "keyboard"}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			from, ids := deniedFixture(t, tc.cap, exes...)
+			path := permFile(t, "", 0o644)
+			priv := trustedUser(t, true)
+			var got [][]string
+			priv.EXPECT().Sudo(mock.Anything).RunAndReturn(func(args []string) error {
+				got = append(got, args)
+				return nil
+			})
+			code, out, errOut := runDenied(t, priv, tc.answers, "--file", path, "--from", from)
+			if code != 0 || strings.Count(out, tc.out) != 1 {
+				t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
+			}
+			if want := tc.want(path, ids); len(got) != 1 || !slices.Equal(got[0], want) {
+				t.Fatalf("sudo %q, want %q", got, want)
+			}
+		})
 	}
 }
 
-// "Choose one by one" asks each program; "no" skips it. A program whose
-// file the user can replace is left out of "allow all" but still offered.
-func TestPermissionDeniedOneByOne(t *testing.T) {
-	exes := rootExes
-	from, ids := deniedFixture(t, domain.CapKeyboard, exes...)
+// A program whose file the user can replace is left out of "allow all" but
+// still offered one by one; end of input answers no.
+func TestPermissionDeniedUntrusted(t *testing.T) {
 	path := permFile(t, "", 0o644)
-	priv := trustedUser(t, true)
-	var got [][]string
-	priv.EXPECT().Sudo(mock.Anything).RunAndReturn(func(args []string) error {
-		got = append(got, args)
-		return nil
-	})
-	code, out, errOut := runDenied(t, priv, "c\nn\na\n", "--file", path, "--from", from)
-	if code != 0 || strings.Count(out, "Allow "+exes[0]) != 1 {
-		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
-	}
-	want := []string{neferwlBin, "permission", "add", "--file", path, "--expect-id", ids[1], "--", exes[1], "keyboard"}
-	if len(got) != 1 || !slices.Equal(got[0], want) {
-		t.Fatalf("sudo %q, want %q", got, want)
-	}
-
-	// Untrusted files: no "allow all", straight to one by one; end of
-	// input answers no.
 	temp := tempExes(t, "tool")
-	from, _ = deniedFixture(t, domain.CapKeyboard, temp...)
+	from, _ := deniedFixture(t, domain.CapKeyboard, temp...)
 	untrusted := asUser(t, 1000)
 	untrusted.EXPECT().Interactive().Return(true)
-	code, out, _ = runDenied(t, untrusted, "", "--file", path, "--from", from)
+	code, out, _ := runDenied(t, untrusted, "", "--file", path, "--from", from)
 	if code != 0 || strings.Contains(out, "Allow all") || !strings.Contains(out, "warning:") || !strings.Contains(out, "Allow "+temp[0]) {
 		t.Fatalf("untrusted: code %d, stdout %q", code, out)
 	}

@@ -33,15 +33,27 @@ func asUser(t *testing.T, euid int) *mockprivilege {
 	return m
 }
 
-// runPermission runs the permission command with priv like Main does.
+// runPermission runs the permission command with priv like Main does,
+// without stdin.
 func runPermission(t *testing.T, priv privilege, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	return runPermissionInput(t, priv, nil, args...)
+}
+
+// runVerb runs the permission command with stdin answering its questions.
+func runVerb(t *testing.T, priv privilege, stdin string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	return runPermissionInput(t, priv, strings.NewReader(stdin), args...)
+}
+
+func runPermissionInput(t *testing.T, priv privilege, stdin io.Reader, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	cmd := newPermissionCmd(priv)
 	fs := flag.NewFlagSet(cmd.path(), flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	run := cmd.Setup(fs)
-	err := run(context.Background(), Env{Stdout: &out, Stderr: &errOut}, args)
+	err := run(context.Background(), Env{Stdin: stdin, Stdout: &out, Stderr: &errOut}, args)
 	return exitCode(&errOut, err), out.String(), errOut.String()
 }
 
@@ -106,47 +118,49 @@ func TestPermissionList(t *testing.T) {
 }
 
 func TestPermissionListFileProblems(t *testing.T) {
-	t.Run("missing", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "permissions")
-		code, out, errOut := runPermission(t, asUser(t, 1000), "list", "--file", path)
-		if code != 0 || out != "no permissions file at "+path+"; every privileged feature is denied\n" || errOut != "" {
-			t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
-		}
-	})
-	t.Run("invalid", func(t *testing.T) {
-		path := permFile(t, "/a read\ngrim read\n", 0o644)
-		code, out, errOut := runPermission(t, asUser(t, 1000), "list", "--file", path)
-		if code != 1 || out != "" || !strings.Contains(errOut, "line 2") {
-			t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
-		}
-	})
-	t.Run("untrusted", func(t *testing.T) {
-		path := permFile(t, "/usr/bin/sh read\n", 0o666)
-		code, out, errOut := runPermission(t, asUser(t, 1000), "list", "--file", path)
-		if code != 0 || !strings.Contains(out, "/usr/bin/sh  read  permanent") ||
-			!strings.Contains(errOut, "writable by group or others") || !strings.Contains(errOut, "denies every privileged feature") {
-			t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
-		}
-	})
-	t.Run("wrong owner", func(t *testing.T) {
-		path := permFile(t, "/missing-tool read\n", 0o644)
-		owner := testUID + 1
+	wrongOwner := func(t *testing.T) privilege {
 		priv := newMockprivilege(t)
-		priv.EXPECT().FileOwner().Return(owner).Once()
-		priv.EXPECT().ExeOwner().Return(owner).Once()
-		code, out, errOut := runPermission(t, priv, "list", "--file", path)
-		want := fmt.Sprintf("owned by uid %d, want ", testUID)
-		if code != 0 || !strings.Contains(out, "/missing-tool  read  permanent") || !strings.Contains(errOut, want) {
-			t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
-		}
-	})
-	t.Run("empty", func(t *testing.T) {
-		path := permFile(t, "# nothing\n", 0o644)
-		code, out, _ := runPermission(t, asUser(t, 1000), "list", "--file", path)
-		if code != 0 || !strings.Contains(out, "no entries") {
-			t.Fatalf("code %d, stdout %q", code, out)
-		}
-	})
+		priv.EXPECT().FileOwner().Return(testUID + 1).Once()
+		priv.EXPECT().ExeOwner().Return(testUID + 1).Once()
+		return priv
+	}
+	for _, tc := range []struct {
+		name, content string // empty content: no file
+		mode          os.FileMode
+		priv          func(*testing.T) privilege
+		code          int
+		out, err      []string // substrings; nil out wants an empty stdout
+	}{
+		{name: "missing", out: []string{"no permissions file at ", "; every privileged feature is denied\n"}},
+		{name: "invalid", content: "/a read\ngrim read\n", mode: 0o644, code: 1, err: []string{"line 2"}},
+		{name: "untrusted", content: "/usr/bin/sh read\n", mode: 0o666,
+			out: []string{"/usr/bin/sh  read  permanent"}, err: []string{"writable by group or others", "denies every privileged feature"}},
+		{name: "wrong owner", content: "/missing-tool read\n", mode: 0o644, priv: wrongOwner,
+			out: []string{"/missing-tool  read  permanent"}, err: []string{fmt.Sprintf("owned by uid %d, want ", testUID)}},
+		{name: "empty", content: "# nothing\n", mode: 0o644, out: []string{"no entries"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "permissions")
+			if tc.content != "" {
+				path = permFile(t, tc.content, tc.mode)
+			}
+			priv := privilege(asUser(t, 1000))
+			if tc.priv != nil {
+				priv = tc.priv(t)
+			}
+			code, out, errOut := runPermission(t, priv, "list", "--file", path)
+			ok := code == tc.code && (tc.out != nil || out == "") && (tc.err != nil || errOut == "")
+			for _, w := range tc.out {
+				ok = ok && strings.Contains(out, w)
+			}
+			for _, w := range tc.err {
+				ok = ok && strings.Contains(errOut, w)
+			}
+			if !ok {
+				t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
+			}
+		})
+	}
 }
 
 func TestPermissionAddNeedsRoot(t *testing.T) {
@@ -533,18 +547,6 @@ func TestPermissionAddSeveralExecutables(t *testing.T) {
 	if got := readFile(t, path); !strings.Contains(got, a+" capture\n") || !strings.Contains(got, b+" keyboard\n") {
 		t.Fatalf("grants not written: %q", got)
 	}
-}
-
-// runVerb runs the permission command with stdin answering its questions.
-func runVerb(t *testing.T, priv privilege, stdin string, args ...string) (code int, stdout, stderr string) {
-	t.Helper()
-	var out, errOut bytes.Buffer
-	cmd := newPermissionCmd(priv)
-	fs := flag.NewFlagSet(cmd.path(), flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	run := cmd.Setup(fs)
-	err := run(context.Background(), Env{Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errOut}, args)
-	return exitCode(&errOut, err), out.String(), errOut.String()
 }
 
 // reset puts back the packaged permissions and keeps the old file as .bak;
