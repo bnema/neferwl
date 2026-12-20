@@ -214,7 +214,7 @@ func Parse(r io.Reader) (*Policy, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parsePolicyBytes(data)
+	return parsePolicyBytes(data, nil)
 }
 
 func readPolicyBytes(r io.Reader) ([]byte, error) {
@@ -228,19 +228,21 @@ func readPolicyBytes(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-func policyScanner(data []byte) *bufio.Scanner {
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 4096), maxSize+1)
-	return sc
-}
-
-// parsePolicyBytes parses data already bounded by readPolicyBytes.
-func parsePolicyBytes(data []byte) (*Policy, error) {
+// parsePolicyBytes parses data already bounded by readPolicyBytes. A
+// non-nil lines also receives every line in order, comments and blanks as
+// they were, for editing.
+func parsePolicyBytes(data []byte, lines *[]Line) (*Policy, error) {
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		return nil, &ParseError{Line: bytes.Count(data, []byte{'\n'}) + 1, Msg: "file must end with a newline"}
 	}
 	p := &Policy{rules: map[string][]rule{}}
-	sc := policyScanner(data)
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 4096), maxSize+1)
+	keep := func(l Line) {
+		if lines != nil {
+			*lines = append(*lines, l)
+		}
+	}
 	n := 0
 	firstInput := map[string]int{}
 	allCaps := map[string]domain.Caps{}
@@ -248,17 +250,16 @@ func parsePolicyBytes(data []byte) (*Policy, error) {
 		n++
 		raw := sc.Text()
 		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if line == AllowAllLine {
-			p.allowAll = true
+		if line == "" || strings.HasPrefix(line, "#") || line == AllowAllLine {
+			p.allowAll = p.allowAll || line == AllowAllLine
+			keep(Line{Text: raw})
 			continue
 		}
 		path, ru, msg := parseLine(line)
 		if msg != "" {
 			return nil, &ParseError{Line: n, Text: clip(line), Msg: msg}
 		}
+		keep(Line{Exe: path, Caps: ru.caps, Until: ru.until})
 		if ru.caps&domain.CapInput != 0 && firstInput[path] == 0 {
 			firstInput[path] = n
 		}

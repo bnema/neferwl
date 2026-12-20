@@ -48,25 +48,8 @@ func ParseRules(r io.Reader) (*Rules, error) {
 		return nil, err
 	}
 	// Parse is the single validator: same errors, same line numbers.
-	if _, err := parsePolicyBytes(data); err != nil {
-		return nil, err
-	}
 	rs := &Rules{}
-	sc := policyScanner(data)
-	for sc.Scan() {
-		raw := sc.Text()
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") || line == AllowAllLine {
-			rs.Lines = append(rs.Lines, Line{Text: raw})
-			continue
-		}
-		path, ru, msg := parseLine(line)
-		if msg != "" { // unreachable: Parse accepted the file
-			return nil, fmt.Errorf("permissions: %s: %q", msg, clip(line))
-		}
-		rs.Lines = append(rs.Lines, Line{Exe: path, Caps: ru.caps, Until: ru.until})
-	}
-	if err := sc.Err(); err != nil {
+	if _, err := parsePolicyBytes(data, &rs.Lines); err != nil {
 		return nil, err
 	}
 	return rs, nil
