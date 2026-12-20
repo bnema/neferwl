@@ -695,28 +695,35 @@ func TestPermissionFrameUnknownExecutable(t *testing.T) {
 	}
 }
 
-func TestPermissionExpiredGrantPromptsForMatchingFile(t *testing.T) {
+// An expired grant prompts only for the listed file. A peer whose path is
+// listed but whose file is another one (a bind mount over the listed path in
+// its own namespace), or has no identity, is refused, logged as not the
+// listed file, and never prompts.
+func TestPermissionListedPathIdentity(t *testing.T) {
 	grim, other := listedExe(t, "grim"), listedExe(t, "other")
+	expired := grim.Path + " capture until=2000-01-01T00:00:00Z\n"
 	for _, tc := range []struct {
 		name   string
-		ino    uint64
+		rules  string
+		peer   peerexe.ExeFile
 		prompt bool
 		reason string
 	}{
-		{"matched", grim.Ino, true, "grant expired"},
-		{"mismatched", other.Ino, false, "executable is not the listed file"},
+		{"expired, matched", expired, grim, true, "grant expired"},
+		{"expired, mismatched", expired, peerexe.ExeFile{Path: grim.Path, Dev: grim.Dev, Ino: other.Ino}, false, "executable is not the listed file"},
+		{"other inode", permLine(grim.Path, domain.CapCapture), peerexe.ExeFile{Path: grim.Path, Dev: other.Dev, Ino: other.Ino}, false, "executable is not the listed file"},
+		{"no identity", permLine(grim.Path, domain.CapCapture), peerexe.ExeFile{Path: grim.Path}, false, "executable is not the listed file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			peer := newMockpeerExe(t)
 			pidfd := devNull(t)
 			peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
-			peer.EXPECT().Exe(pidfd).Return(peerexe.ExeFile{Path: grim.Path, Dev: grim.Dev, Ino: tc.ino}, 4242, nil)
+			peer.EXPECT().Exe(pidfd).Return(tc.peer, 4242, nil)
 			denials := make(chan domain.PermissionDenial, 1)
-			store := permStore(t, grim.Path+" capture until=2000-01-01T00:00:00Z\n")
-			h, out := authHarnessWith(t, Options{Permissions: store, peer: peer, Denials: denials})
+			h, out := authHarnessWith(t, Options{Permissions: permStore(t, tc.rules), peer: peer, Denials: denials})
 			a := h.client(t)
 			if _, ok := h.accepted(t, a.captureWlr(t)); ok {
-				t.Fatal("expired grant allowed capture")
+				t.Fatal("capture allowed")
 			}
 			got := drainDenials(denials)
 			want := domain.PermissionDenial{Exe: grim.Path, Dev: grim.Dev, Ino: grim.Ino, Cap: domain.CapCapture}
@@ -724,38 +731,6 @@ func TestPermissionExpiredGrantPromptsForMatchingFile(t *testing.T) {
 				t.Fatalf("denials = %+v, want prompt = %v", got, tc.prompt)
 			}
 			if !strings.Contains(out.String(), `"reason":"`+tc.reason+`"`) {
-				t.Fatalf("log = %s", out.String())
-			}
-		})
-	}
-}
-
-// A peer whose path is listed but whose file is another one (a bind mount
-// over the listed path in its own namespace), or has no identity, is refused
-// and logged as not the listed file.
-func TestPermissionListedPathOtherFileRefused(t *testing.T) {
-	for name, mod := range map[string]func(grim, other peerexe.ExeFile) peerexe.ExeFile{
-		"other inode": func(grim, other peerexe.ExeFile) peerexe.ExeFile {
-			return peerexe.ExeFile{Path: grim.Path, Dev: other.Dev, Ino: other.Ino}
-		},
-		"no identity": func(grim, _ peerexe.ExeFile) peerexe.ExeFile { return peerexe.ExeFile{Path: grim.Path} },
-	} {
-		t.Run(name, func(t *testing.T) {
-			grim, other := listedExe(t, "grim"), listedExe(t, "other")
-			peer := newMockpeerExe(t)
-			pidfd := devNull(t)
-			peer.EXPECT().Pidfd(mock.Anything).Return(pidfd, nil).Once()
-			peer.EXPECT().Exe(pidfd).Return(mod(grim, other), 4242, nil)
-			denials := make(chan domain.PermissionDenial, 1)
-			h, out := authHarnessWith(t, Options{Permissions: permStore(t, permLine(grim.Path, domain.CapCapture)), peer: peer, Denials: denials})
-			a := h.client(t)
-			if _, ok := h.accepted(t, a.captureWlr(t)); ok {
-				t.Fatal("listed path, other file: captured")
-			}
-			if d := drainDenials(denials); len(d) != 0 {
-				t.Fatalf("identity mismatch prompted: %+v", d)
-			}
-			if !strings.Contains(out.String(), "executable is not the listed file") {
 				t.Fatalf("log = %s", out.String())
 			}
 		})
