@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )
 
@@ -145,7 +146,10 @@ func (c *Core) clientEvent(ctx context.Context, ev ports.ClientEvent) (publish, 
 			return false, true
 		}
 	case ports.VirtualKeyInput:
-		c.signalUserInput()
+		c.signalUserInput(domain.UserInput{Virtual: true})
+		return false, false
+	case ports.InputMethodCommit:
+		c.signalUserInput(domain.UserInput{})
 		return false, false
 	case ports.VirtualPointerInput:
 		if err := c.virtualPointer(ctx, v); err != nil && !errors.Is(err, errSecurityChanged) {

@@ -34,7 +34,7 @@ type pipes struct {
 	// events is made only when the session serves control (see session): it
 	// feeds subscriptions, latest first.
 	events         chan domain.StateEvent
-	userInput      chan struct{}
+	userInput      chan domain.UserInput
 	workspaces     chan domain.Workspaces
 	cursorChanges  chan domain.CursorChange
 	keymaps        chan *xkb.Keymap

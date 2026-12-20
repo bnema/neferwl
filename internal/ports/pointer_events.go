@@ -42,9 +42,12 @@ type VirtualPointerInput struct {
 
 func (VirtualPointerInput) clientEvent() {}
 
-// VirtualKeyInput reports a virtual keyboard press or an input-method
-// commit_string delivered by Wayland. Wayland still owns key and text
-// delivery; this event carries no key or text data.
+// VirtualKeyInput reports a virtual keyboard press without carrying key data.
 type VirtualKeyInput struct{}
 
 func (VirtualKeyInput) clientEvent() {}
+
+// InputMethodCommit reports text committed by an input method without carrying text data.
+type InputMethodCommit struct{}
+
+func (InputMethodCommit) clientEvent() {}

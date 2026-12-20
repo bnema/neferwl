@@ -1,5 +1,9 @@
 package domain
 
+// UserInput reports non-control input activity without carrying input data.
+// Virtual is true for Wayland virtual keyboards and pointers.
+type UserInput struct{ Virtual bool }
+
 // InputDeviceID identifies a device for the lifetime of an input producer.
 // Zero means unspecified; producers assign nonzero IDs and do not reuse them.
 // Physical producers count up from 1 below VirtualPointerDeviceBase. Synthetic

@@ -37,7 +37,7 @@ func (c *Core) virtualPointer(ctx context.Context, v ports.VirtualPointerInput) 
 	if err := c.userActivity(ctx); err != nil {
 		return err
 	}
-	c.signalUserInput()
+	c.signalUserInput(domain.UserInput{Virtual: true})
 	c.inputActive = true
 	defer func() { c.inputActive = false }()
 	switch e := v.Event.(type) {

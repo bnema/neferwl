@@ -97,7 +97,7 @@ var changedJSON = func() (table [1 << 5][]byte) {
 
 // hub fans the core's state and input events out to subscribers without
 // waiting for their writers. Each keeps only the latest state and one
-// pending input flag.
+// pending input flag per source.
 type hub struct {
 	ids     *workspaceid.IDs
 	timeout time.Duration
@@ -121,7 +121,7 @@ func newHub(ids *workspaceid.IDs, security ports.SessionSecurity, timeout time.D
 }
 
 // run feeds the hub from the core's events until ctx ends.
-func (h *hub) run(ctx context.Context, events <-chan domain.StateEvent, input <-chan struct{}) {
+func (h *hub) run(ctx context.Context, events <-chan domain.StateEvent, input <-chan domain.UserInput) {
 	for {
 		select {
 		case ev, ok := <-events:
@@ -130,12 +130,12 @@ func (h *hub) run(ctx context.Context, events <-chan domain.StateEvent, input <-
 				continue
 			}
 			h.publish(ev)
-		case _, ok := <-input:
+		case ev, ok := <-input:
 			if !ok {
 				input = nil
 				continue
 			}
-			h.input()
+			h.input(ev)
 		case <-ctx.Done():
 			return
 		}
@@ -157,8 +157,8 @@ func (h *hub) publish(ev domain.StateEvent) {
 	}
 }
 
-// input schedules at most one pending input line per subscriber.
-func (h *hub) input() {
+// input schedules at most one pending input line per source per subscriber.
+func (h *hub) input(ev domain.UserInput) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.subs) == 0 || h.lastEv.Locked || h.protected() {
@@ -166,7 +166,11 @@ func (h *hub) input() {
 	}
 	for s := range h.subs {
 		s.mu.Lock()
-		s.pendingInput = true
+		if ev.Virtual {
+			s.pendingVirtual = true
+		} else {
+			s.pendingInput = true
+		}
 		s.mu.Unlock()
 		s.notify()
 	}
@@ -219,8 +223,9 @@ type subscriber struct {
 	slot *published
 	// sawLock remembers a locked event the latest-wins slot has since
 	// replaced, so the stream still says locked before resetting.
-	sawLock      bool
-	pendingInput bool
+	sawLock        bool
+	pendingInput   bool
+	pendingVirtual bool
 
 	// Writer state.
 	last       *published // the state line sent last
@@ -236,7 +241,7 @@ func (s *subscriber) offer(p *published) {
 	s.slot = p
 	if p.ev.Locked {
 		s.sawLock = true
-		s.pendingInput = false
+		s.pendingInput, s.pendingVirtual = false, false
 	}
 	s.mu.Unlock()
 	s.notify()
@@ -264,10 +269,10 @@ func (s *subscriber) run(ctx context.Context) {
 			return
 		}
 		s.mu.Lock()
-		p, sawLock, input := s.slot, s.sawLock, s.pendingInput
-		s.slot, s.sawLock, s.pendingInput = nil, false, false
+		p, sawLock, input, virtual := s.slot, s.sawLock, s.pendingInput, s.pendingVirtual
+		s.slot, s.sawLock, s.pendingInput, s.pendingVirtual = nil, false, false, false
 		s.mu.Unlock()
-		if (p != nil || input) && !s.send(p, sawLock, input) {
+		if (p != nil || input || virtual) && !s.send(p, sawLock, input, virtual) {
 			return
 		}
 	}
@@ -280,21 +285,25 @@ type eventLine struct {
 
 // send writes pending input before state, but only after the initial reset.
 // False ends the stream.
-func (s *subscriber) send(p *published, sawLock, input bool) bool {
+func (s *subscriber) send(p *published, sawLock, input, virtual bool) bool {
 	if s.peer.caps()&domain.CapRead == 0 {
 		_ = s.write(eventLine{Event: "end", Error: ports.ControlErrForbidden})
 		return false
 	}
 	// Check the live guard even before core reports the lock.
 	guard := s.h.protected()
-	if input && !s.needReset && !sawLock && !guard && (p == nil || !p.ev.Locked) {
-		if s.writeLine(inputLine) != nil {
+	if (input || virtual) && !s.needReset && !sawLock && !guard && (p == nil || !p.ev.Locked) {
+		line := virtualInputLine
+		if input {
+			line = inputLine
+		}
+		if s.writeLine(line) != nil {
 			return false
 		}
 		// The input write may have blocked. Recheck caps and protection
-		// before writing a separate state line.
-		if p != nil {
-			return s.send(p, false, false)
+		// before writing another input or state line.
+		if p != nil || (input && virtual) {
+			return s.send(p, false, false, input && virtual)
 		}
 	}
 	if p == nil {
@@ -351,7 +360,10 @@ func (s *subscriber) write(v any) error {
 	return s.writeLine(append(line, '\n'))
 }
 
-var inputLine = []byte("{\"event\":\"input\"}\n")
+var (
+	inputLine        = []byte("{\"event\":\"input\"}\n")
+	virtualInputLine = []byte("{\"event\":\"input\",\"virtual\":true}\n")
+)
 
 // stateLineEnd closes a state line.
 var stateLineEnd = []byte("}\n")

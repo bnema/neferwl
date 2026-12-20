@@ -434,11 +434,11 @@ func (im *inputMethod) Commit(r *inputmethod.ZwpInputMethodV2, serial uint32) {
 		t.res.SendDeleteSurroundingText(st.before, st.after)
 	}
 	t.res.SendDone(t.serial)
-	// Committed text is typed input, like a virtual key press; preedit is
-	// not. Under a keyboard grab the text comes from seat keys, which core
+	// Committed text is user input; preedit is not. Under a keyboard grab
+	// the text comes from seat keys, which core
 	// already signals (physical) or must not signal (control injection).
 	if st.hasCommit && st.commit != "" && im.grab == nil {
-		s.emit(ports.VirtualKeyInput{})
+		s.emit(ports.InputMethodCommit{})
 	}
 }
 

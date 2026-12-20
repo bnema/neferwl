@@ -159,13 +159,13 @@ SOCK=$XDG_RUNTIME_DIR/neferwl/sessions/demo/control.sock
   jq -c 'select(.event == "state") | {rev, prev, changed}'
 ```
 
-The stream also sends `{"event":"input"}` for non-control input, including
-physical input, Wayland virtual input and text committed by an input method
-(not its preedit). Control-socket injection does not produce this line, even
-when an input method grabs the injected keys and commits text for them.
-Pending input coalesces, and subscribers receive none while locked or without
-`read`. For privacy, it exposes only activity timing: at most one line per
-100 ms, the same rate limit as input-idle notifications. It carries no key,
+The stream sends `{"event":"input"}` for physical input and text committed
+by an input method (not its preedit). Input from Wayland virtual keyboards and
+pointers is reported as `{"event":"input","virtual":true}`. Control-socket
+injection does not produce an input event, even when an input method grabs the
+injected keys and commits text for them. Pending input coalesces per source,
+and subscribers receive none while locked or without `read`. Each source is
+limited to one signal per 100 ms. The event carries no key,
 text, button or pointer data. The `hello` reply lists supported stream kinds in
 `events`; check for `input` before relying on it.
 

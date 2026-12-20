@@ -37,7 +37,7 @@ type Channels struct {
 	Spawn      chan<- domain.SpawnRequest
 	Scenes     chan []domain.Scene
 	// UserInput optionally receives rate-limited non-control input signals.
-	UserInput chan<- struct{}
+	UserInput chan<- domain.UserInput
 	// Layouts, when set, receives the output layout whenever it changes,
 	// latest first (capacity 1, drained like Scenes). Input and cursors use it.
 	Layouts chan domain.Layout
@@ -245,8 +245,8 @@ type Core struct {
 	// activity is when core last told wayland about user input
 	// (ports.UserActivity), sent at most once per ActivityInterval.
 	activity time.Time
-	// lastUserInput tracks the separate non-control signal.
-	lastUserInput time.Time
+	// Each non-control input source has its own rate limit.
+	lastUserInput, lastVirtualInput time.Time
 	// swipe is the touchpad swipe in progress. frameC fires when no page
 	// flip came in time to move a running slide; nil when not armed. It is
 	// the channel of frameTimer, made once and reset per frame: an

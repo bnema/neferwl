@@ -303,7 +303,7 @@ func TestHubRunFeedsSubscribers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, ctx := hubRig(t, nil)
 		events := make(chan domain.StateEvent, 1)
-		input := make(chan struct{}, 1)
+		input := make(chan domain.UserInput, 1)
 		go h.run(ctx, events, input)
 		c, err := join(t, ctx, h, readCaps(t))
 		if err != nil {
@@ -313,8 +313,8 @@ func TestHubRunFeedsSubscribers(t *testing.T) {
 		if m := c.decode(t); string(m["rev"]) != "1" || string(m["reset"]) != "true" {
 			t.Fatalf("%v", m)
 		}
-		input <- struct{}{}
-		if got := c.line(t); got != `{"event":"input"}`+"\n" {
+		input <- domain.UserInput{Virtual: true}
+		if got := c.line(t); got != `{"event":"input","virtual":true}`+"\n" {
 			t.Fatalf("input line = %q", got)
 		}
 	})
@@ -442,7 +442,7 @@ func TestSubscribeSlotsFreedOnClose(t *testing.T) {
 
 func TestSubscribeForbiddenWithoutRead(t *testing.T) {
 	events := make(chan domain.StateEvent, 1)
-	r := newGrantsRigEvents(t, nil, events, make(chan struct{}, 1))
+	r := newGrantsRigEvents(t, nil, events, make(chan domain.UserInput, 1))
 	r.setExe(exeReader)
 	r.grant(exeReader, domain.CapAct)
 	r.forbidden(`{"id":1,"op":"subscribe"}`)
@@ -637,7 +637,8 @@ func TestHubInputCoalescesBeforeState(t *testing.T) {
 		h.publish(rev(1))
 		synctest.Wait() // Writer is blocked sending the initial reset.
 		for range 3 {
-			h.input()
+			h.input(domain.UserInput{Virtual: true})
+			h.input(domain.UserInput{})
 		}
 		h.publish(rev(2))
 		if m := c.decode(t); string(m["reset"]) != "true" {
@@ -646,8 +647,11 @@ func TestHubInputCoalescesBeforeState(t *testing.T) {
 		if got := c.line(t); got != "{\"event\":\"input\"}\n" {
 			t.Fatalf("expected input before state, got %q", got)
 		}
+		if got := c.line(t); got != `{"event":"input","virtual":true}`+"\n" {
+			t.Fatalf("expected virtual input before state, got %q", got)
+		}
 		if m := c.decode(t); string(m["rev"]) != "2" {
-			t.Fatalf("expected state after one input line: %v", m)
+			t.Fatalf("expected state after one line per source: %v", m)
 		}
 	})
 }
@@ -663,16 +667,19 @@ func TestHubInputSuppressedByLock(t *testing.T) {
 		c.line(t)
 		h.publish(rev(2))
 		synctest.Wait() // Writer is blocked sending state, so input stays pending.
-		h.input()
+		h.input(domain.UserInput{Virtual: true})
+		h.input(domain.UserInput{})
 		h.publish(domain.StateEvent{Locked: true})
-		h.input()
+		h.input(domain.UserInput{Virtual: true})
+		h.input(domain.UserInput{})
 		if m := c.decode(t); string(m["rev"]) != "2" {
 			t.Fatalf("expected in-flight state: %v", m)
 		}
 		if m := c.decode(t); string(m["event"]) != `"locked"` {
 			t.Fatalf("expected lock, not input: %v", m)
 		}
-		h.input()
+		h.input(domain.UserInput{Virtual: true})
+		h.input(domain.UserInput{})
 		synctest.Wait()
 		h.publish(rev(3))
 		if m := c.decode(t); string(m["rev"]) != "3" || string(m["reset"]) != "true" {
@@ -697,7 +704,8 @@ func TestHubInputPendingAtUnlockResetDropped(t *testing.T) {
 		unlock := rev(2)
 		unlock.Reset = true
 		h.publish(unlock)
-		h.input() // Pending together with the unlock reset.
+		h.input(domain.UserInput{Virtual: true})
+		h.input(domain.UserInput{}) // Pending together with the unlock reset.
 		if got := c.line(t); got != `{"event":"locked"}`+"\n" {
 			t.Fatalf("%q", got)
 		}
@@ -724,7 +732,8 @@ func TestHubInputRequiresRead(t *testing.T) {
 		}
 		h.publish(rev(1))
 		c.line(t)
-		h.input()
+		h.input(domain.UserInput{Virtual: true})
+		h.input(domain.UserInput{})
 		if m := c.decode(t); string(m["event"]) != `"end"` || string(m["error"]) != `"forbidden"` {
 			t.Fatalf("expected forbidden end, not input: %v", m)
 		}
@@ -734,7 +743,7 @@ func TestHubInputRequiresRead(t *testing.T) {
 func TestHubInputWithoutSubscribersAllocations(t *testing.T) {
 	// The empty-hub path must not even consult security.
 	h := newHub(nil, portsmocks.NewMockSessionSecurity(t), 0)
-	if got := testing.AllocsPerRun(100, h.input); got != 0 {
+	if got := testing.AllocsPerRun(100, func() { h.input(domain.UserInput{}) }); got != 0 {
 		t.Fatalf("input without subscribers: %g allocations, want 0", got)
 	}
 }
@@ -753,7 +762,8 @@ func TestHubInputRechecksLiveGuard(t *testing.T) {
 		}
 		h.publish(rev(1))
 		synctest.Wait() // Keep the writer busy so input is checked after protection starts.
-		h.input()
+		h.input(domain.UserInput{Virtual: true})
+		h.input(domain.UserInput{})
 		protected = true
 		if m := c.decode(t); string(m["reset"]) != "true" {
 			t.Fatalf("expected in-flight reset: %v", m)
@@ -773,9 +783,9 @@ func TestHelloStreamEventKinds(t *testing.T) {
 		opts Options
 		want string
 	}{
-		{"state and input", Options{Events: make(chan domain.StateEvent, 1), UserInput: make(chan struct{}, 1)}, `["state","locked","end","input"]`},
+		{"state and input", Options{Events: make(chan domain.StateEvent, 1), UserInput: make(chan domain.UserInput, 1)}, `["state","locked","end","input"]`},
 		{"state only", Options{Events: make(chan domain.StateEvent, 1)}, `["state","locked","end"]`},
-		{"input without subscriptions", Options{UserInput: make(chan struct{}, 1)}, `[]`},
+		{"input without subscriptions", Options{UserInput: make(chan domain.UserInput, 1)}, `[]`},
 		{"neither", Options{}, `[]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

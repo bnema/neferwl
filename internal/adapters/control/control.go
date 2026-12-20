@@ -49,7 +49,7 @@ type Options struct {
 	// refuses the subscribe op.
 	Events <-chan domain.StateEvent
 	// UserInput carries rate-limited non-control input to subscribers.
-	UserInput <-chan struct{}
+	UserInput <-chan domain.UserInput
 
 	// resolver identifies peers when Permissions is set; tests replace it.
 	resolver peerResolver
@@ -81,7 +81,7 @@ type Server struct {
 	listener     *net.UnixListener
 	ids          *workspaceid.IDs
 	events       <-chan domain.StateEvent
-	userInput    <-chan struct{}
+	userInput    <-chan domain.UserInput
 	hub          *hub
 	done         chan struct{}
 	conns        atomic.Uint64 // last connection id handed out

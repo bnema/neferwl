@@ -401,7 +401,7 @@ func newGrantsRig(t *testing.T, pidfdErr error) *grantsRig {
 }
 
 // newGrantsRigEvents is newGrantsRig with a subscription event source.
-func newGrantsRigEvents(t *testing.T, pidfdErr error, events <-chan domain.StateEvent, input <-chan struct{}) *grantsRig {
+func newGrantsRigEvents(t *testing.T, pidfdErr error, events <-chan domain.StateEvent, input <-chan domain.UserInput) *grantsRig {
 	t.Helper()
 	return newGrantsRigOpts(t, pidfdErr, Options{Events: events, UserInput: input})
 }

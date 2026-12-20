@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 
+	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )
 
@@ -25,24 +26,28 @@ func (c *Core) inputEvent(ctx context.Context, ev ports.InputEvent, user bool) e
 		return nil
 	}
 	if user && !lifecycle {
-		c.signalUserInput()
+		c.signalUserInput(domain.UserInput{})
 	}
 	return c.handleInput(ctx, ev)
 }
 
 // signalUserInput reports non-control input without blocking the owner or
 // changing idle notification timing.
-func (c *Core) signalUserInput() {
+func (c *Core) signalUserInput(input domain.UserInput) {
 	if c.ch.UserInput == nil || c.protectionRequested() {
 		return
 	}
+	last := &c.lastUserInput
+	if input.Virtual {
+		last = &c.lastVirtualInput
+	}
 	now := c.now()
-	if now.Sub(c.lastUserInput) < ports.ActivityInterval {
+	if now.Sub(*last) < ports.ActivityInterval {
 		return
 	}
 	select {
-	case c.ch.UserInput <- struct{}{}:
-		c.lastUserInput = now
+	case c.ch.UserInput <- input:
+		*last = now
 	default:
 	}
 }

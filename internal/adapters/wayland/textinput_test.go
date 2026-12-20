@@ -568,7 +568,7 @@ func TestInputMethodCommitStringInputSignal(t *testing.T) {
 		}
 		ime.request(t, inputmethod.ZwpInputMethodV2RequestCommit, uint32(1))
 		settle(t, ime.c, app.c)
-		if got := len(eventsThroughBarrier[ports.VirtualKeyInput](t, s, events)); got != want {
+		if got := len(eventsThroughBarrier[ports.InputMethodCommit](t, s, events)); got != want {
 			t.Fatalf("%s: got %d input events, want %d", what, got, want)
 		}
 	}

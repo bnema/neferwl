@@ -12,7 +12,7 @@ import (
 
 func TestUserInputSignal(t *testing.T) {
 	ev := ports.PointerAxis{Source: domain.AxisFinger}
-	// userInputRig is one Core under a test clock; advance moves that clock.
+	// userInputRig holds one Core in the synctest bubble.
 	type userInputRig struct {
 		c       *Core
 		advance func(time.Duration)
@@ -26,21 +26,30 @@ func TestUserInputSignal(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		run  func(t *testing.T, r userInputRig)
-		want int
+		want []bool
 	}{
-		{"native", func(t *testing.T, r userInputRig) { input(t, r, ev) }, 1},
+		{"native", func(t *testing.T, r userInputRig) { input(t, r, ev) }, []bool{false}},
 		{"burst", func(t *testing.T, r userInputRig) {
 			input(t, r, ev)
 			r.advance(ports.ActivityInterval - time.Millisecond)
 			input(t, r, ev) // Within the interval: coalesced.
 			r.advance(time.Millisecond)
 			input(t, r, ev)
-		}, 2},
-		{"virtual pointer", func(t *testing.T, r userInputRig) {
+		}, []bool{false, false}},
+		{"virtual pointer burst and native", func(t *testing.T, r userInputRig) {
+			for range 3 {
+				if err := r.c.virtualPointer(t.Context(), ports.VirtualPointerInput{Event: ev}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.advance(time.Millisecond)
+			input(t, r, ev)
+			r.advance(ports.ActivityInterval - time.Millisecond)
 			if err := r.c.virtualPointer(t.Context(), ports.VirtualPointerInput{Event: ev}); err != nil {
 				t.Fatal(err)
 			}
-		}, 1},
+			input(t, r, ev) // The physical source is still within its own interval.
+		}, []bool{true, false, true}},
 		{"control inject", func(t *testing.T, r userInputRig) {
 			reply := make(chan ports.ControlReply, 1)
 			if err := r.c.controlInject(t.Context(), ports.ControlInject{Caps: domain.CapInput, Events: []ports.InputEvent{ev}, Reply: reply}); err != nil {
@@ -54,11 +63,11 @@ func TestUserInputSignal(t *testing.T) {
 			default:
 				t.Fatal("injection did not reply")
 			}
-		}, 0},
+		}, nil},
 		{"locked", func(t *testing.T, r userInputRig) {
 			r.c.security.Protected = true
 			input(t, r, ev)
-		}, 0},
+		}, nil},
 		{"device hotplug and seat change", func(t *testing.T, r userInputRig) {
 			for _, lifecycle := range []ports.InputEvent{
 				ports.InputDeviceAdded{ID: 7, Name: "mouse"},
@@ -69,27 +78,31 @@ func TestUserInputSignal(t *testing.T) {
 				input(t, r, lifecycle)
 				r.advance(ports.ActivityInterval) // Never rate limited out.
 			}
-		}, 0},
+		}, nil},
 		{"stale security epoch", func(t *testing.T, r userInputRig) {
 			input(t, r, ports.SecurityInput{State: domain.SecurityState{Generation: 1}, Event: ev})
-		}, 0},
+		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			now := time.Unix(1, 0)
-			clock := portsmocks.NewMockClock(t)
-			clock.EXPECT().Now().RunAndReturn(func() time.Time { return now })
-			signals := make(chan struct{}, 4)
-			var cfg domain.Config
-			cfg.Layout.MaxColumns = 2
-			cfg.Keyboard.CmdKey = "super"
-			c, err := New(cfg, Channels{UserInput: signals, Scenes: make(chan []domain.Scene, 1)}, testOptions(t, Options{Clock: clock}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			tc.run(t, userInputRig{c: c, advance: func(d time.Duration) { now = now.Add(d) }})
-			if got := len(signals); got != tc.want {
-				t.Fatalf("got %d signals, want %d", got, tc.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				signals := make(chan domain.UserInput, 4)
+				var cfg domain.Config
+				cfg.Layout.MaxColumns = 2
+				cfg.Keyboard.CmdKey = "super"
+				c, err := New(cfg, Channels{UserInput: signals, Scenes: make(chan []domain.Scene, 1)}, testOptions(t, Options{}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.run(t, userInputRig{c: c, advance: func(d time.Duration) { time.Sleep(d) }})
+				if got := len(signals); got != len(tc.want) {
+					t.Fatalf("got %d signals, want %d", got, len(tc.want))
+				}
+				for _, want := range tc.want {
+					if got := <-signals; got.Virtual != want {
+						t.Fatalf("virtual = %t, want %t", got.Virtual, want)
+					}
+				}
+			})
 		})
 	}
 }
@@ -97,10 +110,10 @@ func TestUserInputSignal(t *testing.T) {
 func TestUserInputSignalAllocations(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		ch   chan struct{}
+		ch   chan domain.UserInput
 	}{
 		{"without channel", nil},
-		{"with channel", make(chan struct{}, 1)},
+		{"with channel", make(chan domain.UserInput, 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := Core{ch: Channels{UserInput: tc.ch}, opts: Options{Clock: testSystemClock()}}
@@ -127,21 +140,24 @@ func TestUserInputSignalAllocations(t *testing.T) {
 	}
 }
 
-func TestVirtualKeyInputSignal(t *testing.T) {
+func TestWaylandKeyAndTextInputSignals(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		locked bool
-		want   int
+		event  ports.ClientEvent
+		want   *domain.UserInput
 	}{
-		{"unlocked", false, 1},
-		{"locked", true, 0},
+		{"virtual key", false, ports.VirtualKeyInput{}, &domain.UserInput{Virtual: true}},
+		{"input method commit", false, ports.InputMethodCommit{}, &domain.UserInput{}},
+		{"locked virtual key", true, ports.VirtualKeyInput{}, nil},
+		{"locked input method commit", true, ports.InputMethodCommit{}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				security := portsmocks.NewMockSessionSecurity(t)
 				security.EXPECT().Snapshot().Return(domain.SecurityState{Protected: tc.locked})
 				client := make(chan ports.ClientEvent, 1)
-				signals := make(chan struct{}, 1)
+				signals := make(chan domain.UserInput, 1)
 				var cfg domain.Config
 				cfg.Layout.MaxColumns = 2
 				cfg.Keyboard.CmdKey = "super"
@@ -151,18 +167,25 @@ func TestVirtualKeyInputSignal(t *testing.T) {
 				}
 				done := make(chan error, 1)
 				go func() { done <- c.Run(t.Context()) }()
-				client <- ports.VirtualKeyInput{}
+				client <- tc.event
 				synctest.Wait()
 				select {
 				case err := <-done:
 					t.Fatalf("Core stopped before test completed: %v", err)
 				default:
 				}
-				if got := len(signals); got != tc.want {
-					t.Fatalf("got %d signals, want %d", got, tc.want)
+				select {
+				case got := <-signals:
+					if tc.want == nil || got != *tc.want {
+						t.Fatalf("signal = %+v, want %+v", got, tc.want)
+					}
+				default:
+					if tc.want != nil {
+						t.Fatalf("missing signal %+v", tc.want)
+					}
 				}
 				if !c.activity.IsZero() {
-					t.Fatal("virtual key input changed idle activity")
+					t.Fatal("Wayland key or committed text changed idle activity")
 				}
 			})
 		})
