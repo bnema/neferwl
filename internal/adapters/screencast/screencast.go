@@ -190,24 +190,14 @@ func (s *Service) Push(ev domain.CastEvent) {
 	} else {
 		s.queue = append(s.queue, ev)
 	}
-	wake := !s.woken
-	s.woken = true
-	s.mu.Unlock()
-	if wake {
-		s.wake()
-	}
+	s.unlockAndWake()
 }
 
 // Inventory takes the new outputs and windows; the owner publishes them.
 func (s *Service) Inventory(inv domain.CastInventory) {
 	s.mu.Lock()
 	s.invNew = &inv
-	wake := !s.woken
-	s.woken = true
-	s.mu.Unlock()
-	if wake {
-		s.wake()
-	}
+	s.unlockAndWake()
 }
 
 // PermissionsChanged wakes the owner to revalidate its sessions. It can be
@@ -218,6 +208,12 @@ func (s *Service) PermissionsChanged() {
 	}
 	s.mu.Lock()
 	s.permissionsDirty = true
+	s.unlockAndWake()
+}
+
+// unlockAndWake releases s.mu, which the caller holds, and wakes the owner
+// unless a wake is already pending.
+func (s *Service) unlockAndWake() {
 	wake := !s.woken
 	s.woken = true
 	s.mu.Unlock()
