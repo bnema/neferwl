@@ -71,15 +71,12 @@ func (execRunner) Resolve(name string) (string, error) {
 	}
 	for _, dir := range [...]string{"/usr/bin", "/bin", "/usr/local/bin"} {
 		path := filepath.Join(dir, name)
-		if trustedHelper(path) {
+		if permissions.TrustedHelper(path) {
 			return path, nil
 		}
 	}
 	return "", fs.ErrNotExist
 }
-
-// trustedHelper is permissions.TrustedHelper.
-func trustedHelper(path string) bool { return permissions.TrustedHelper(path) }
 
 func (execRunner) Run(ctx context.Context, path string, args, env []string, stdout io.Writer) (int, error) {
 	if !filepath.IsAbs(path) {
@@ -415,7 +412,7 @@ type promptEntry struct {
 func (p *PermissionPrompter) entry(group promptGroup) promptEntry {
 	exe := group.key.exe
 	e := promptEntry{group: group, shown: notificationEscape(filepath.Base(exe)) + " (" + notificationEscape(exe) + ")"}
-	e.trust, _ = p.executables.Trust(exe)
+	e.trust = p.executables.Trust(exe)
 	for cap := domain.Caps(1); cap != 0; cap <<= 1 {
 		if info, ok := capPrompts[cap]; group.caps&cap != 0 && ok && info.grantable {
 			e.grantable |= cap
@@ -526,13 +523,11 @@ func (p *PermissionPrompter) promptMany(ctx context.Context, log zerowrap.Logger
 		p.notify(ctx, log, security, notifySend, body.String())
 		return
 	}
-	var action string
-	var ok bool
-	if len(all) == 0 {
-		action, ok = p.ask(ctx, log, security, notifySend, body.String(), "each=Choose one by one")
-	} else {
-		action, ok = p.ask(ctx, log, security, notifySend, body.String(), "always=Always allow all", "1h=Allow all for 1 hour", "each=Choose one by one")
+	actions := []string{"each=Choose one by one"}
+	if len(all) != 0 {
+		actions = append([]string{"always=Always allow all", "1h=Allow all for 1 hour"}, actions...)
 	}
+	action, ok := p.ask(ctx, log, security, notifySend, body.String(), actions...)
 	if !ok {
 		return
 	}
@@ -752,7 +747,7 @@ func (p *PermissionPrompter) matchesIdentity(key promptKey) bool {
 }
 
 type promptExecutables interface {
-	Trust(path string) (permissions.Trust, string)
+	Trust(path string) permissions.Trust
 	Identity(path string) (dev, ino uint64, ok bool)
 }
 
@@ -760,18 +755,19 @@ type promptExecutables interface {
 const trustNonCanonical permissions.Trust = -1
 
 func (p *PermissionPrompter) retainsTrust(exe string, initial permissions.Trust) bool {
-	current, _ := p.executables.Trust(exe)
+	current := p.executables.Trust(exe)
 	return current == permissions.TrustTrusted ||
 		current == permissions.TrustReplaceable && initial == permissions.TrustReplaceable
 }
 
 type diskPromptExecutables struct{}
 
-func (diskPromptExecutables) Trust(path string) (permissions.Trust, string) {
+func (diskPromptExecutables) Trust(path string) permissions.Trust {
 	if resolved, err := filepath.EvalSymlinks(path); err != nil || resolved != path {
-		return trustNonCanonical, "executable path is not verifiably canonical"
+		return trustNonCanonical
 	}
-	return permissions.ExeTrust(path)
+	trust, _ := permissions.ExeTrust(path)
+	return trust
 }
 
 func (diskPromptExecutables) Identity(path string) (uint64, uint64, bool) {

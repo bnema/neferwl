@@ -112,7 +112,7 @@ func (_c *mockpromptExecutables_Identity_Call) RunAndReturn(run func(path string
 }
 
 // Trust provides a mock function for the type mockpromptExecutables
-func (_mock *mockpromptExecutables) Trust(path string) (permissions.Trust, string) {
+func (_mock *mockpromptExecutables) Trust(path string) permissions.Trust {
 	ret := _mock.Called(path)
 
 	if len(ret) == 0 {
@@ -120,21 +120,12 @@ func (_mock *mockpromptExecutables) Trust(path string) (permissions.Trust, strin
 	}
 
 	var r0 permissions.Trust
-	var r1 string
-	if returnFunc, ok := ret.Get(0).(func(string) (permissions.Trust, string)); ok {
-		return returnFunc(path)
-	}
 	if returnFunc, ok := ret.Get(0).(func(string) permissions.Trust); ok {
 		r0 = returnFunc(path)
 	} else {
 		r0 = ret.Get(0).(permissions.Trust)
 	}
-	if returnFunc, ok := ret.Get(1).(func(string) string); ok {
-		r1 = returnFunc(path)
-	} else {
-		r1 = ret.Get(1).(string)
-	}
-	return r0, r1
+	return r0
 }
 
 // mockpromptExecutables_Trust_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Trust'
@@ -161,12 +152,12 @@ func (_c *mockpromptExecutables_Trust_Call) Run(run func(path string)) *mockprom
 	return _c
 }
 
-func (_c *mockpromptExecutables_Trust_Call) Return(trust permissions.Trust, s string) *mockpromptExecutables_Trust_Call {
-	_c.Call.Return(trust, s)
+func (_c *mockpromptExecutables_Trust_Call) Return(trust permissions.Trust) *mockpromptExecutables_Trust_Call {
+	_c.Call.Return(trust)
 	return _c
 }
 
-func (_c *mockpromptExecutables_Trust_Call) RunAndReturn(run func(path string) (permissions.Trust, string)) *mockpromptExecutables_Trust_Call {
+func (_c *mockpromptExecutables_Trust_Call) RunAndReturn(run func(path string) permissions.Trust) *mockpromptExecutables_Trust_Call {
 	_c.Call.Return(run)
 	return _c
 }

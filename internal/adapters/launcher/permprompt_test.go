@@ -104,7 +104,7 @@ func newPromptHarness(t *testing.T, reply func(ctx context.Context, h *promptHar
 	log := zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: h.log}).WithField("component", "launcher")
 	p := NewPermissionPrompter(log, clock.System{}, h.runner, testEnv, nil)
 	exe := newMockpromptExecutables(t)
-	exe.EXPECT().Trust(mock.Anything).Return(permissions.TrustTrusted, "").Maybe()
+	exe.EXPECT().Trust(mock.Anything).Return(permissions.TrustTrusted).Maybe()
 	exe.EXPECT().Identity(mock.Anything).Return(1, 2, true).Maybe()
 	p.executables = exe
 	// Most tests exercise steady state; startup tests set the window back.
@@ -236,7 +236,7 @@ func TestPermissionPromptCapDescriptions(t *testing.T) {
 func TestPermissionPromptDedupe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		exe := newMockpromptExecutables(t)
-		exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted, "").Times(3)
+		exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted).Times(3)
 		first := exe.EXPECT().Identity(testExe).Return(1, 2, true).Once()
 		second := exe.EXPECT().Identity(testExe).Return(1, 3, true).NotBefore(first).Once()
 		exe.EXPECT().Identity(testExe).Return(1, 2, true).NotBefore(second).Once()
@@ -622,7 +622,7 @@ func TestPromptHelperIgnoresPATH(t *testing.T) {
 		want := ""
 		for _, sysDir := range []string{"/usr/bin", "/bin", "/usr/local/bin"} {
 			candidate := filepath.Join(sysDir, name)
-			if trustedHelper(candidate) {
+			if permissions.TrustedHelper(candidate) {
 				want = candidate
 				break
 			}
@@ -630,7 +630,7 @@ func TestPromptHelperIgnoresPATH(t *testing.T) {
 		if got != want || (err != nil) != (want == "") {
 			t.Fatalf("Resolve(%q) = %q, %v; want %q", name, got, err, want)
 		}
-		if trustedHelper(filepath.Join(dir, name)) {
+		if permissions.TrustedHelper(filepath.Join(dir, name)) {
 			t.Fatal("accepted helper under untrusted temporary directory")
 		}
 	}
@@ -714,7 +714,7 @@ func TestPermissionPromptRestatsBeforeGrant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				exe := newMockpromptExecutables(t)
-				exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted, "").Once()
+				exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted).Once()
 				h := newPromptHarness(t, answer("1h"), func(p *PermissionPrompter) { p.executables = exe })
 				h.lookPath("notify-send", testNotifySend, nil)
 				resolve := h.runner.EXPECT().Resolve("pkexec").Return(testPkexec, nil).Once()
@@ -770,7 +770,7 @@ func TestPermissionPromptIdentityMismatchDoesNotChargeLimits(t *testing.T) {
 
 		h.lookPath("notify-send", testNotifySend, nil)
 		exe.EXPECT().Identity(testExe).Return(1, 2, true).Once()
-		exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted, "").Once()
+		exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted).Once()
 		h.deny(testExe, domain.CapCapture)
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
@@ -810,11 +810,11 @@ func TestPermissionPromptRejectsActionWhenTrustDeteriorates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		exe := newMockpromptExecutables(t)
 		exe.EXPECT().Identity(testExe).Return(1, 2, true).Twice()
-		initial := exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted, "").Once()
+		initial := exe.EXPECT().Trust(testExe).Return(permissions.TrustTrusted).Once()
 		h := newPromptHarness(t, answer("always"), func(p *PermissionPrompter) { p.executables = exe })
 		h.lookPath("notify-send", testNotifySend, nil)
 		resolve := h.runner.EXPECT().Resolve("pkexec").Return(testPkexec, nil).Once()
-		exe.EXPECT().Trust(testExe).Return(permissions.TrustReplaceable, "").NotBefore(initial, resolve).Once()
+		exe.EXPECT().Trust(testExe).Return(permissions.TrustReplaceable).NotBefore(initial, resolve).Once()
 		h.deny(testExe, domain.CapCapture)
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
@@ -877,8 +877,8 @@ func TestPermissionPromptBatchChooseEach(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		exe := newMockpromptExecutables(t)
 		exe.EXPECT().Identity(mock.Anything).Return(1, 2, true).Maybe()
-		exe.EXPECT().Trust("/usr/bin/a").Return(permissions.TrustTrusted, "").Maybe()
-		exe.EXPECT().Trust("/home/u/b").Return(permissions.TrustReplaceable, "").Maybe()
+		exe.EXPECT().Trust("/usr/bin/a").Return(permissions.TrustTrusted).Maybe()
+		exe.EXPECT().Trust("/home/u/b").Return(permissions.TrustReplaceable).Maybe()
 		var replies []string
 		h := newPromptHarness(t, func(_ context.Context, _ *promptHarness, path string, args []string) (string, int, error) {
 			if path == testNotifySend && slices.Contains(args, "--wait") {
