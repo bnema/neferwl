@@ -25,14 +25,24 @@ type Scene struct {
 	Output                    string
 	Seq                       uint64
 	OutputWidth, OutputHeight int
-	Scale                     float64
+	Scale float64
 	// Transform is how the output target holds this scene
 	// (wl_output.transform); 0 for capture child scenes. OutputWidth and
 	// OutputHeight are already in the transformed (logical) orientation.
 	Transform BufferTransform
 	// Off turns the display off (output power management): nothing is
 	// drawn until a scene without it.
-	Off        bool
+	Off bool
+	// DimBehind draws the Dim veil under every window instead, right over
+	// the background and bottom layers (the overview).
+	DimBehind bool
+	// Animating is set by core when a spring, a focus flash or a position
+	// hint fade runs on this output after this frame was computed: the
+	// output reports the flip of the scene to core (OutputFrame), which
+	// moves the animation to the next frame. A scene of a settled output carries false, so a flip
+	// of it wakes nobody. It describes scheduling, not drawing: SameAs and
+	// the renderer ignore it.
+	Animating  bool
 	Background string
 	// Font is the configured font path (Config.Font): a font change makes
 	// a new scene, so outputs redraw their compositor text.
@@ -56,11 +66,8 @@ type Scene struct {
 	// included) inside WorkspaceClip when set, with black at this opacity,
 	// 0 to 1, under the first
 	// visible float. 0 draws nothing.
-	Dim float64
-	// DimBehind draws the Dim veil under every window instead, right over
-	// the background and bottom layers (the overview).
-	DimBehind bool
-	Windows   []SceneWindow
+	Dim     float64
+	Windows []SceneWindow
 	// Separators are the lines between windows, drawn in slice order with
 	// the Border colors: tile lines over the tiles, under the floats; a
 	// float's border right after the float.
@@ -103,13 +110,6 @@ type Scene struct {
 	Flash *FocusFlash
 	// PositionHint is drawn on the physical output only, never in captures.
 	PositionHint PositionHint
-	// Animating is set by core when a spring, a focus flash or a position
-	// hint fade runs on this output after this frame was computed: the
-	// output reports the flip of the scene to core (OutputFrame), which
-	// moves the animation to the next frame. A scene of a settled output carries false, so a flip
-	// of it wakes nobody. It describes scheduling, not drawing: SameAs and
-	// the renderer ignore it.
-	Animating bool
 	// Routes is the content-route generation this output must receive before
 	// rendering the scene, except after the bounded output route wait.
 	Routes uint64
@@ -257,6 +257,11 @@ type SceneWindow struct {
 	// Floating windows draw at their placed size. Below marks a native
 	// covering float behind the column group.
 	Floating, Below bool
+	// Popups are drawn from their content only: no border, no background.
+	Popup bool
+	// OverLayers popups hang from a layer surface: drawn over the top and
+	// overlay layers. Window popups stay with the windows, under them.
+	OverLayers bool
 	// Dim darkens the window, border included, with black at this
 	// opacity, 0 to 1: a stashed window peeking in. 0 draws nothing.
 	Dim float64
@@ -273,11 +278,6 @@ type SceneWindow struct {
 	// animating (appearing, leaving, an overview card in flight): it
 	// replaces Preview for drawing only; the window keeps its kind.
 	Zoom float64
-	// Popups are drawn from their content only: no border, no background.
-	Popup bool
-	// OverLayers popups hang from a layer surface: drawn over the top and
-	// overlay layers. Window popups stay with the windows, under them.
-	OverLayers bool
 	// SDRExpansion, when Active, expands this window's plain-SDR
 	// surfaces (root and subsurfaces, never popups) into the HDR output's
 	// headroom with this curve. Core sets it only on HDR outputs; the

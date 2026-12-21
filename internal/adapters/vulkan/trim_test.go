@@ -248,3 +248,48 @@ func TestTrimFreesHiddenWindowsSooner(t *testing.T) {
 		t.Fatalf("returning window shows %v", got)
 	}
 }
+
+// A visible wl_shm window that once allocated a second GPU buffer retires the
+// idle slot once idleTTL passes, keeping bufs[0] populated with the live copy.
+func TestTrimRetiresStaleSecondarySHMCopy(t *testing.T) {
+	r := newTestRenderer(t, 32, 32)
+	defer r.Close()
+	a := solidContent(t, 16, 16, color.RGBA{255, 0, 0, 255})
+	a.ID, a.Seq, a.Version = 1, 1, 1
+	b := solidContent(t, 16, 16, color.RGBA{0, 255, 0, 255})
+	b.ID, b.Seq, b.Version = 1, 2, 2
+	scene := domain.Scene{Background: "#000000", Windows: []domain.SceneWindow{{ID: 1, Rect: domain.Rect{W: 16, H: 16}}}}
+
+	if err := render(r, scene, map[domain.WindowID]domain.SurfaceContent{1: a}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an in-flight previous frame so shmCopyFor allocates bufs[1].
+	s := r.shm[shmKey{win: 1}]
+	if s == nil || s.bufs[0] == nil {
+		t.Fatal("missing initial shm copy")
+	}
+	r.completed = 0
+	s.bufs[0].gpu.last = r.frame
+	if err := render(r, scene, map[domain.WindowID]domain.SurfaceContent{1: b}); err != nil {
+		t.Fatal(err)
+	}
+	if s.bufs[0] == nil || s.bufs[1] == nil {
+		t.Fatalf("expected both shm slots populated, got %v / %v", s.bufs[0] != nil, s.bufs[1] != nil)
+	}
+
+	start := time.Unix(2000, 0)
+	if err := r.Trim(start); err != nil {
+		t.Fatal(err)
+	}
+	// Keep drawing the settled window on a newer frame so only the old slot ages out.
+	if err := render(r, scene, map[domain.WindowID]domain.SurfaceContent{1: b}); err != nil {
+		t.Fatal(err)
+	}
+	trimSettled(t, r, start.Add(idleTTL))
+	if s.bufs[0] == nil || s.bufs[1] != nil {
+		t.Fatalf("expected stale secondary shm slot retired, got bufs[0]=%v bufs[1]=%v", s.bufs[0] != nil, s.bufs[1] != nil)
+	}
+	if got := readPixels(t, r).RGBAAt(4, 4); got != (color.RGBA{0, 255, 0, 255}) {
+		t.Fatalf("active copy corrupted after trim: %v", got)
+	}
+}

@@ -73,6 +73,22 @@ func (r *Renderer) Trim(now time.Time) error {
 			if stale(s.last, key.win) {
 				r.retireShm(s)
 				r.removeShm(key)
+				continue
+			}
+			// A visible window that once animated can hold a second GPU copy
+			// that is no longer needed once it settles; retire the stale slot
+			// and keep bufs[0] populated.
+			if s.bufs[0] != nil && s.bufs[1] != nil {
+				for j, c := range s.bufs {
+					if stale(c.gpu.last, key.win) {
+						r.retire(c.gpu.last, func() { r.freeShmCopy(c) })
+						s.bufs[j] = nil
+						if s.bufs[0] == nil {
+							s.bufs[0], s.bufs[1] = s.bufs[1], nil
+						}
+						break
+					}
+				}
 			}
 		}
 		for id, im := range r.imports {
