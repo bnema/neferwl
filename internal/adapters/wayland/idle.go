@@ -1,7 +1,6 @@
 package wayland
 
 import (
-	"context"
 	"time"
 
 	"bnema.dev/purego-libwayland/server"
@@ -116,38 +115,11 @@ func (s *Server) inhibited() bool {
 	return len(s.idleWindows) > 0 || s.busInhibited
 }
 
-// forwardBusIdle applies D-Bus idle inhibition and simulated activity on
-// the display goroutine. A closed channel stops only its own forwarding.
-func (s *Server) forwardBusIdle(ctx context.Context) {
-	inhibited, activity := s.channels.IdleInhibited, s.channels.IdleActivity
-	for inhibited != nil || activity != nil {
-		var apply func()
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.display.Stopped():
-			return
-		case on, ok := <-inhibited:
-			if !ok {
-				inhibited = nil
-				continue
-			}
-			apply = func() {
-				wasHeld := s.inhibited()
-				s.busInhibited = on
-				s.syncIdle(wasHeld)
-			}
-		case _, ok := <-activity:
-			if !ok {
-				activity = nil
-				continue
-			}
-			apply = s.userActivity
-		}
-		if !s.display.Do(apply) {
-			return
-		}
-	}
+// setBusInhibited applies D-Bus idle inhibition.
+func (s *Server) setBusInhibited(on bool) {
+	wasHeld := s.inhibited()
+	s.busInhibited = on
+	s.syncIdle(wasHeld)
 }
 
 // armIdle restarts n's timer, unless an inhibitor holds it. The timer

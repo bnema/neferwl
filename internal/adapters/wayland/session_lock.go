@@ -213,24 +213,6 @@ func (s *Server) forwardBackendSecurity(ctx context.Context) {
 	}
 }
 
-func (s *Server) forwardSecurityEvents(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.display.Stopped():
-			return
-		case event, ok := <-s.channels.SecurityEvents:
-			if !ok {
-				return
-			}
-			if !s.display.Do(func() { s.applySecurityEvent(event) }) {
-				return
-			}
-		}
-	}
-}
-
 func (s *Server) applySecurityEvent(event ports.SecurityBackendEvent) {
 	switch v := event.(type) {
 	case ports.SecurityOutputAdded:

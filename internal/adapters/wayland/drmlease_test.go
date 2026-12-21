@@ -272,7 +272,7 @@ func TestLeaseMessagesRemainOrderedWhenChannelFull(t *testing.T) {
 		requests <- ports.LeaseRequest{ID: 99}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
-		go func() { s.forwardLeaseRequests(ctx); close(done) }()
+		go func() { s.forwardInbound(ctx); close(done) }()
 		defer func() { cancel(); <-done }()
 		s.sendLeaseRequest(ports.LeaseRequest{ID: 1})
 		s.sendLeaseRequest(ports.LeaseRevoke{Card: "card", LeaseID: 1})

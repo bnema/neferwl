@@ -1,7 +1,6 @@
 package wayland
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -58,35 +57,17 @@ func (s *Server) closeLeaseFiles(event ports.LeaseMessage) {
 	}
 }
 
-func (s *Server) forwardLeases(ctx context.Context) {
-	// Messages own their fds: close those still queued when the display stops.
-	defer func() {
-		for {
-			select {
-			case event, ok := <-s.channels.LeaseEvents:
-				if !ok {
-					return
-				}
-				s.closeLeaseFiles(event)
-			default:
-				return
-			}
-		}
-	}()
+// closeQueuedLeaseEvents closes the fds of the lease events never applied.
+func (s *Server) closeQueuedLeaseEvents() {
 	for {
 		select {
-		case <-ctx.Done():
-			return
-		case <-s.display.Stopped():
-			return
 		case event, ok := <-s.channels.LeaseEvents:
 			if !ok {
 				return
 			}
-			if !s.display.Do(func() { s.applyLeaseEvent(event) }) {
-				s.closeLeaseFiles(event)
-				return
-			}
+			s.closeLeaseFiles(event)
+		default:
+			return
 		}
 	}
 }
@@ -129,8 +110,8 @@ func (s *Server) applyLeaseEvent(event ports.LeaseMessage) {
 	}
 }
 
-// sendLeaseRequest enqueues without blocking the display. One sender drains
-// this queue in order even when the backend channel is full.
+// sendLeaseRequest enqueues without blocking the display. forwardInbound
+// drains this queue in order even when the backend channel is full.
 func (s *Server) sendLeaseRequest(event ports.LeaseMessage) {
 	if s.channels.LeaseRequests == nil {
 		return
@@ -143,37 +124,26 @@ func (s *Server) sendLeaseRequest(event ports.LeaseMessage) {
 	default:
 	}
 }
-func (s *Server) forwardLeaseRequests(ctx context.Context) {
-	for {
-		s.leaseMu.Lock()
-		if len(s.leaseOut) == 0 {
-			s.leaseMu.Unlock()
-			select {
-			case <-s.leaseReady:
-				continue
-			case <-ctx.Done():
-				return
-			case <-s.display.Stopped():
-				return
-			}
-		}
-		event := s.leaseOut[0]
-		s.leaseMu.Unlock()
-		select {
-		case s.channels.LeaseRequests <- event:
-			s.leaseMu.Lock()
-			s.leaseOut[0] = nil
-			if len(s.leaseOut) == 1 {
-				s.leaseOut = s.leaseOut[:0]
-			} else {
-				s.leaseOut = s.leaseOut[1:]
-			}
-			s.leaseMu.Unlock()
-		case <-ctx.Done():
-			return
-		case <-s.display.Stopped():
-			return
-		}
+
+// nextLeaseRequest is the oldest queued request, nil when there is none.
+func (s *Server) nextLeaseRequest() ports.LeaseMessage {
+	s.leaseMu.Lock()
+	defer s.leaseMu.Unlock()
+	if len(s.leaseOut) == 0 {
+		return nil
+	}
+	return s.leaseOut[0]
+}
+
+// popLeaseRequest drops the request nextLeaseRequest returned, once sent.
+func (s *Server) popLeaseRequest() {
+	s.leaseMu.Lock()
+	defer s.leaseMu.Unlock()
+	s.leaseOut[0] = nil
+	if len(s.leaseOut) == 1 {
+		s.leaseOut = s.leaseOut[:0]
+	} else {
+		s.leaseOut = s.leaseOut[1:]
 	}
 }
 func (s *Server) updateLeaseConnectors(msg ports.LeaseConnectors) {

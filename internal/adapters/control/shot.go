@@ -39,6 +39,9 @@ type Shooter struct {
 	stop      chan struct{}
 	stopped   chan struct{}
 	closeOnce sync.Once
+	// startOnce starts reap on the first shot, or marks it stopped when close
+	// comes first.
+	startOnce sync.Once
 	// security, when set, is sampled after each capture and before the files
 	// are returned: a shot taken as the session locked is dropped.
 	security ports.SessionSecurity
@@ -52,10 +55,10 @@ func (s *Shooter) protected() bool {
 }
 
 // NewShooter writes into dir; each shot's pixel size comes from core.
-// The control server owns its completion goroutine and stops it on Close.
+// The control server owns its completion goroutine, started by the first
+// shot, and stops it on Close.
 func NewShooter(requests chan<- domain.CaptureRequest, done <-chan domain.CaptureDone, dir string) *Shooter {
 	s := &Shooter{requests: requests, done: done, dir: dir, token: make(chan struct{}, 1), orphans: make(map[uint64][]byte), updates: make(chan shotUpdate), stop: make(chan struct{}), stopped: make(chan struct{})}
-	go s.reap()
 	return s
 }
 
@@ -70,6 +73,7 @@ type shotUpdate struct {
 // the kernel releases them when the session process exits.
 func (s *Shooter) close() {
 	s.closeOnce.Do(func() { close(s.stop) })
+	s.startOnce.Do(func() { close(s.stopped) })
 	<-s.stopped
 }
 
@@ -133,6 +137,7 @@ func (s *Shooter) reap() {
 // Shoot captures presented scenes to private PNG files. Raw single shots are
 // unsupported; raw PQ remains available through the every-frame writer.
 func (s *Shooter) Shoot(ctx context.Context, shots []domain.ShotRequest, inline bool) ([]Shot, error) {
+	s.startOnce.Do(func() { go s.reap() })
 	select {
 	case s.token <- struct{}{}:
 		defer func() { <-s.token }()

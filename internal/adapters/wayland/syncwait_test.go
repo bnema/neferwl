@@ -3,6 +3,7 @@ package wayland
 import (
 	"bytes"
 	"context"
+	"errors"
 	"math"
 	"os"
 	"testing"
@@ -89,6 +90,42 @@ func TestImplicitPollHangupWakes(t *testing.T) {
 	if !sw.fired(waits[0]) || !waits[0].failed {
 		t.Fatal("hangup must wake waiter as failed, not ready to publish")
 	}
+}
+
+// The poller goroutine starts with the first implicit wait, once.
+func TestImplicitWaitStartsPollerOnce(t *testing.T) {
+	sw, err := newSyncWaiter(func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	starts := 0
+	sw.start = func() {
+		starts++
+		go func() { sw.run(ctx); close(done) }()
+	}
+	r, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = errors.Join(r.Close(), wr.Close()) }()
+	b := &domain.DMABuf{Planes: []domain.DMABufPlane{{File: r}}}
+	if starts != 0 {
+		t.Fatal("poller started before any wait")
+	}
+	for range 2 {
+		var waits [4]*syncWait
+		if err := sw.watchImplicit(b, &waits); err != nil || waits[0] == nil {
+			t.Fatalf("watch: %v", err)
+		}
+	}
+	if starts != 1 {
+		t.Fatalf("poller started %d times", starts)
+	}
+	cancel()
+	sw.close()
+	<-done
 }
 
 func TestImplicitWaitAndDrop(t *testing.T) {

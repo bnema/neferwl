@@ -552,7 +552,7 @@ func (h *captureHarness) handles(t *testing.T, cc *cclient, want int) []uint32 {
 func (h *captureHarness) snapshot(t *testing.T, ws ...domain.WorkspaceInfo) {
 	t.Helper()
 	snapshot := domain.Workspaces{Outputs: []domain.WorkspaceOutput{{Name: "HEADLESS-1", Workspaces: ws}}}
-	// forwardWorkspaces applies each snapshot with display.Do before receiving
+	// forwardInbound applies each snapshot with display.Do before receiving
 	// another. The second unbuffered send joins the first application.
 	for range 2 {
 		select {

@@ -50,6 +50,9 @@ type Options struct {
 	SyncobjNode             string
 	Keymap                  string
 	RepeatRate, RepeatDelay int
+	// OnStats, when set, runs with each periodic stats report, on its
+	// goroutine: the session needs no ticker of its own.
+	OnStats func()
 	// Clock runs idle notification timers and dates permission checks; nil
 	// is the system clock.
 	Clock ports.Clock
@@ -177,6 +180,7 @@ type Server struct {
 	// commands carries core's client commands to the display goroutine.
 	commands            *postRing[queuedCommand]
 	commandStats        commandStats
+	onStats             func() // Options.OnStats
 	surfaceStatsPending atomic.Bool
 	castInvFn           func()
 	castInvPosted       bool
@@ -487,6 +491,7 @@ func New(opts Options, ch Channels, log zerowrap.Logger) (*Server, error) {
 		s.workspaceIDs = workspaceid.New()
 	}
 	s.clock = opts.Clock
+	s.onStats = opts.OnStats
 	if s.clock == nil {
 		s.clock = clock.System{}
 	}
@@ -719,12 +724,9 @@ func (s *Server) Run(ctx context.Context) error {
 	s.started = time.Now()
 	s.ctx = ctx
 	var wg sync.WaitGroup
-	wg.Add(14)
+	wg.Add(7)
 	go func() { defer wg.Done(); s.forwardBackendSecurity(ctx) }()
-	go func() { defer wg.Done(); s.forwardSecurityEvents(ctx) }()
-	go func() { defer wg.Done(); s.forwardLeases(ctx) }()
-	go func() { defer wg.Done(); s.forwardLeaseRequests(ctx) }()
-	go func() { defer wg.Done(); s.forwardWorkspaces(ctx) }()
+	go func() { defer wg.Done(); s.forwardInbound(ctx) }()
 	go func() { defer wg.Done(); s.forward(ctx) }()
 	go func() { defer wg.Done(); s.forwardCursors(ctx) }()
 	go func() {
@@ -751,12 +753,12 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 	}()
 	go func() { defer wg.Done(); s.logCommandStats(ctx) }()
-	go func() { defer wg.Done(); s.forwardOutputFormats(ctx) }()
-	go func() { defer wg.Done(); s.forwardOutputHeads(ctx) }()
-	go func() { defer wg.Done(); s.forwardOutputApplied(ctx) }()
-	go func() { defer wg.Done(); s.forwardBusIdle(ctx) }()
 	go func() { defer wg.Done(); s.forwardCaptured(ctx.Done()) }()
-	if s.syncWait != nil {
+	// Only implicit dma-buf fences need the waiter's goroutine: the first one
+	// starts it, from the display goroutine, which is this one.
+	waiting := false
+	s.syncWait.start = func() {
+		waiting = true
 		wg.Add(1)
 		go func() { defer wg.Done(); s.syncWait.run(ctx) }()
 	}
@@ -780,54 +782,23 @@ func (s *Server) Run(ctx context.Context) error {
 	s.forgetXwayland()
 	s.stopSecurityContexts()
 	wg.Wait()
+	if !waiting {
+		s.syncWait.discard() // run would have closed it
+	}
 	return err
 }
 
-// forwardOutputHeads delivers backend inventory on the display owner goroutine.
-func (s *Server) forwardOutputHeads(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.display.Stopped():
-			return
-		case heads, ok := <-s.channels.OutputHeads:
-			if !ok {
-				return
-			}
-			if !s.display.Do(func() { s.setOutputHeads(heads) }) {
-				return
-			}
-		}
+// applyOutputResult answers the output configuration a client asked for.
+func (s *Server) applyOutputResult(result domain.OutputApplied) {
+	c := s.outputReplies[result.ID]
+	delete(s.outputReplies, result.ID)
+	if c == nil || !c.res.Alive() {
+		return
 	}
-}
-
-func (s *Server) forwardOutputApplied(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.display.Stopped():
-			return
-		case result, ok := <-s.channels.OutputApplied:
-			if !ok {
-				return
-			}
-			if !s.display.Do(func() {
-				c := s.outputReplies[result.ID]
-				delete(s.outputReplies, result.ID)
-				if c == nil || !c.res.Alive() {
-					return
-				}
-				if result.Err != nil {
-					c.res.SendFailed()
-				} else {
-					c.res.SendSucceeded()
-				}
-			}) {
-				return
-			}
-		}
+	if result.Err != nil {
+		c.res.SendFailed()
+	} else {
+		c.res.SendSucceeded()
 	}
 }
 
@@ -839,28 +810,11 @@ const damageHistory = 4
 // allocation serves damageHistoryCap-damageHistory+1 publications.
 const damageHistoryCap = 8 * damageHistory
 
-// forwardOutputFormats applies the outputs' scanout formats on the
-// display goroutine.
-func (s *Server) forwardOutputFormats(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.display.Stopped():
-			return
-		case f, ok := <-s.channels.OutputFormats:
-			if !ok {
-				return
-			}
-			if !s.display.Do(func() {
-				s.setOutputHDR(f)
-				if s.dmabuf != nil {
-					s.dmabuf.setOutputFormats(f)
-				}
-			}) {
-				return
-			}
-		}
+// applyOutputFormats applies an output's scanout formats.
+func (s *Server) applyOutputFormats(f domain.OutputFormats) {
+	s.setOutputHDR(f)
+	if s.dmabuf != nil {
+		s.dmabuf.setOutputFormats(f)
 	}
 }
 

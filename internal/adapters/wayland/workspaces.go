@@ -1,7 +1,6 @@
 package wayland
 
 import (
-	"context"
 	"encoding/binary"
 	"slices"
 
@@ -179,23 +178,6 @@ func (m *workspaceManager) leaveOutputs(g *workspaceGroup) {
 	for res := range g.outputs {
 		if res.Alive() {
 			g.res.SendOutputLeave(wayland.WrapOutput(res))
-		}
-	}
-}
-func (s *Server) forwardWorkspaces(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.display.Stopped():
-			return
-		case snapshot, ok := <-s.channels.Workspaces:
-			if !ok {
-				return
-			}
-			if !s.display.Do(func() { s.updateWorkspaces(snapshot) }) {
-				return
-			}
 		}
 	}
 }

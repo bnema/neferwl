@@ -1,33 +1,19 @@
 package app
 
 import (
-	"context"
-	"time"
-
-	"github.com/bnema/neferwl/internal/core"
 	"bnema.dev/zerowrap"
+	"github.com/bnema/neferwl/internal/core"
 )
 
-// commandStatsEvery is how often the command outbox counters are logged,
-// like the output and input stats.
-const commandStatsEvery = 10 * time.Second
-
-// logCommandStats logs core's command counters every commandStatsEvery
-// until ctx ends. A queued command or a flush wait means the display goroutine
-// held core's commands up; a period with no counter set logs nothing (a wait
-// that ends after the tick still logs, with no new command).
-func logCommandStats(ctx context.Context, c *core.Core, log zerowrap.Logger) {
-	t := time.NewTicker(commandStatsEvery)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
+// coreStatsReport logs core's command counters; the wayland server runs it
+// with its own periodic stats. A queued command or a flush wait means the
+// display goroutine held core's commands up; a period with no counter set logs
+// nothing (a wait that ends after the report still logs, with no new command).
+func coreStatsReport(c *core.Core, log zerowrap.Logger) func() {
+	return func() {
 		s := c.CommandStats()
 		if s == (core.CommandStats{}) {
-			continue
+			return
 		}
 		log.Info().Int("direct", s.Direct).Int("queued", s.Queued).Int("merged", s.Merged).
 			Uint64("max_backlog", s.MaxBacklog).

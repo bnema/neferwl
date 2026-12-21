@@ -128,6 +128,9 @@ func (s *Server) logCommandStats(ctx context.Context) {
 		case <-t.C:
 			s.reportCommandStats()
 			s.postSurfaceStats()
+			if s.onStats != nil {
+				s.onStats()
+			}
 		}
 	}
 }

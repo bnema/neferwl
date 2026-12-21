@@ -234,6 +234,9 @@ func (s displayAcquireSource) add(fd int, onReadable func()) (acquireRemover, er
 // commits that waited for it. Explicit waits are display-loop sources; the
 // goroutine (run) with its pipe polls implicit dma-buf fences only.
 type syncWaiter struct {
+	// start, when set, launches run before the first implicit wait is added;
+	// display goroutine only.
+	start func()
 	// src and pace serve explicit waits, which run on the display loop:
 	// src registers the eventfd there, pace applies what the fired wait
 	// unblocked (display goroutine only).
@@ -446,6 +449,10 @@ func (sw *syncWaiter) add(fd int) *syncWait {
 	}
 	sw.added = append(sw.added, w)
 	sw.mu.Unlock()
+	if sw.start != nil {
+		sw.start()
+		sw.start = nil
+	}
 	_, _ = sw.pipeW.Write([]byte{0})
 	return w
 }
