@@ -215,12 +215,16 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 	var requests capture.Requests
 	ctx, cancelCaptures := context.WithCancel(ctx)
 	requests.Init(ctx, opts.Captured)
-	pipeline := capture.NewPipeline(ctx, opts.Captured)
-	var captureCursor domain.CaptureCursor
-	pipeline.Security, pipeline.CPUReadback, pipeline.Log = opts.Security, true, opts.Log
-	if opts.NewCaptureRenderer != nil {
-		pipeline.EnableOffscreen(opts.NewCaptureRenderer)
+	newPipeline := func() *capture.Pipeline {
+		p := capture.NewPipeline(ctx, opts.Captured)
+		p.Security, p.CPUReadback, p.Log = opts.Security, true, opts.Log
+		if opts.NewCaptureRenderer != nil {
+			p.EnableOffscreen(opts.NewCaptureRenderer)
+		}
+		return p
 	}
+	pipeline := newPipeline()
+	var captureCursor domain.CaptureCursor
 	defer func() {
 		// An error path out of a gated frame: what it held is failed.
 		pipeline.EndGate(capture.ErrFrameNotPresented)
@@ -242,6 +246,13 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 		// Whatever this frame had handed to a worker is failed with it.
 		pipeline.EndGate(capture.GateVerdict(reason))
 		requests.FailPending(reason)
+	}
+	// ended is the result of a failure: none once the session is stopping.
+	ended := func(err error) error {
+		if ctx.Err() != nil {
+			return nil //nolint:nilerr // a stopping session explains the failure
+		}
+		return err
 	}
 	// A transition is its own frame, never a locker-buffer-dependent frame.
 	// Keep its epoch through the fence wait and report only actual completion.
@@ -390,11 +401,92 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 	holdTimer := time.NewTimer(time.Hour)
 	holdTimer.Stop()
 	defer holdTimer.Stop()
-	// Retirement uses the surfaces seenRetire grace period (one second).
 	retireTimer := clk.NewTimer(time.Hour)
 	retireTimer.Stop()
 	defer retireTimer.Stop()
 	var retireDue <-chan time.Time
+	// replaceRenderer joins the capture workers and returns every lease to
+	// the old renderer before releasing any of its storage.
+	replaceRenderer := func(next ports.Renderer) {
+		pipeline.EndGate(capture.ErrFrameNotPresented)
+		pipeline.Close(r)
+		r.Close()
+		r = next
+		pipeline = newPipeline()
+	}
+	// applyHDR replaces the HDR settings in place. Enable and SDR white
+	// rebuild the renderer (as DRM restarts its output) on the same
+	// output: no screen is removed. The peak only changes the caps.
+	applyHDR := func(want domain.OutputHDRSettings) error {
+		want = want.Normalized()
+		if want == hdrSettings {
+			return nil
+		}
+		if want.Enabled == hdrSettings.Enabled && want.SDRBrightness == hdrSettings.SDRBrightness {
+			hdrSettings = want
+			if !reportCaps(ctx, opts, hdrSettings, confirmed) {
+				return ctx.Err()
+			}
+			return nil
+		}
+		next, err := opts.NewRenderer(opts.Width, opts.Height)
+		if err != nil {
+			return fmt.Errorf("recreate renderer: %w", err)
+		}
+		nextConfirmed := setupHDR(next, opts, want)
+		replaceRenderer(next)
+		requests.FailPending(capture.ErrFrameNotPresented)
+		hdrSettings, confirmed = want, nextConfirmed
+		if want.Enabled || formats {
+			if !reportFormats(ctx, opts, confirmed) {
+				return ctx.Err()
+			}
+			formats = true
+		}
+		if !reportCaps(ctx, opts, hdrSettings, confirmed) {
+			return ctx.Err()
+		}
+		// Redraw the current scene on the new renderer.
+		dirty, securityKnown = haveScene, false
+		cursorScale = -1
+		reports.Reset()
+		return nil
+	}
+	applyMode := func(mode domain.OutputMode) error {
+		if mode.Width <= 0 || mode.Height <= 0 || mode.RefreshMilli < 0 {
+			return fmt.Errorf("invalid output mode: %dx%d@%d", mode.Width, mode.Height, mode.RefreshMilli)
+		}
+		if mode.Width == opts.Width && mode.Height == opts.Height && mode.RefreshMilli == opts.RefreshMilli {
+			return nil
+		}
+		if mode.Width != opts.Width || mode.Height != opts.Height {
+			next, err := opts.NewRenderer(mode.Width, mode.Height)
+			if err != nil {
+				return fmt.Errorf("recreate renderer: %w", err)
+			}
+			if confirmed != nil {
+				if err := enableHDR(next, hdrSettings, opts.Log); err != nil {
+					next.Close()
+					return fmt.Errorf("recreate HDR targets: %w", err)
+				}
+			}
+			replaceRenderer(next)
+		}
+		requests.FailPending(capture.ErrFrameNotPresented)
+		opts.SetMode(mode.Width, mode.Height, mode.RefreshMilli)
+		period = refreshPeriod(opts.RefreshMilli)
+		if pace != nil {
+			pace.Stop()
+		}
+		paceDue = nil
+		// Wait for a scene laid out for the new mode, even if its Seq
+		// matches the old one. A protected output needs a new black proof.
+		haveScene = haveScene && scene.OutputWidth == mode.Width && scene.OutputHeight == mode.Height
+		dirty, securityKnown = haveScene, false
+		cursorScale = -1
+		reports.Reset()
+		return nil
+	}
 	for {
 		// A frame that left its gate open (any path out but its present) fails
 		// what it held: nothing is delivered for a frame that did not present.
@@ -403,16 +495,13 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 			return nil
 		}
 		if err := checkSecurity(); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
+			return ended(err)
 		}
 		// Requests wait for a scene that shows their indicator, at most
 		// capture.HoldFor (see capture.Hold).
 		if table.Retiring() {
 			if retireDue == nil {
-				retireTimer.Reset(time.Second)
+				retireTimer.Reset(surfaces.SeenRetire)
 				retireDue = retireTimer.C()
 			}
 		} else {
@@ -430,97 +519,6 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 		}
 		if holdDue == nil {
 			holdTimer.Stop()
-		}
-		// applyHDR replaces the HDR settings in place. Enable and SDR white
-		// rebuild the renderer (as DRM restarts its output) on the same
-		// output: no screen is removed. The peak only changes the caps.
-		applyHDR := func(want domain.OutputHDRSettings) error {
-			want = want.Normalized()
-			if want == hdrSettings {
-				return nil
-			}
-			if want.Enabled == hdrSettings.Enabled && want.SDRBrightness == hdrSettings.SDRBrightness {
-				hdrSettings = want
-				if !reportCaps(ctx, opts, hdrSettings, confirmed) {
-					return ctx.Err()
-				}
-				return nil
-			}
-			next, err := opts.NewRenderer(opts.Width, opts.Height)
-			if err != nil {
-				return fmt.Errorf("recreate renderer: %w", err)
-			}
-			nextConfirmed := setupHDR(next, opts, want)
-			pipeline.EndGate(capture.ErrFrameNotPresented)
-			pipeline.Close(r)
-			r.Close()
-			r = next
-			pipeline = capture.NewPipeline(ctx, opts.Captured)
-			pipeline.Security, pipeline.CPUReadback, pipeline.Log = opts.Security, true, opts.Log
-			if opts.NewCaptureRenderer != nil {
-				pipeline.EnableOffscreen(opts.NewCaptureRenderer)
-			}
-			requests.FailPending(capture.ErrFrameNotPresented)
-			hdrSettings, confirmed = want, nextConfirmed
-			if want.Enabled || formats {
-				if !reportFormats(ctx, opts, confirmed) {
-					return ctx.Err()
-				}
-				formats = true
-			}
-			if !reportCaps(ctx, opts, hdrSettings, confirmed) {
-				return ctx.Err()
-			}
-			// Redraw the current scene on the new renderer.
-			dirty, securityKnown = haveScene, false
-			cursorScale = -1
-			reports.Reset()
-			return nil
-		}
-		applyMode := func(mode domain.OutputMode) error {
-			if mode.Width <= 0 || mode.Height <= 0 || mode.RefreshMilli < 0 {
-				return fmt.Errorf("invalid output mode: %dx%d@%d", mode.Width, mode.Height, mode.RefreshMilli)
-			}
-			if mode.Width == opts.Width && mode.Height == opts.Height && mode.RefreshMilli == opts.RefreshMilli {
-				return nil
-			}
-			if mode.Width != opts.Width || mode.Height != opts.Height {
-				next, err := opts.NewRenderer(mode.Width, mode.Height)
-				if err != nil {
-					return fmt.Errorf("recreate renderer: %w", err)
-				}
-				if confirmed != nil {
-					if err := enableHDR(next, hdrSettings, opts.Log); err != nil {
-						next.Close()
-						return fmt.Errorf("recreate HDR targets: %w", err)
-					}
-				}
-				// Join workers and return every lease to its original renderer
-				// before releasing any of that renderer's storage.
-				pipeline.EndGate(capture.ErrFrameNotPresented)
-				pipeline.Close(r)
-				r.Close()
-				r = next
-				pipeline = capture.NewPipeline(ctx, opts.Captured)
-				pipeline.Security, pipeline.CPUReadback, pipeline.Log = opts.Security, true, opts.Log
-				if opts.NewCaptureRenderer != nil {
-					pipeline.EnableOffscreen(opts.NewCaptureRenderer)
-				}
-			}
-			requests.FailPending(capture.ErrFrameNotPresented)
-			opts.SetMode(mode.Width, mode.Height, mode.RefreshMilli)
-			period = refreshPeriod(opts.RefreshMilli)
-			if pace != nil {
-				pace.Stop()
-			}
-			paceDue = nil
-			// Wait for a scene laid out for the new mode, even if its Seq
-			// matches the old one. A protected output needs a new black proof.
-			haveScene = haveScene && scene.OutputWidth == mode.Width && scene.OutputHeight == mode.Height
-			dirty, securityKnown = haveScene, false
-			cursorScale = -1
-			reports.Reset()
-			return nil
 		}
 		// A frame held for a route change's contents renders at the deadline.
 		if d, wait := gate.WaitForFrame(clk.Now(), dirty && haveScene, scene.Security.Protected, opts.protected); wait {
@@ -592,10 +590,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 				opts.SecurityChanges = nil
 			}
 			if err := checkSecurity(); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+				return ended(err)
 			}
 			continue
 		case b := <-pipeline.Completed():
@@ -604,20 +599,14 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 			// lease before any transition path can error or block.
 			pipeline.Recycle(b, r)
 			if err := checkSecurity(); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+				return ended(err)
 			}
 			continue
 		case b := <-pipeline.HiddenCompleted():
 			activity()
 			pipeline.RecycleHidden(b)
 			if err := checkSecurity(); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+				return ended(err)
 			}
 			pipeline.Retire(scene)
 			continue
@@ -659,10 +648,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 			if err := checkSecurity(); err != nil {
 				// q has left incoming but is not yet owned by requests/workers.
 				capture.Fail(ctx, q, capture.ErrOutputStopped, opts.Captured)
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+				return ended(err)
 			}
 			var refuse error
 			if opts.protected() {
@@ -678,10 +664,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 				trim.Reset(trimEvery)
 			}
 			if err := checkSecurity(); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+				return ended(err)
 			}
 			// An idle output renders nothing: free what windows that left
 			// it held, and the child of an ended session.
@@ -701,10 +684,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 				continue
 			}
 			if err := checkSecurity(); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+				return ended(err)
 			}
 			acceptScene(s)
 		case b, ok := <-contents:
@@ -714,10 +694,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 				continue
 			}
 			if err := checkSecurity(); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+				return ended(err)
 			}
 			update(b)
 		case c, ok := <-cursor:
@@ -727,10 +704,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 				continue
 			}
 			if err := checkSecurity(); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+				return ended(err)
 			}
 			// Cursor images are sampled by captures and debug screenshots.
 			// Motion alone does not redraw the display.
@@ -745,10 +719,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 					scenes = nil
 				} else {
 					if err := checkSecurity(); err != nil {
-						if ctx.Err() != nil {
-							return nil
-						}
-						return err
+						return ended(err)
 					}
 					acceptScene(s)
 				}
@@ -757,10 +728,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 					contents = nil
 				} else {
 					if err := checkSecurity(); err != nil {
-						if ctx.Err() != nil {
-							return nil
-						}
-						return err
+						return ended(err)
 					}
 					update(b)
 				}
@@ -769,10 +737,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 			}
 		}
 		if err := checkSecurity(); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
+			return ended(err)
 		}
 		if opts.protected() {
 			failRequests(capture.ErrSessionProtected)
@@ -817,10 +782,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 			}
 		}
 		if err := checkSecurity(); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
+			return ended(err)
 		}
 		if !haveScene {
 			continue
@@ -860,10 +822,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 				}
 			}
 			if err := pipeline.WaitHidden(ctx); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return fmt.Errorf("workspace frame fence: %w", err)
+				return ended(fmt.Errorf("workspace frame fence: %w", err))
 			}
 		}
 		// Captures never show the capture indicator or the position hint, and
@@ -877,10 +836,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 			waitErr := syncfile.Wait(ctx, pdone)
 			logging.CloseFile(opts.Log, pdone, "plain render fence")
 			if waitErr != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return fmt.Errorf("plain frame fence: %w", waitErr)
+				return ended(fmt.Errorf("plain frame fence: %w", waitErr))
 			}
 		}
 		if perr != nil {
@@ -906,10 +862,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 				waitErr := syncfile.Wait(ctx, xdone)
 				logging.CloseFile(opts.Log, xdone, "excluded render fence")
 				if waitErr != nil {
-					if ctx.Err() != nil {
-						return nil
-					}
-					return fmt.Errorf("excluded frame fence: %w", waitErr)
+					return ended(fmt.Errorf("excluded frame fence: %w", waitErr))
 				}
 			}
 			if renderErr != nil {
@@ -936,10 +889,7 @@ func RunOutput(ctx context.Context, opts Options, scenes <-chan domain.Scene, co
 			err = syncfile.Wait(ctx, done)
 			err = errors.Join(err, done.Close())
 			if err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return fmt.Errorf("frame fence: %w", err)
+				return ended(fmt.Errorf("frame fence: %w", err))
 			}
 		}
 		if len(normal) > 0 {
