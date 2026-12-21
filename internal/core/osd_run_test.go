@@ -71,6 +71,21 @@ func TestOSDHoldThroughRun(t *testing.T) {
 	})
 }
 
+func TestOSDHoldTimerStoppedOnShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := portsmocks.NewMockClock(t)
+		clock.EXPECT().Now().Return(time.Unix(0, 0))
+		timer := portsmocks.NewMockTimer(t)
+		fire := make(chan time.Time, 1)
+		clock.EXPECT().NewTimer(400 * time.Millisecond).Return(timer).Once()
+		timer.EXPECT().C().Return(fire).Once()
+		timer.EXPECT().Stop().Return(true).Once()
+		h := newHint(t, core.Options{Clock: clock})
+		h.input <- ports.KeyEvent{Keysym: "Super_L", Pressed: true, Mods: domain.ModSuper}
+		synctest.Wait()
+	})
+}
+
 func TestOSDPinThroughRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHintConfig(t, core.Options{}, func(cfg *domain.Config) { cfg.Binds["Cmd+p"] = "osd-pin" })

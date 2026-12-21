@@ -512,29 +512,23 @@ func New(opts Options, ch Channels, log zerowrap.Logger) (*Server, error) {
 	var node *renderNode
 	if opts.syncDev != nil {
 		s.syncDev = opts.syncDev
-		if s.syncWait, err = newSyncWaiter(s.signalPacer); err != nil {
-			cleanup()
-			d.Close()
-			return nil, err
-		}
 	} else if opts.SyncobjNode != "" {
 		if node, err = openSyncobj(opts.SyncobjNode); err != nil {
 			log.Info().Err(err).Msg("explicit sync off")
-			node = nil
-		} else if s.syncWait, err = newSyncWaiter(s.signalPacer); err != nil {
-			node.close(log)
 			node = nil
 		} else {
 			s.syncDev = node
 		}
 	}
 	// Implicit dma-buf fences also need this waiter when explicit sync is off.
-	if s.syncWait == nil {
-		if s.syncWait, err = newSyncWaiter(s.signalPacer); err != nil {
-			cleanup()
-			d.Close()
-			return nil, err
+	if s.syncWait, err = newSyncWaiter(s.signalPacer); err != nil {
+		if node != nil {
+			node.close(log)
+			s.syncDev = nil
 		}
+		cleanup()
+		d.Close()
+		return nil, err
 	}
 	s.colorIdentity = map[string]uint64{}
 	s.colorDescriptions = map[*server.Resource]colorDescription{}

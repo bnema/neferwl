@@ -134,6 +134,13 @@ func TestScreencopyProtocol(t *testing.T) {
 		if req.Region != image.Rect(1, 1, 3, 3) {
 			t.Errorf("region: %v", req.Region)
 		}
+		flags, err := unix.FcntlInt(req.Dst.File.Fd(), unix.F_GETFD, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if flags&unix.FD_CLOEXEC == 0 {
+			t.Errorf("capture shm fd missing FD_CLOEXEC: flags=%#x", flags)
+		}
 		if _, err := req.Dst.File.WriteAt([]byte{1, 2, 3, 255}, 0); err != nil {
 			t.Fatal(err)
 		}

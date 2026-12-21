@@ -1209,6 +1209,7 @@ func (c *Core) Run(ctx context.Context) error {
 	defer c.stopDragHover()
 	defer c.cancelSwitcher()
 	defer c.stopRepeat()
+	defer c.osd.key.stopHold()
 	// Startup commands run once per session. Full launcher queues retain a
 	// bounded remainder, selectable alongside owner events without polling.
 	c.startup = make([][]string, len(c.cfg.Startup))

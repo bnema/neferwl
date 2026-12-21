@@ -251,8 +251,12 @@ func (s *Server) requestCapture(o *output, rect image.Rectangle, cursor bool, b 
 		}
 		req = domain.CaptureRequest{DMABuf: dst, Width: dst.Width, Height: dst.Height, Format: dst.Format}
 	} else {
-		buf := s.buffers[b.Resource].(*buffer)
-		fd, err := unix.Dup(int(buf.pool.file.Fd()))
+		buf, ok := s.buffers[b.Resource].(*buffer)
+		if !ok {
+			s.log.Warn().Str("output", o.name()).Msg("capture: unsupported buffer type")
+			return 0, false
+		}
+		fd, err := unix.FcntlInt(buf.pool.file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 		if err != nil {
 			s.log.Warn().Err(err).Str("output", o.name()).Msg("capture: dup shm fd")
 			return 0, false
