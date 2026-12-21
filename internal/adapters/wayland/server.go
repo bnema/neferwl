@@ -524,7 +524,6 @@ func New(opts Options, ch Channels, log zerowrap.Logger) (*Server, error) {
 	if s.syncWait, err = newSyncWaiter(s.signalPacer); err != nil {
 		if node != nil {
 			node.close(log)
-			s.syncDev = nil
 		}
 		cleanup()
 		d.Close()
