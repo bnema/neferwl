@@ -263,16 +263,19 @@ func TestTrimRetiresStaleSecondarySHMCopy(t *testing.T) {
 	if err := render(r, scene, map[domain.WindowID]domain.SurfaceContent{1: a}); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an in-flight previous frame so shmCopyFor allocates bufs[1].
+	// Simulate an in-flight previous frame so shmCopyFor allocates bufs[1]:
+	// the next frame is not submitted when the copy is picked, so no poll
+	// reaches it, even on a GPU that already finished.
 	s := r.shm[shmKey{win: 1}]
 	if s == nil || s.bufs[0] == nil {
 		t.Fatal("missing initial shm copy")
 	}
-	r.completed = 0
-	s.bufs[0].gpu.last = r.frame
+	first, drawn := s.bufs[0], s.bufs[0].gpu.last
+	first.gpu.last = r.frame + 1
 	if err := render(r, scene, map[domain.WindowID]domain.SurfaceContent{1: b}); err != nil {
 		t.Fatal(err)
 	}
+	first.gpu.last = drawn
 	if s.bufs[0] == nil || s.bufs[1] == nil {
 		t.Fatalf("expected both shm slots populated, got %v / %v", s.bufs[0] != nil, s.bufs[1] != nil)
 	}
