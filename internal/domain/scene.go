@@ -25,7 +25,7 @@ type Scene struct {
 	Output                    string
 	Seq                       uint64
 	OutputWidth, OutputHeight int
-	Scale float64
+	Scale                     float64
 	// Transform is how the output target holds this scene
 	// (wl_output.transform); 0 for capture child scenes. OutputWidth and
 	// OutputHeight are already in the transformed (logical) orientation.
