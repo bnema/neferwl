@@ -118,7 +118,7 @@ func TestStaleRepliesOfPreviousMapAreDropped(t *testing.T) {
 	hs.x.onReply(&xturbo.Reply{Kind: kindGeom, Args: [4]uint32{oldTag}, Raw: rep})
 	require.EqualValues(t, propCount+1, hs.x.Stats().Stale)
 	require.False(t, hs.x.tab.rec(s).ready)
-	require.Equal(t, (uint16(propGeom<<1-1))&^propClientIDs, hs.x.tab.rec(s).pending, "the new map still awaits its own replies")
+	require.Equal(t, (propGeom<<1-1)&^propClientIDs, hs.x.tab.rec(s).pending, "the new map still awaits its own replies")
 }
 
 func TestGetGeometryBadDrawableIsNotReady(t *testing.T) {

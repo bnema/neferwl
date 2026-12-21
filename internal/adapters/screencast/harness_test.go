@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -178,7 +179,7 @@ func tempExe(t *testing.T, name string) peerexe.ExeFile {
 		t.Fatal(err)
 	}
 	st := fi.Sys().(*syscall.Stat_t)
-	return peerexe.ExeFile{Path: path, Dev: uint64(st.Dev), Ino: st.Ino}
+	return peerexe.ExeFile{Path: path, Dev: st.Dev, Ino: st.Ino}
 }
 
 type harnessOpts struct {
@@ -378,7 +379,7 @@ func callErr(t *testing.T, c *zerobus.Conn, dest, path, iface, member, sig strin
 	if err == nil {
 		return "", m
 	}
-	if de, ok := err.(*zerobus.Error); ok {
+	if de, ok := errors.AsType[*zerobus.Error](err); ok {
 		return de.Name, m
 	}
 	return err.Error(), m

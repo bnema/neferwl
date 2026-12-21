@@ -44,7 +44,7 @@ func TestPermissionOutputPower(t *testing.T) {
 	registerProtocol(t, c, output)
 	mgr := bindProtocol(t, c, "zwlr_output_power_manager_v1")
 	registerProtocol(t, c, mgr)
-	modeEv, failed := uint32(power.ZwlrOutputPowerV1EventMode), uint32(power.ZwlrOutputPowerV1EventFailed)
+	modeEv, failed := power.ZwlrOutputPowerV1EventMode, power.ZwlrOutputPowerV1EventFailed
 
 	id, allowed := newEventProxy(c)
 	requestProtocol(t, c, mgr, power.ZwlrOutputPowerManagerV1RequestGetOutputPower, id, output)
@@ -112,7 +112,7 @@ func TestPermissionRetainedOutputConfiguration(t *testing.T) {
 			roundtrip(t, c)
 			if name == "stop then revoke" {
 				requestProtocol(t, c, manager, wlr.ZwlrOutputManagerV1RequestStop)
-				if got := p.next(t, c)[0]; got != uint32(wlr.ZwlrOutputConfigurationV1EventCancelled) {
+				if got := p.next(t, c)[0]; got != wlr.ZwlrOutputConfigurationV1EventCancelled {
 					t.Fatalf("stop sent %d, want cancelled", got)
 				}
 				setPermissions(t, s, permStore(t, ""), true)
@@ -122,7 +122,7 @@ func TestPermissionRetainedOutputConfiguration(t *testing.T) {
 			}
 			setPermissions(t, s, permStore(t, ""), false)
 			requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestApply)
-			if got := p.next(t, c)[0]; got != uint32(wlr.ZwlrOutputConfigurationV1EventCancelled) {
+			if got := p.next(t, c)[0]; got != wlr.ZwlrOutputConfigurationV1EventCancelled {
 				t.Fatalf("submit sent %d, want cancelled", got)
 			}
 		})
@@ -178,13 +178,13 @@ func TestPermissionOutputPowerSetMode(t *testing.T) {
 			requestProtocol(t, c, mgr, power.ZwlrOutputPowerManagerV1RequestGetOutputPower, id, output)
 			if initial == deny {
 				p.none(t, c) // waiting: silent
-			} else if e := p.next(t, c); e[0] != uint32(power.ZwlrOutputPowerV1EventMode) {
+			} else if e := p.next(t, c); e[0] != power.ZwlrOutputPowerV1EventMode {
 				t.Fatalf("initial event %v, want mode", e)
 			}
 			if initial == grant {
 				notify := name == "revoked by watcher"
 				setPermissions(t, s, deny, notify)
-				if notify && p.next(t, c)[0] != uint32(power.ZwlrOutputPowerV1EventFailed) {
+				if notify && p.next(t, c)[0] != power.ZwlrOutputPowerV1EventFailed {
 					t.Fatal("watcher did not fail the power object")
 				}
 			}
@@ -220,7 +220,7 @@ func TestOutputNotificationsCheckCurrentPermission(t *testing.T) {
 			registerProtocol(t, c, output)
 			powerManager := bindProtocol(t, c, "zwlr_output_power_manager_v1")
 			p, e := getOutputPower(t, c, powerManager, output)
-			if e[0] != uint32(power.ZwlrOutputPowerV1EventMode) {
+			if e[0] != power.ZwlrOutputPowerV1EventMode {
 				t.Fatalf("initial power event: %v", e)
 			}
 			g := outputManagementGate
@@ -246,7 +246,7 @@ func TestOutputNotificationsCheckCurrentPermission(t *testing.T) {
 			if got := opcodes(m); !slices.Equal(got, []uint32{g.finished}) {
 				t.Errorf("manager events %v, want only finished", got)
 			}
-			if got := opcodes(p); !slices.Equal(got, []uint32{uint32(power.ZwlrOutputPowerV1EventFailed)}) {
+			if got := opcodes(p); !slices.Equal(got, []uint32{power.ZwlrOutputPowerV1EventFailed}) {
 				t.Errorf("power events %v, want only failed", got)
 			}
 			if listedOn(t, s, g) != 0 || powersOf(t, s) != 0 {

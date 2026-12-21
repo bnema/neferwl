@@ -779,5 +779,5 @@ func (diskPromptExecutables) Identity(path string) (uint64, uint64, bool) {
 	if !ok {
 		return 0, 0, false
 	}
-	return uint64(st.Dev), st.Ino, true
+	return st.Dev, st.Ino, true
 }

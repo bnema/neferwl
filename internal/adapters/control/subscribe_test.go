@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -292,7 +293,7 @@ func TestHubSubscriberLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := join(t, ctx, h, readCaps(t)); err != errSubscribersBusy {
+		if _, err := join(t, ctx, h, readCaps(t)); !errors.Is(err, errSubscribersBusy) {
 			t.Fatalf("ninth: %v", err)
 		}
 	})

@@ -340,7 +340,7 @@ func TestCaptureProtocolErrors(t *testing.T) {
 					if err := c.Roundtrip(); err != nil {
 						t.Fatal(err)
 					}
-					if got := <-frameEvents.events; !reflect.DeepEqual(got, []uint32{uint32(ext.ExtImageCopyCaptureFrameV1EventFailed), uint32(ext.ExtImageCopyCaptureFrameV1FailureReasonBufferConstraints)}) {
+					if got := <-frameEvents.events; !reflect.DeepEqual(got, []uint32{ext.ExtImageCopyCaptureFrameV1EventFailed, uint32(ext.ExtImageCopyCaptureFrameV1FailureReasonBufferConstraints)}) {
 						t.Fatalf("constraints: event %v", got)
 					}
 					return

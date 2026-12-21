@@ -1690,7 +1690,7 @@ func setRule(r *domain.WindowRule, field, v string) error {
 		}
 		re, err := regexp.Compile(v)
 		if err != nil {
-			return fmt.Errorf("invalid regular expression: %v", err)
+			return fmt.Errorf("invalid regular expression: %w", err)
 		}
 		r.Title = re
 	case "app-id":
@@ -1700,13 +1700,13 @@ func setRule(r *domain.WindowRule, field, v string) error {
 		// Compiled alone first, so a value cannot close the anchoring
 		// group ("a)|(b").
 		if _, err := regexp.Compile(v); err != nil {
-			return fmt.Errorf("invalid regular expression: %v", err)
+			return fmt.Errorf("invalid regular expression: %w", err)
 		}
 		// The whole app ID must match: "steam" does not match "steam_app_1".
 		// A value can still break the wrapping ("\Qsteam" quotes the ")").
 		re, err := regexp.Compile("^(?:" + v + ")$")
 		if err != nil {
-			return fmt.Errorf("invalid regular expression: %v", err)
+			return fmt.Errorf("invalid regular expression: %w", err)
 		}
 		r.AppID = re
 	case "floating":

@@ -14,6 +14,7 @@ import (
 	"go/types"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -261,11 +262,12 @@ func checkPolicySyntaxPkg(fset *token.FileSet, file *ast.File, sources map[strin
 	runtimeName := importName(file, "runtime", "runtime")
 	contextName := importName(file, "context", "context")
 
-	sleepDirectiveLines := make(map[int]bool)
+	sleepDirectiveLines := make(map[int]token.Pos)
+	usedSleepDirectives := make(map[int]bool)
 	for _, group := range file.Comments {
 		for _, c := range group.List {
 			if directiveReason(c.Text, "sleep") {
-				sleepDirectiveLines[fset.Position(c.Pos()).Line] = true
+				sleepDirectiveLines[fset.Position(c.Pos()).Line] = c.Pos()
 			}
 		}
 	}
@@ -337,8 +339,16 @@ func checkPolicySyntaxPkg(fset *token.FileSet, file *ast.File, sources map[strin
 					switch {
 					case name == "Sleep":
 						line := fset.Position(sel.Pos()).Line
-						if !sc.bubble && !sleepDirectiveLines[line] && !sleepDirectiveLines[line-1] {
-							add(ruleNoSleep, sel.Pos(), "time.Sleep outside a synctest bubble (add a `//testpolicy:sleep <reason>` directive only for fake-time helpers)")
+						if !sc.bubble {
+							covered := false
+							for _, l := range []int{line, line - 1} {
+								if sleepDirectiveLines[l].IsValid() {
+									covered, usedSleepDirectives[l] = true, true
+								}
+							}
+							if !covered {
+								add(ruleNoSleep, sel.Pos(), "time.Sleep outside a synctest bubble (add a `//testpolicy:sleep <reason>` directive only for fake-time helpers)")
+							}
 						}
 					case realtimeFuncs[name]:
 						if !sc.bubble && sc.realtime {
@@ -395,6 +405,11 @@ func checkPolicySyntaxPkg(fset *token.FileSet, file *ast.File, sources map[strin
 		checkBusyPoll(decl, timeName, runtimeName, sources, add)
 		checkDeadlineLoops(decl, timeName, add)
 		checkTickerLoops(decl, timeName, synctestName, sources, add)
+	}
+	for _, line := range slices.Sorted(maps.Keys(sleepDirectiveLines)) {
+		if !usedSleepDirectives[line] {
+			add(ruleNoSleep, sleepDirectiveLines[line], "//testpolicy:sleep covers no time.Sleep outside a synctest bubble; remove the unused directive")
+		}
 	}
 	return out
 }
@@ -933,7 +948,9 @@ func TestTestPolicyNegativeFixtures(t *testing.T) {
 		{"sleep directive same line", "func h() {\n\ttime.Sleep(1) //testpolicy:sleep subprocess body\n}", nil},
 		{"sleep directive without reason", "func h() {\n\t//testpolicy:sleep\n\ttime.Sleep(1)\n}", []string{ruleNoSleep}},
 		{"sleep directive blank reason", "func h() {\n\t//testpolicy:sleep   \n\ttime.Sleep(1)\n}", []string{ruleNoSleep}},
-		{"sleep directive two lines away", "func h() {\n\t//testpolicy:sleep reason\n\n\ttime.Sleep(1)\n}", []string{ruleNoSleep}},
+		{"sleep directive two lines away", "func h() {\n\t//testpolicy:sleep reason\n\n\ttime.Sleep(1)\n}", []string{ruleNoSleep, ruleNoSleep}},
+		{"sleep directive unused without sleep", "func h() {\n\t//testpolicy:sleep reason\n}", []string{ruleNoSleep}},
+		{"sleep directive unused in bubble", "func TestX(t *testing.T) { synctest.Test(t, func(t *testing.T) {\n\ttime.Sleep(1) //testpolicy:sleep reason\n}) }", []string{ruleNoSleep}},
 		{"timer violation", "func h() { <-time.After(1); time.NewTimer(1); time.NewTicker(1); time.Tick(1); time.AfterFunc(1, nil) }", []string{ruleNoRealtime, ruleNoRealtime, ruleNoRealtime, ruleNoRealtime, ruleNoRealtime}},
 		{"timer in bubble", "func TestX(t *testing.T) { synctest.Test(t, func(t *testing.T) { <-time.After(1) }) }", nil},
 		{"timer in realtime directive func", "// pollUntil polls.\n//testpolicy:realtime shared helper for real-I/O tests\nfunc pollUntil() { time.NewTicker(1) }", nil},

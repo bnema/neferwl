@@ -1,6 +1,7 @@
 package drm
 
 import (
+	"errors"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -200,7 +201,7 @@ func TestNoMemRetryRechecksSecurity(t *testing.T) {
 	var state atomic.Uint64
 	state.Store(3)
 	securityGate(t, o, &state)
-	if err := o.commitFrame(70, nil, false, false, pendingFrame{}); err != errSecurityScene {
+	if err := o.commitFrame(70, nil, false, false, pendingFrame{}); !errors.Is(err, errSecurityScene) {
 		t.Fatalf("stale retry: %v", err)
 	}
 	if len(*commits) != 1 {

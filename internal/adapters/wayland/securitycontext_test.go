@@ -356,10 +356,10 @@ func TestSecurityContextErrors(t *testing.T) {
 		ctxAlreadySet  = uint32(securitycontext.WpSecurityContextV1ErrorAlreadySet)
 		ctxInvalidMeta = uint32(securitycontext.WpSecurityContextV1ErrorInvalidMetadata)
 	)
-	engine := uint32(securitycontext.WpSecurityContextV1RequestSetSandboxEngine)
-	app := uint32(securitycontext.WpSecurityContextV1RequestSetAppId)
-	inst := uint32(securitycontext.WpSecurityContextV1RequestSetInstanceId)
-	commit := uint32(securitycontext.WpSecurityContextV1RequestCommit)
+	engine := securitycontext.WpSecurityContextV1RequestSetSandboxEngine
+	app := securitycontext.WpSecurityContextV1RequestSetAppId
+	inst := securitycontext.WpSecurityContextV1RequestSetInstanceId
+	commit := securitycontext.WpSecurityContextV1RequestCommit
 	type step struct {
 		op  uint32
 		arg []any

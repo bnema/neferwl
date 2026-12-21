@@ -345,7 +345,7 @@ func lockPolicyDir(dir int, owner uint32) (int, error) {
 	if err == nil {
 		for {
 			err = unix.Flock(fd, unix.LOCK_EX)
-			if err != unix.EINTR {
+			if !errors.Is(err, unix.EINTR) {
 				break
 			}
 		}

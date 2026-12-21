@@ -452,7 +452,7 @@ func linkCount(fi os.FileInfo) (uint64, bool) {
 	if !ok {
 		return 0, false
 	}
-	return uint64(st.Nlink), true
+	return uint64(st.Nlink), true //nolint:unconvert,nolintlint // narrower on arm64
 }
 
 func TestWritePNGAtomic(t *testing.T) {

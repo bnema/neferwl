@@ -43,7 +43,7 @@ func TestLayerInvalidSize(t *testing.T) {
 	surf, layer := layerProtocol(t, c)
 	registerProtocol(t, c, layer)
 	requestProtocol(t, c, layer, wlrlayershell.ZwlrLayerSurfaceV1RequestSetSize, uint32(0), uint32(30))
-	requestProtocol(t, c, layer, wlrlayershell.ZwlrLayerSurfaceV1RequestSetAnchor, uint32(ports.AnchorTop))
+	requestProtocol(t, c, layer, wlrlayershell.ZwlrLayerSurfaceV1RequestSetAnchor, ports.AnchorTop)
 	requestProtocol(t, c, surf, wayland.SurfaceRequestCommit)
 	expectProtocolError(t, c, layer, uint32(wlrlayershell.ZwlrLayerSurfaceV1ErrorInvalidSize))
 }

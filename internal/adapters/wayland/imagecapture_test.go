@@ -24,10 +24,10 @@ import (
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/wayland/imagecapture"
 
-	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
-	"github.com/bnema/neferwl/internal/ports"
 	"bnema.dev/purego-libwayland/server"
 	"bnema.dev/wlturbo"
+	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
+	"github.com/bnema/neferwl/internal/ports"
 	"github.com/stretchr/testify/mock"
 	"golang.org/x/sys/unix"
 )
@@ -196,9 +196,9 @@ func (cc *cclient) session(t *testing.T, src uint32) (uint32, chan []uint32) {
 
 // Session event opcodes as captureDetails reports them.
 const (
-	evBufferSize = uint32(ext.ExtImageCopyCaptureSessionV1EventBufferSize)
-	evDone       = uint32(ext.ExtImageCopyCaptureSessionV1EventDone)
-	evStopped    = uint32(ext.ExtImageCopyCaptureSessionV1EventStopped)
+	evBufferSize = ext.ExtImageCopyCaptureSessionV1EventBufferSize
+	evDone       = ext.ExtImageCopyCaptureSessionV1EventDone
+	evStopped    = ext.ExtImageCopyCaptureSessionV1EventStopped
 )
 
 // constraints reads one complete batch (buffer_size, two formats, done) and
@@ -210,7 +210,7 @@ func constraints(t *testing.T, cc *cclient, ev chan []uint32) (w, h uint32) {
 		t.Fatalf("expected buffer_size, got %v", got)
 	}
 	w, h = got[1], got[2]
-	for _, want := range []uint32{uint32(ext.ExtImageCopyCaptureSessionV1EventShmFormat), uint32(ext.ExtImageCopyCaptureSessionV1EventShmFormat), evDone} {
+	for _, want := range []uint32{ext.ExtImageCopyCaptureSessionV1EventShmFormat, ext.ExtImageCopyCaptureSessionV1EventShmFormat, evDone} {
 		if g := nextSession(t, cc, ev); g[0] != want {
 			t.Fatalf("batch event %v, want opcode %d", g, want)
 		}
@@ -537,7 +537,7 @@ func (h *captureHarness) handles(t *testing.T, cc *cclient, want int) []uint32 {
 	for i := 0; i < 16 && len(out) < want; i++ {
 		cc.roundtrip(t)
 		for len(p.events) > 0 {
-			if v := <-p.events; v[0] == uint32(extws.ExtWorkspaceManagerV1EventWorkspace) {
+			if v := <-p.events; v[0] == extws.ExtWorkspaceManagerV1EventWorkspace {
 				out = append(out, v[1])
 			}
 		}
@@ -1271,7 +1271,7 @@ func TestExclusionEndClosesLayers(t *testing.T) {
 	owner.roundtrip(t)
 	expectAttachment(t, hd.c, confirmed, imagecapture.NeferwlCaptureLayerV1EventDetached, int64(imagecapture.NeferwlCaptureLayerV1DetachReasonExclusionEnded))
 	expectAttachment(t, hd.c, pending, imagecapture.NeferwlCaptureLayerV1EventFailed, int64(imagecapture.NeferwlCaptureLayerV1FailureExclusionEnded))
-	if m := waitMsg(t, hd.c, closed); uint32(m.op) != uint32(wlrlayershell.ZwlrLayerSurfaceV1EventClosed) {
+	if m := waitMsg(t, hd.c, closed); uint32(m.op) != wlrlayershell.ZwlrLayerSurfaceV1EventClosed {
 		t.Fatalf("layer event %+v", m)
 	}
 	if e := nextEvent[ports.CaptureSessionClose](t, h.events); e.ID != open.ID {
@@ -1387,7 +1387,7 @@ func TestExclusionLayerMovedBelowTop(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectAttachment(t, hd.c, att, imagecapture.NeferwlCaptureLayerV1EventDetached, int64(imagecapture.NeferwlCaptureLayerV1DetachReasonLayerDestroyed))
-	if m := waitMsg(t, hd.c, closed); uint32(m.op) != uint32(wlrlayershell.ZwlrLayerSurfaceV1EventClosed) {
+	if m := waitMsg(t, hd.c, closed); uint32(m.op) != wlrlayershell.ZwlrLayerSurfaceV1EventClosed {
 		t.Fatalf("layer event %+v", m)
 	}
 	noMessage(t, hd.c, att) // detached exactly once

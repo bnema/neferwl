@@ -155,7 +155,7 @@ func TestOutputManagementStaleSerialAndLayout(t *testing.T) {
 	proxy.SetID(configID)
 	registerWireProxy(c, proxy)
 	requestProtocol(t, c, id, wlr.ZwlrOutputManagerV1RequestCreateConfiguration, configID, first[1])
-	waitManagementEvent(t, c, proxy.events, uint32(wlr.ZwlrOutputConfigurationV1EventCancelled))
+	waitManagementEvent(t, c, proxy.events, wlr.ZwlrOutputConfigurationV1EventCancelled)
 	onDisplay(t, s, func() { s.setOutputHeads(domain.OutputHeads{}) })
 	if err := c.Roundtrip(); err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestOutputManagementHeadsAndApply(t *testing.T) {
 		t.Fatalf("test: %+v", req)
 	}
 	replies <- domain.OutputApplied{ID: req.ID}
-	waitManagementEvent(t, c, configProxy.events, uint32(wlr.ZwlrOutputConfigurationV1EventSucceeded))
+	waitManagementEvent(t, c, configProxy.events, wlr.ZwlrOutputConfigurationV1EventSucceeded)
 	configID = c.AllocateID()
 	configProxy = &managementEvents{events: make(chan [2]uint32, 8), client: c}
 	configProxy.SetID(configID)
@@ -236,7 +236,7 @@ func TestOutputManagementHeadsAndApply(t *testing.T) {
 		t.Fatalf("apply: %+v", req)
 	}
 	replies <- domain.OutputApplied{ID: req.ID}
-	waitManagementEvent(t, c, configProxy.events, uint32(wlr.ZwlrOutputConfigurationV1EventSucceeded))
+	waitManagementEvent(t, c, configProxy.events, wlr.ZwlrOutputConfigurationV1EventSucceeded)
 }
 
 // Unsupported but well-formed settings fail the configuration, not the client,
@@ -276,7 +276,7 @@ func TestOutputManagementUnsupportedSettings(t *testing.T) {
 			requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestEnableHead, ch, head[1])
 			tc.send(t, c, ch)
 			requestProtocol(t, c, cfg, wlr.ZwlrOutputConfigurationV1RequestApply)
-			waitManagementEvent(t, c, proxy.events, uint32(wlr.ZwlrOutputConfigurationV1EventFailed))
+			waitManagementEvent(t, c, proxy.events, wlr.ZwlrOutputConfigurationV1EventFailed)
 			select {
 			case req := <-apply:
 				t.Fatalf("unsupported setting reached app: %+v", req)
@@ -350,7 +350,7 @@ func TestOutputManagementTransform(t *testing.T) {
 		t.Fatalf("apply: %+v", req)
 	}
 	replies <- domain.OutputApplied{ID: req.ID}
-	waitManagementEvent(t, c, configProxy.events, uint32(wlr.ZwlrOutputConfigurationV1EventSucceeded))
+	waitManagementEvent(t, c, configProxy.events, wlr.ZwlrOutputConfigurationV1EventSucceeded)
 	onDisplay(t, s, func() {
 		s.setOutputs(ports.SetOutputs{Outputs: domain.Layout{{Info: heads.Heads[0].Info, Scale: 1, Transform: 3}}})
 		s.setOutputHeads(heads)
@@ -745,7 +745,7 @@ func TestOutputManagementCustomMode(t *testing.T) {
 			case <-waylandDeadline(time.Second):
 				t.Fatal("custom mode not forwarded")
 			}
-			waitManagementEvent(t, c, proxy.events, uint32(wlr.ZwlrOutputConfigurationV1EventSucceeded))
+			waitManagementEvent(t, c, proxy.events, wlr.ZwlrOutputConfigurationV1EventSucceeded)
 		})
 	}
 }
@@ -815,6 +815,6 @@ func TestVirtualOutputManagement(t *testing.T) {
 			t.Fatal(req)
 		}
 		replies <- domain.OutputApplied{ID: req.ID}
-		waitManagementEvent(t, c, proxy.events, uint32(wlr.ZwlrOutputConfigurationV1EventSucceeded))
+		waitManagementEvent(t, c, proxy.events, wlr.ZwlrOutputConfigurationV1EventSucceeded)
 	}
 }

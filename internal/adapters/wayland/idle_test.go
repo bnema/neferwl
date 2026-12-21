@@ -87,7 +87,7 @@ func TestIdleNotification(t *testing.T) {
 	registerProtocol(t, c, notifier)
 	id, n := newEventProxy(c)
 	requestProtocol(t, c, notifier, extidlenotify.ExtIdleNotifierV1RequestGetIdleNotification, id, uint32(50), seat)
-	idled, resumed := uint32(extidlenotify.ExtIdleNotificationV1EventIdled), uint32(extidlenotify.ExtIdleNotificationV1EventResumed)
+	idled, resumed := extidlenotify.ExtIdleNotificationV1EventIdled, extidlenotify.ExtIdleNotificationV1EventResumed
 	nextArmed(t, timers).fire()
 	if e := n.next(t, c); e[0] != idled {
 		t.Fatalf("event %v, want idled", e)
@@ -148,7 +148,7 @@ func TestBusIdleInhibition(t *testing.T) {
 	registerProtocol(t, c, seat)
 	notifier := bindVersion(t, c, "ext_idle_notifier_v1", 2)
 	registerProtocol(t, c, notifier)
-	idled, resumed := uint32(extidlenotify.ExtIdleNotificationV1EventIdled), uint32(extidlenotify.ExtIdleNotificationV1EventResumed)
+	idled, resumed := extidlenotify.ExtIdleNotificationV1EventIdled, extidlenotify.ExtIdleNotificationV1EventResumed
 
 	// D-Bus activity resumes an idle notification and restarts it.
 	id, n := newEventProxy(c)
@@ -203,7 +203,7 @@ func TestOutputPower(t *testing.T) {
 	registerProtocol(t, c, mgr)
 	id, p := newEventProxy(c)
 	requestProtocol(t, c, mgr, wlroutputpowermanagement.ZwlrOutputPowerManagerV1RequestGetOutputPower, id, output)
-	modeEv, failed := uint32(wlroutputpowermanagement.ZwlrOutputPowerV1EventMode), uint32(wlroutputpowermanagement.ZwlrOutputPowerV1EventFailed)
+	modeEv, failed := wlroutputpowermanagement.ZwlrOutputPowerV1EventMode, wlroutputpowermanagement.ZwlrOutputPowerV1EventFailed
 	on, off := uint32(wlroutputpowermanagement.ZwlrOutputPowerV1ModeOn), uint32(wlroutputpowermanagement.ZwlrOutputPowerV1ModeOff)
 	if e := p.next(t, c); e != [2]uint32{modeEv, on} {
 		t.Fatalf("initial %v", e)
@@ -313,11 +313,11 @@ func TestIdleShortTimeout(t *testing.T) {
 		t.Fatalf("timer %v, want the activity interval", first.d)
 	}
 	first.fire()
-	if e := n.next(t, c); e[0] != uint32(extidlenotify.ExtIdleNotificationV1EventIdled) {
+	if e := n.next(t, c); e[0] != extidlenotify.ExtIdleNotificationV1EventIdled {
 		t.Fatalf("event %v, want idled", e)
 	}
 	commands <- ports.UserActivity{}
-	if e := n.next(t, c); e[0] != uint32(extidlenotify.ExtIdleNotificationV1EventResumed) {
+	if e := n.next(t, c); e[0] != extidlenotify.ExtIdleNotificationV1EventResumed {
 		t.Fatalf("event %v, want resumed", e)
 	}
 	stale := nextArmed(t, timers)
@@ -326,7 +326,7 @@ func TestIdleShortTimeout(t *testing.T) {
 	stale.fire()
 	n.none(t, c)
 	current.fire()
-	if e := n.next(t, c); e[0] != uint32(extidlenotify.ExtIdleNotificationV1EventIdled) {
+	if e := n.next(t, c); e[0] != extidlenotify.ExtIdleNotificationV1EventIdled {
 		t.Fatalf("event %v, want idled", e)
 	}
 }

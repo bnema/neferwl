@@ -319,7 +319,7 @@ func TestSubmitFrameOverlayOnlyRefused(t *testing.T) {
 			buf.ID, win.DMABuf, win.Seq = 20, &buf, 2
 			c[2] = win
 			_, err := o.submitFrame(context.Background(), r, s, c, map[domain.WindowID]uint64{}, nil, nil)
-			if !errors.Is(err, tc.wantErr) && err != tc.wantErr {
+			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err %v, want %v", err, tc.wantErr)
 			}
 			if got := len(drawn) - 1; got != tc.renders {
@@ -365,7 +365,7 @@ func TestFinishOverlayCommit(t *testing.T) {
 			o, _, _ := testOutput(t)
 			o.queued = 1
 			o.clientFBs[9] = &clientFB{}
-			if err := o.finishOverlayCommit(tc.err, 9); err != tc.want {
+			if err := o.finishOverlayCommit(tc.err, 9); !errors.Is(err, tc.want) {
 				t.Fatalf("err %v, want %v", err, tc.want)
 			}
 			if o.queued != tc.wantQueued || o.overlayReason != tc.reason {

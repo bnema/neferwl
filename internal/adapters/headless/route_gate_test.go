@@ -50,7 +50,7 @@ func TestRunGatesFrameOnRouteGeneration(t *testing.T) {
 
 		scenes <- domain.Scene{Seq: 2, Routes: 2, OutputWidth: 2, OutputHeight: 2}
 		synctest.Wait()
-		time.Sleep(50 * time.Millisecond) //testpolicy:sleep fake clock inside the bubble
+		time.Sleep(50 * time.Millisecond)
 		synctest.Wait()
 		if n := frames(); n != 1 {
 			t.Fatalf("%d frames while the routed contents are missing", n)
@@ -63,12 +63,12 @@ func TestRunGatesFrameOnRouteGeneration(t *testing.T) {
 
 		scenes <- domain.Scene{Seq: 3, Routes: 3, OutputWidth: 2, OutputHeight: 2}
 		synctest.Wait()
-		time.Sleep(99 * time.Millisecond) //testpolicy:sleep fake clock inside the bubble
+		time.Sleep(99 * time.Millisecond)
 		synctest.Wait()
 		if n := frames(); n != 2 {
 			t.Fatalf("%d frames before routeWait", n)
 		}
-		time.Sleep(time.Millisecond) //testpolicy:sleep fake clock inside the bubble
+		time.Sleep(time.Millisecond)
 		routeC <- time.Now()
 		synctest.Wait()
 		if n := frames(); n != 3 {

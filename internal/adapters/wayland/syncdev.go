@@ -135,7 +135,7 @@ func (n *renderNode) signalled(h uint32, point uint64) (bool, error) {
 	err := ioctl(n.fd, ioctlSyncobjTimelineWait, unsafe.Pointer(&a))
 	runtime.KeepAlive(&handles)
 	runtime.KeepAlive(&points)
-	if err == unix.ETIME {
+	if errors.Is(err, unix.ETIME) {
 		return false, nil
 	}
 	return err == nil, err

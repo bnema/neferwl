@@ -122,7 +122,7 @@ func (x *XWM) onSelOwnerReply(r *xturbo.Reply) {
 
 // onXSettingsClear: another client took _XSETTINGS_S0.
 func (x *XWM) onXSettingsClear(ev *xturbo.Event) {
-	e := xproto.SelectionClearEvent(xproto.SelectionClearOf(ev))
+	e := xproto.SelectionClearOf(ev)
 	if x.xs.active && uint32(e.Owner()) == x.xs.win && uint32(e.Selection()) == x.atoms[atomXSettingsS0] {
 		x.xs.active = false
 		x.log.Warn().Msg("XSETTINGS manager replaced by another client, settings no longer updated")

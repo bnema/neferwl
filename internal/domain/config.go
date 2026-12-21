@@ -3,7 +3,6 @@ package domain
 import (
 	"image"
 	"maps"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -479,13 +478,13 @@ func windowRuleEqual(a, b WindowRule) bool {
 	if (a.AppID == nil) != (b.AppID == nil) {
 		return false
 	}
-	if a.AppID != nil && !reflect.DeepEqual(a.AppID, b.AppID) {
+	if a.AppID != nil && a.AppID.String() != b.AppID.String() {
 		return false
 	}
 	if (a.Title == nil) != (b.Title == nil) {
 		return false
 	}
-	if a.Title != nil && !reflect.DeepEqual(a.Title, b.Title) {
+	if a.Title != nil && a.Title.String() != b.Title.String() {
 		return false
 	}
 	if !equalPointer(a.Floating, b.Floating) {
@@ -505,12 +504,13 @@ func windowRuleEqual(a, b WindowRule) bool {
 }
 
 func outputConfigEqual(a, b OutputConfig) bool {
-	if !equalPointer(a.Pos, b.Pos) || !equalSlice(a.Inputs, b.Inputs) {
-		return false
-	}
-	a.Pos, b.Pos = nil, nil
-	a.Inputs, b.Inputs = nil, nil
-	return reflect.DeepEqual(a, b)
+	return equalPointer(a.Pos, b.Pos) && equalSlice(a.Inputs, b.Inputs) &&
+		a.Virtual == b.Virtual && a.Name == b.Name && a.Mode == b.Mode && a.Off == b.Off &&
+		a.Scale == b.Scale && a.Transform == b.Transform && a.Anchor == b.Anchor &&
+		a.Primary == b.Primary && a.HDR == b.HDR && a.SDRBrightness == b.SDRBrightness &&
+		a.SDRExpand == b.SDRExpand && a.SDRExpandIntensity == b.SDRExpandIntensity &&
+		a.SDRExpandPeak == b.SDRExpandPeak && a.SDRDecode == b.SDRDecode &&
+		a.ScaleOnly == b.ScaleOnly && a.KeepFocus == b.KeepFocus && a.EDIDID == b.EDIDID
 }
 
 func equalPointer[T comparable](a, b *T) bool {

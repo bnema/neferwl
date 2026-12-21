@@ -3,6 +3,7 @@ package vulkan
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"image"
 	"slices"
 	"testing"
@@ -182,7 +183,7 @@ func TestCastBufferIDDoesNotResolveClientBuffer(t *testing.T) {
 	// No planes: the independent import path rejects this before any GPU I/O.
 	// A colliding cache lookup would instead return entry's image successfully.
 	img, cached, err := g.acquireCastImage(&client)
-	if err != errImagePlanes || img != nil || cached != nil || entry.refs != 0 {
+	if !errors.Is(err, errImagePlanes) || img != nil || cached != nil || entry.refs != 0 {
 		t.Fatalf("client resolved to cast image: img=%p cached=%p err=%v refs=%d", img, cached, err, entry.refs)
 	}
 	img, cached, err = g.acquireCastImage(&buf)

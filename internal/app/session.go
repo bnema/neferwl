@@ -66,22 +66,22 @@ type session struct {
 	sizes    [][2]int
 	path     string
 
-	hw           *supervisor.Backend
-	km           *xkb.Keymap
-	core         *core.Core
-	inst         *vulkan.Instance
-	gpu          ports.RenderDevice
-	dmabuf       domain.DMABufSupport
-	hintOpts     hints.Options
-	wsIDs        *workspaceid.IDs
-	cast         *screencast.Service // nil without the D-Bus services
-	control      *control.Server
-	server       *wayland.Server
-	childEnv     []string
-	statePath    string
-	xdisplay     *xwayland.Display
-	child        *launcher.Launcher
-	curs         *cursors.Router
+	hw        *supervisor.Backend
+	km        *xkb.Keymap
+	core      *core.Core
+	inst      *vulkan.Instance
+	gpu       ports.RenderDevice
+	dmabuf    domain.DMABufSupport
+	hintOpts  hints.Options
+	wsIDs     *workspaceid.IDs
+	cast      *screencast.Service // nil without the D-Bus services
+	control   *control.Server
+	server    *wayland.Server
+	childEnv  []string
+	statePath string
+	xdisplay  *xwayland.Display
+	child     *launcher.Launcher
+	curs      *cursors.Router
 
 	newRenderer func(w, h int) (ports.Renderer, error)
 }
@@ -357,35 +357,27 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 		inject(p.input)
 	}
 	var workers sync.WaitGroup
-	workers.Add(7)
 	done := make(chan error, 9)
 	if s.control != nil {
-		workers.Add(1)
-		go func() { defer workers.Done(); done <- s.control.Run(ctx, p.control) }()
+		workers.Go(func() { done <- s.control.Run(ctx, p.control) })
 	}
-	go func() {
-		defer workers.Done()
+	workers.Go(func() {
 		done <- config.Watch(ctx, path, p.watched, logging.For(ctx, "config"))
-	}()
+	})
 	if p.scales != nil {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			core.PersistScales(ctx, p.scales, config.ScaleStore{Path: path}, launcher.NewNotifier(ctx, childEnv, logging.For(ctx, "launcher")), s.clock, time.Second)
-		}()
+		})
 	}
-	workers.Add(1)
-	go func() {
-		defer workers.Done()
+	workers.Go(func() {
 		// Only a live control socket needs its own keymap on reload.
 		var controlKeymaps chan *xkb.Keymap
 		if s.control != nil {
 			controlKeymaps = p.controlKeymaps
 		}
 		relayConfig(ctx, opts.Config, p.watched, p.filtered, p.keymaps, p.deviceConfigs, curs, p.commands, logging.For(ctx, "config"), controlKeymaps, fonts)
-	}()
-	go func() {
-		defer workers.Done()
+	})
+	workers.Go(func() {
 		var (
 			seat     ports.Seat
 			seatName string
@@ -439,13 +431,11 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 		// No physical input producer: control owns synthetic input. The senders
 		// of input-only state never block on it, so nothing needs to drain it.
 		km.Close()
-	}()
+	})
 
-	go func() { defer workers.Done(); done <- server.Run(ctx) }()
+	workers.Go(func() { done <- server.Run(ctx) })
 	if dir := logging.Dir(ctx); dir != "" {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			watchdog.Run(ctx, func() []watchdog.Probe {
 				probes := []watchdog.Probe{
 					{Name: "wayland", Ping: func() { server.Ping(ctx) }},
@@ -456,17 +446,14 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 				}
 				return probes
 			}, watchdog.Options{Dir: dir, Every: watchdogEvery, Timeout: watchdogTimeout, Log: logging.For(ctx, "app")})
-		}()
+		})
 	}
-	workers.Add(2)
-	go func() {
-		defer workers.Done()
+	workers.Go(func() {
 		// The permissions reload while the session runs. Run logs a failed
 		// watch itself; the loaded policy stays in force (restart to apply).
 		_ = s.permissions.Run(ctx)
-	}()
-	go func() {
-		defer workers.Done()
+	})
+	workers.Go(func() {
 		if !s.plan.KMS {
 			// Headless sessions log denials; only the desktop prompts.
 			logDenials(ctx, s.denials, logging.For(ctx, "permissions"))
@@ -475,59 +462,48 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 		// The desktop lists its refusals for `neferwl permission denied`,
 		// whatever the prompter shows.
 		prompts := make(chan domain.PermissionDenial, cap(s.denials))
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			var journal *permissions.DenialJournal
 			if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
 				journal = permissions.NewDenialJournal(permissions.DenialsPath(dir))
 			}
 			journalDenials(ctx, s.denials, prompts, journal, logging.For(ctx, "permissions"))
-		}()
+		})
 		prompter := launcher.NewPermissionPrompter(logging.For(ctx, "permissions"), s.clock, nil, childEnv, s.security)
 		_ = prompter.Run(ctx, prompts)
-	}()
+	})
 	// Without hints or control the outputs reply on the wayland channel
 	// itself; any split needs the router or wayland replies are lost.
 	if p.routesCaptured() {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			routing.RouteCaptured(ctx, p.capturedAll, p.captured, p.internalCaptured(), s.controlDone)
-		}()
+		})
 	}
 	if p.hintScans != nil {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			// Run only returns when ctx is done: nothing to report.
 			_ = hints.Run(ctx, p.hintScans, p.captures, p.hintCaptured, p.hintResults, s.hintOpts)
-		}()
+		})
 	}
-	go func() { defer workers.Done(); done <- child.Run(ctx, p.spawn) }()
-	go func() { defer workers.Done(); done <- c.Run(ctx) }()
+	workers.Go(func() { done <- child.Run(ctx, p.spawn) })
+	workers.Go(func() { done <- c.Run(ctx) })
 	if xdisplay != nil {
-		workers.Add(1)
 		// X11 failing leaves the Wayland session running; Run logs why.
-		go func() { defer workers.Done(); _ = xdisplay.Run(ctx) }()
+		workers.Go(func() { _ = xdisplay.Run(ctx) })
 	}
 	if statePath != "" {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			if err := statefile.Run(ctx, statePath, p.states, wsIDs, logging.For(ctx, "statefile")); err != nil {
 				// Scripts lose their state; the session goes on.
 				log.Warn().Err(err).Msg("state file disabled")
 			}
-		}()
+		})
 	}
-	go func() {
-		defer workers.Done()
+	workers.Go(func() {
 		consumeScenes(ctx, p.scenes, p.configErrors, p.binds, p.placements, opts.testScenes, p.renderScenes)
-	}()
+	})
 
-	go func() {
-		defer workers.Done()
+	workers.Go(func() {
 		presented := server.Presentation()
 		if opts.presentedTap != nil {
 			presented = opts.presentedTap(presented)
@@ -541,36 +517,30 @@ func (s *session) run(ctx context.Context, inject func(chan<- ports.InputEvent))
 			return
 		}
 		done <- headlessbackend.Run(ctx, headlessbackend.BackendOptions{Sizes: sizes, HDR: opts.HeadlessHDR}, apply, outputIO, curs, s.newRenderer, logging.For(ctx, "render"))
-	}()
+	})
 
 	if hw != nil {
-		workers.Add(1)
-		go func() { defer workers.Done(); done <- safe("seat", func() error { return hw.Seat().Run(ctx) }) }()
+		workers.Go(func() { done <- safe("seat", func() error { return hw.Seat().Run(ctx) }) })
 	}
 	// Only a real session serves the session bus: headless runs would take
 	// the names from the desktop they run in, unless asked (--dbus).
 	if plan.SessionDBus == core.SessionDBusAlways {
-		workers.Add(2)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			reports := screensaver.Reports{Held: p.idleInhibited, Activity: p.idleActivity}
 			screensaver.Serve(ctx, "", reports, busRetry, logging.For(ctx, "screensaver"))
-		}()
-		go func() {
-			defer workers.Done()
+		})
+		workers.Go(func() {
 			// nefercap finds this compositor through the session environment.
 			s.cast.SetEnv(childEnv)
 			s.cast.Run(ctx, busRetry)
-		}()
+		})
 	}
 	if plan.LogindPowerKeys {
 		// The same goes for the system bus: logind's locks keep the power
 		// keys from acting before a bind sees them.
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			powerkey.Serve(ctx, "", busRetry, logging.For(ctx, "powerkey"))
-		}()
+		})
 	}
 	var result error
 	select {

@@ -395,7 +395,7 @@ func (p *Pipeline) SubmitHidden(s domain.Scene, surfaces map[domain.WindowID]dom
 	if o.r == nil {
 		r, err := o.factory(w, h)
 		if err != nil {
-			fail(fmt.Errorf("%w: %v", ErrOffscreenUnavailable, err), reqs)
+			fail(fmt.Errorf("%w: %v", ErrOffscreenUnavailable, err), reqs) //nolint:errorlint // callers match only the sentinel
 			return
 		}
 		child := NewPipeline(p.ctx, p.replies)

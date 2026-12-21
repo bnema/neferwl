@@ -212,7 +212,7 @@ func openDir(ctx context.Context, dir, level, debug string, lock *os.File) (_ co
 func pruneSessions(root, current string) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil
+		return nil //nolint:nilerr // best effort: an unreadable root must not stop logging
 	}
 	type session struct {
 		path string

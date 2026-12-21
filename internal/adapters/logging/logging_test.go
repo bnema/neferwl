@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -459,7 +460,7 @@ func TestSessionLifecycleLock(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = syscall.Flock(int(probe.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err != syscall.EWOULDBLOCK {
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			t.Errorf("lifecycle lock not exclusive: %v", err)
 		}
 		if err := owner.Close(); err != nil {

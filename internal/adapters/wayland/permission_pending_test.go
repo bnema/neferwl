@@ -78,10 +78,10 @@ func TestWaitingOutputPowerReplugFails(t *testing.T) {
 	moved[0].X = 100
 	focus := testOutputs[0].Info.Name
 	t.Run("replugged", func(t *testing.T) {
-		waitingOutputPower(t, uint32(power.ZwlrOutputPowerV1EventFailed), ports.SetOutputs{}, ports.SetOutputs{Outputs: testOutputs, Focused: focus})
+		waitingOutputPower(t, power.ZwlrOutputPowerV1EventFailed, ports.SetOutputs{}, ports.SetOutputs{Outputs: testOutputs, Focused: focus})
 	})
 	t.Run("moved", func(t *testing.T) {
-		waitingOutputPower(t, uint32(power.ZwlrOutputPowerV1EventMode), ports.SetOutputs{Outputs: moved, Focused: focus})
+		waitingOutputPower(t, power.ZwlrOutputPowerV1EventMode, ports.SetOutputs{Outputs: moved, Focused: focus})
 	})
 }
 
@@ -108,7 +108,7 @@ func waitingOutputPower(t *testing.T, want uint32, changes ...ports.SetOutputs) 
 		t.Fatalf("waiting object got %v, want event %d", e, want)
 	}
 	tracked := 0
-	if want == uint32(power.ZwlrOutputPowerV1EventMode) {
+	if want == power.ZwlrOutputPowerV1EventMode {
 		tracked = 1
 	}
 	if n := powersOf(t, s); n != tracked {

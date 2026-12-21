@@ -31,7 +31,7 @@ func listen(runtimeDir string, log zerowrap.Logger) (name string, fd int, cleanu
 		}
 		if e = unix.Flock(l, unix.LOCK_EX|unix.LOCK_NB); e != nil {
 			cerr := unix.Close(l)
-			if e == unix.EWOULDBLOCK {
+			if errors.Is(e, unix.EWOULDBLOCK) {
 				if cerr != nil {
 					log.Warn().Err(cerr).Str("lock", lock).Msg("close socket lock")
 				}

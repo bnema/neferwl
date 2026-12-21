@@ -429,7 +429,7 @@ func load() error {
 		iface[0] = purego.NewCallback(func(path *byte, _, _ uintptr) uintptr {
 			fd, err := active.OpenDevice(goString(path))
 			if err != nil {
-				return uintptr(uint32(^uint32(unix.EACCES) + 1)) // -EACCES as C int
+				return uintptr(^uint32(unix.EACCES) + 1) // -EACCES as C int
 			}
 			return uintptr(fd)
 		})

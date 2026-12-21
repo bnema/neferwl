@@ -89,7 +89,7 @@ func (r *Renderer) cursorImage(size int) (*cursorImage, domain.DMABuf, error) {
 	if c.pitch != size*4 || layout.Offset != 0 {
 		return nil, domain.DMABuf{}, fmt.Errorf("cursor image layout pitch %d offset %d, want pitch %d offset 0", c.pitch, layout.Offset, size*4)
 	}
-	if err := r.noteLoss(checked("vkMapMemory(cursor)", d.MapMemory(r.gpu.device, c.memory, 0, vk.DeviceSize(req.Size), 0, &c.mapped))); err != nil {
+	if err := r.noteLoss(checked("vkMapMemory(cursor)", d.MapMemory(r.gpu.device, c.memory, 0, req.Size, 0, &c.mapped))); err != nil {
 		return nil, domain.DMABuf{}, err
 	}
 	c.mapped = unsafe.Add(c.mapped, layout.Offset)

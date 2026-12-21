@@ -93,7 +93,7 @@ func TestExeFileOfPidfdSelf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Path != self || pid != os.Getpid() || got.Dev != uint64(st.Dev) || got.Ino != uint64(st.Ino) || got.Ino == 0 {
+	if got.Path != self || pid != os.Getpid() || got.Dev != st.Dev || got.Ino != st.Ino || got.Ino == 0 {
 		t.Fatalf("ExeFileOfPidfd = %+v, %d; want %q dev %d ino %d", got, pid, self, st.Dev, st.Ino)
 	}
 }
@@ -140,7 +140,7 @@ func TestExeFileOfPidfdDeletedAndExited(t *testing.T) {
 	}
 	st := fi.Sys().(*syscall.Stat_t)
 	got, _, err := ExeFileOfPidfd(pidfd)
-	if err != nil || got.Path != path || got.Dev != uint64(st.Dev) || got.Ino != uint64(st.Ino) {
+	if err != nil || got.Path != path || got.Dev != st.Dev || got.Ino != st.Ino {
 		t.Fatalf("running copy = %+v, %v; want %q dev %d ino %d", got, err, path, st.Dev, st.Ino)
 	}
 	_ = os.Remove(path)

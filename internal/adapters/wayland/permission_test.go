@@ -43,7 +43,7 @@ func listedExe(t *testing.T, name string) peerexe.ExeFile {
 		t.Fatal(err)
 	}
 	st := fi.Sys().(*syscall.Stat_t)
-	return peerexe.ExeFile{Path: path, Dev: uint64(st.Dev), Ino: st.Ino}
+	return peerexe.ExeFile{Path: path, Dev: st.Dev, Ino: st.Ino}
 }
 
 func authHarness(t *testing.T, store *permissions.Store, peer peerExe) (*admissionHarness, *lockedBuffer) {
@@ -165,7 +165,7 @@ func selfDenial(t *testing.T, cap domain.Caps) domain.PermissionDenial {
 	if err := unix.Stat(path, &st); err != nil {
 		t.Fatal(err)
 	}
-	return domain.PermissionDenial{Exe: path, Dev: uint64(st.Dev), Ino: st.Ino, Cap: cap}
+	return domain.PermissionDenial{Exe: path, Dev: st.Dev, Ino: st.Ino, Cap: cap}
 }
 
 func TestPermissionDenialResetsWithPolicy(t *testing.T) {
@@ -953,7 +953,7 @@ func TestWritePermissionWake(t *testing.T) {
 		var out lockedBuffer
 		s := &Server{log: zerowrap.New(zerowrap.Config{Level: "warn", Format: "json", Output: &out}).WithField("component", "wayland")}
 		s.writePermissionWake(w, 7, buf)
-		if final == unix.EIO {
+		if errors.Is(final, unix.EIO) {
 			if got := out.String(); !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, unix.EIO.Error()) {
 				t.Errorf("unexpected write error was not warned: %s", got)
 			}

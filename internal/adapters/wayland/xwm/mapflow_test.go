@@ -836,7 +836,7 @@ func TestMapFlowReadyFiresOnLastReplyInAnyOrder(t *testing.T) {
 		x.checkReady(s)
 	}
 	require.False(t, hs.x.tab.rec(s).ready, "Ready still waits for XRes after all property replies")
-	require.Equal(t, uint16(propClientIDs), hs.x.tab.rec(s).pending)
+	require.Equal(t, propClientIDs, hs.x.tab.rec(s).pending)
 	readUntil(t, hs.x, func() bool { return hs.x.tab.rec(s).ready })
 	require.Equal(t, "B", hs.ready[win].AppID)
 	require.Equal(t, "t", hs.ready[win].Title)

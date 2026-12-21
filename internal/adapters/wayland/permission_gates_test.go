@@ -270,7 +270,7 @@ func testWindowInventoryRevocation(t *testing.T, g gatedManager, expire bool) {
 	if workspace {
 		noFrame(t, rects)
 	} else {
-		closed := uint32(wlrtop.ZwlrForeignToplevelHandleV1EventClosed)
+		closed := wlrtop.ZwlrForeignToplevelHandleV1EventClosed
 		if g.iface == "ext_foreign_toplevel_list_v1" {
 			closed = extlist.ExtForeignToplevelHandleV1EventClosed
 		}

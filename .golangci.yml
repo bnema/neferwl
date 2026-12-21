@@ -7,6 +7,14 @@ linters:
     - ineffassign
     - staticcheck
     - unused
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - fatcontext
+    - misspell
+    - nilerr
+    - nolintlint
+    - unconvert
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

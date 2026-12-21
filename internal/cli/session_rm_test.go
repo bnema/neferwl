@@ -161,7 +161,7 @@ func TestSessionLockTimeout(t *testing.T) {
 	defer func() { _ = lock.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	if err := waitSessionLock(ctx, lock); err != context.DeadlineExceeded {
+	if err := waitSessionLock(ctx, lock); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
 	if err := d.Close(); err != nil {

@@ -2,6 +2,7 @@ package drm
 
 import (
 	"encoding/binary"
+	"errors"
 	"maps"
 	"math"
 	"os"
@@ -68,7 +69,7 @@ func colorPlane(k *mockkms, p *plane, pipeProp, base uint32, chains ...[]opSpec)
 	p.props["COLOR_PIPELINE"] = pipeProp
 	enums := map[string]uint64{"Bypass": 0}
 	var firsts []uint64
-	k.EXPECT().propEnums(uint32(typeProp(0))).Return(colorTypes, nil).Maybe()
+	k.EXPECT().propEnums(typeProp(0)).Return(colorTypes, nil).Maybe()
 	id := base
 	for c, chain := range chains {
 		firsts = append(firsts, uint64(id))
@@ -845,7 +846,7 @@ func TestColorCursorConflict(t *testing.T) {
 	o.primary.colorKnown, o.primary.colorApplied, o.primary.colorFormat = true, colorSDRToPQ, fourccXRGB
 	o.cursor.image = true
 	o.cursor.Move(5, 5)
-	if err := o.commitState(false); err != errOverlayDropped {
+	if err := o.commitState(false); !errors.Is(err, errOverlayDropped) {
 		t.Fatalf("commitState: %v", err)
 	}
 	if ok, known := o.primary.verdict(fourccXRGB, true); !known || ok {

@@ -166,7 +166,7 @@ func (f *runFlags) run(ctx context.Context, sizes [][2]int) (err error) {
 			return
 		}
 		// The log did not print closeErr: unwrap so exitCode prints both.
-		if logged, ok := err.(loggedError); ok {
+		if logged, ok := errors.AsType[loggedError](err); ok {
 			err = logged.error
 		}
 		err = errors.Join(err, closeErr)

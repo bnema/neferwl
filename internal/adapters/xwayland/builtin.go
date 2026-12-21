@@ -85,7 +85,7 @@ func (builtinStarter) start(ctx context.Context, d *Display, stderr *logWriter) 
 		// Dup transfers an independent descriptor; closing the File wrapper below
 		// cannot race with the display's ownership of the transferred descriptor.
 		var wlFD int
-		wlFD, err = unix.FcntlInt(uintptr(files[wl].Fd()), unix.F_DUPFD_CLOEXEC, 0)
+		wlFD, err = unix.FcntlInt(files[wl].Fd(), unix.F_DUPFD_CLOEXEC, 0)
 		if err == nil {
 			d.opts.Attach(wlFD)
 		}
@@ -115,7 +115,7 @@ func (builtinStarter) start(ctx context.Context, d *Display, stderr *logWriter) 
 	if d.opts.AttachWM != nil {
 		// The WM socket is bootstrapped only now: Xwayland serves it after its
 		// Wayland round trips, which the display goroutine must be free to answer.
-		wmFD, err := unix.FcntlInt(uintptr(files[wm].Fd()), unix.F_DUPFD_CLOEXEC, 0)
+		wmFD, err := unix.FcntlInt(files[wm].Fd(), unix.F_DUPFD_CLOEXEC, 0)
 		if err != nil {
 			stopGroup(cmd, done)
 			return err

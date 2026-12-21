@@ -68,8 +68,8 @@ func TestSceneDropPreviewLabel(t *testing.T) {
 	require.NotNil(t, text.shm)
 	require.Equal(t, pill.pc.rect, text.pc.rect, "the text raster covers the pill")
 	lw, lh := text.pc.rect[2]-text.pc.rect[0], text.pc.rect[3]-text.pc.rect[1]
-	require.Equal(t, int32(20+(200-lw)/2), text.pc.rect[0])
-	require.Equal(t, int32(20+(120-lh)/2), text.pc.rect[1])
+	require.Equal(t, (20 + (200-lw)/2), text.pc.rect[0])
+	require.Equal(t, (20 + (120-lh)/2), text.pc.rect[1])
 	require.GreaterOrEqual(t, lh, int32(13+2*4), "4 px vertical padding")
 	require.Equal(t, float32(lh)/2, math.Float32frombits(pill.radii[0]), "fully rounded, under the border radius")
 

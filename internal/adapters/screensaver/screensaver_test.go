@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/neferwl/internal/adapters/logging"
 	"bnema.dev/zerobus"
+	"github.com/bnema/neferwl/internal/adapters/logging"
 )
 
 // privateBus starts a dbus-daemon of its own, so tests never touch the
@@ -432,7 +432,7 @@ func TestUnknownMethodAndInvalidArguments(t *testing.T) {
 			{member: "Inhibit", args: []any{uint32(1)}, want: "org.freedesktop.DBus.Error.InvalidArgs"},
 		} {
 			err := obj.Call(iface+"."+tt.member, 0, tt.args...).Err
-			busErr, ok := err.(*zerobus.Error)
+			busErr, ok := errors.AsType[*zerobus.Error](err)
 			if !ok || busErr.Name != tt.want {
 				t.Fatalf("%s %s: %v, want %s", path, tt.member, err, tt.want)
 			}

@@ -182,7 +182,7 @@ func startSession(ctx context.Context, exe string, args, environ []string) (read
 		}
 		_ = cmd.Process.Kill() // the child may have exited already; its status is reported below
 		status := <-exited
-		return ready, fmt.Errorf("session startup failed: %w (exit status: %v)", r.err, status)
+		return ready, fmt.Errorf("session startup failed: %w (exit status: %v)", r.err, status) //nolint:errorlint // status is nil on a clean exit
 	case <-ctx.Done():
 		_ = cmd.Process.Kill() // the child may have exited already
 		exitErr := <-exited

@@ -2,6 +2,7 @@ package drm
 
 import (
 	"bnema.dev/zerowrap"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -367,7 +368,7 @@ func TestOverlayCursorConflictDropsOverlay(t *testing.T) {
 	o.frame.endPending()
 	o.cursor.image = true
 	o.cursor.Move(150, 50)
-	if err := o.commitState(false); err != errOverlayDropped {
+	if err := o.commitState(false); !errors.Is(err, errOverlayDropped) {
 		t.Fatalf("err %v", err)
 	}
 	if ov2, _ := o.overlayFrame(s, c); ov2.fb != 0 || o.overlayReason != "cursor_conflict" {

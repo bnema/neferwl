@@ -367,7 +367,7 @@ func TestOverviewWorkspaceCloseMidSwitch(t *testing.T) {
 			}
 		}
 		for _, w := range scene.Windows {
-			if !w.Hidden && old.Has(WindowID(w.ID)) {
+			if !w.Hidden && old.Has(w.ID) {
 				t.Errorf("window %d of the left workspace is drawn", w.ID)
 			}
 		}
