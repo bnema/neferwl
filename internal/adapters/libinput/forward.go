@@ -101,7 +101,11 @@ func (f *forwarder) pop() (ports.InputEvent, bool) {
 	f.queue[f.head] = nil
 	f.head++
 	if f.head == len(f.queue) {
-		f.queue = f.queue[:0]
+		if cap(f.queue) > forwardWarn {
+			f.queue = nil // a burst must not pin its array for the session
+		} else {
+			f.queue = f.queue[:0]
+		}
 		f.head = 0
 	} else if f.head > 64 && f.head*2 >= len(f.queue) {
 		n := copy(f.queue, f.queue[f.head:])

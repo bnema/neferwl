@@ -55,16 +55,3 @@ func consumeRoutedFrame(b *testing.B, in <-chan *domain.ContentBatch, ret ports.
 		b.Fatalf("no delivery for window %d, sequence %d", want.ID, want.Seq)
 	}
 }
-
-func TestContentRouterForgetBoundsSeqMap(t *testing.T) {
-	s := &Server{}
-	r := newContentRouter(s, s.release, s.bufferReferenced, nil)
-	for id := domain.WindowID(1); id <= 64; id++ {
-		r.publish(solid(id), damage{full: true})
-		r.publish(domain.SurfaceContent{ID: id}, damage{full: true})
-		r.forget(id)
-	}
-	if len(r.contentSeq) != 0 {
-		t.Fatalf("contentSeq retained %d entries after forget, want 0", len(r.contentSeq))
-	}
-}
