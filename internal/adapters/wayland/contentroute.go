@@ -39,6 +39,9 @@ func newContentRouter(s *Server, release func(*wayland.Buffer, syncHold), refere
 
 func (r *contentRouter) seq(id domain.WindowID) uint64 { return r.contentSeq[id] }
 
+// forget drops per-window sequence state once a WindowID is permanently gone.
+func (r *contentRouter) forget(id domain.WindowID) { delete(r.contentSeq, id) }
+
 // publish stamps immutable damage history and feeds the links that list the
 // window (D15.5): routed links, and links that still hold an earlier content
 // (delivered) but no longer list it, which get a withdraw.

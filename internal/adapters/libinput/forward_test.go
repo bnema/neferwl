@@ -122,8 +122,8 @@ func TestForwarderWarnsOnceEachWay(t *testing.T) {
 	if n := strings.Count(buf.String(), "input queue drained"); n != 1 {
 		t.Fatalf("%d drained logs", n)
 	}
-	if len(f.queue) != forwardWarn-100 {
-		t.Fatalf("dropped: %d left", len(f.queue))
+	if left := len(f.queue) - f.head; left != forwardWarn-100 {
+		t.Fatalf("dropped: %d left", left)
 	}
 }
 
@@ -224,5 +224,22 @@ func TestApplySeatPushesSeatChangedInOrder(t *testing.T) {
 	}
 	if len(order) != 2 || order[0] != "suspend" || order[1] != "resume" {
 		t.Fatalf("seat control order %v", order)
+	}
+}
+
+func TestForwarderSteadyStateAllocations(t *testing.T) {
+	f := newForwarder(zerowrap.Default())
+	var ev ports.InputEvent = ports.PointerMotion{DX: 1, DY: 2}
+	// Warm the backing array once.
+	f.push(ev)
+	_, _ = f.pop()
+	allocs := testing.AllocsPerRun(200, func() {
+		f.push(ev)
+		if _, ok := f.pop(); !ok {
+			t.Fatal("missing event")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state push/pop allocated %.2f times/op, want 0", allocs)
 	}
 }

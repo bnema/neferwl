@@ -1,7 +1,5 @@
 package core
 
-import "maps"
-
 // keyboardCandidates is what the keyboard focus picks from, strongest first.
 // The layer checks are lazy: they only run while a clicked layer holds the
 // keyboard.
@@ -12,9 +10,10 @@ type keyboardCandidates struct {
 	// window is the focused window of the focused output.
 	window WindowID
 	// layerShown reports whether a layer is still mapped on-demand and
-	// visible; windows is the focused window of each output.
-	layerShown func(WindowID) bool
-	windows    func() map[*screen]WindowID
+	// visible; windowsMatch reports whether every output still has the same
+	// focused window as when the layer was clicked.
+	layerShown   func(WindowID) bool
+	windowsMatch func(map[*screen]WindowID) bool
 }
 
 // keyboard owns who holds the keyboard: the rules picking the focus, the
@@ -46,7 +45,7 @@ func (k *keyboard) focus(c keyboardCandidates) WindowID {
 	if c.grab != 0 {
 		return c.grab
 	}
-	if k.layer != 0 && (!c.layerShown(k.layer) || !maps.Equal(k.over, c.windows())) {
+	if k.layer != 0 && (!c.layerShown(k.layer) || !c.windowsMatch(k.over)) {
 		k.layer, k.over = 0, nil
 	}
 	if k.layer != 0 {

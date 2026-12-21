@@ -228,6 +228,7 @@ func (s *Server) dndIconRole(d *dndState, icon *surface) {
 	d.icon, d.iconID = nil, 0
 	s.emit(ports.DataDragIcon{ID: id})
 	s.emitContent(domain.SurfaceContent{ID: id}, damage{full: true})
+	s.router.forget(id)
 }
 
 // dndIconCommit follows a commit of the active icon: its offsets add up
@@ -444,6 +445,7 @@ func (s *Server) dndEnd(d *dndState, cancel, ended bool) {
 	}
 	if d.iconID != 0 {
 		s.emitContent(domain.SurfaceContent{ID: d.iconID}, damage{full: true})
+		s.router.forget(d.iconID)
 		d.iconID = 0
 	}
 	if ended {

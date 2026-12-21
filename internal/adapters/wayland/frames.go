@@ -251,7 +251,7 @@ func (s *Server) queueFrames(surf *surface, callbacks []*wayland.Callback) {
 
 // relocateCallbacks reclassifies callbacks committed before a visibility change.
 func (s *Server) relocateCallbacks(root *surface) {
-	moved := make(map[string][]*wayland.Callback)
+	var moved map[string][]*wayland.Callback
 	for name, callbacks := range s.awaiting {
 		kept := callbacks[:0]
 		for _, cb := range callbacks {
@@ -261,6 +261,9 @@ func (s *Server) relocateCallbacks(root *surface) {
 				continue
 			}
 			dest := s.frameOutput(owner)
+			if moved == nil {
+				moved = make(map[string][]*wayland.Callback)
+			}
 			moved[dest] = append(moved[dest], cb)
 		}
 		clear(callbacks[len(kept):]) // the filtered tail must not pin callbacks

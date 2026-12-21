@@ -163,7 +163,11 @@ func (s *Server) forwardLeaseRequests(ctx context.Context) {
 		case s.channels.LeaseRequests <- event:
 			s.leaseMu.Lock()
 			s.leaseOut[0] = nil
-			s.leaseOut = s.leaseOut[1:]
+			if len(s.leaseOut) == 1 {
+				s.leaseOut = s.leaseOut[:0]
+			} else {
+				s.leaseOut = s.leaseOut[1:]
+			}
 			s.leaseMu.Unlock()
 		case <-ctx.Done():
 			return

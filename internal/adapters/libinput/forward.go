@@ -17,6 +17,7 @@ import (
 type forwarder struct {
 	mu    sync.Mutex
 	queue []ports.InputEvent
+	head  int
 	wake  chan struct{}
 	stats forwardStats
 	// The queue is unbounded (no event is ever dropped); long is set
@@ -45,7 +46,7 @@ func (f *forwarder) push(ev ports.InputEvent) {
 	f.mu.Lock()
 	if m, state, wrapped, ok := queuedMotion(ev); ok {
 		f.stats.Motions++
-		if n := len(f.queue); n > 0 {
+		if n := len(f.queue); n > f.head {
 			if prev, prevState, prevWrapped, tail := queuedMotion(f.queue[n-1]); tail && m.Device == prev.Device && wrapped == prevWrapped && state == prevState {
 				if m.Time == 0 {
 					m.Time = prev.Time
@@ -67,9 +68,9 @@ func (f *forwarder) push(ev ports.InputEvent) {
 		}
 	}
 	f.queue = append(f.queue, ev)
-	if len(f.queue) > forwardWarn && !f.long {
+	if queued := len(f.queue) - f.head; queued > forwardWarn && !f.long {
 		f.long = true
-		f.log.Warn().Int("queued", len(f.queue)).Msg("core is not reading input; events queue up")
+		f.log.Warn().Int("queued", queued).Msg("core is not reading input; events queue up")
 	}
 	f.mu.Unlock()
 	select {
@@ -93,15 +94,24 @@ func queuedMotion(ev ports.InputEvent) (ports.PointerMotion, domain.SecurityStat
 func (f *forwarder) pop() (ports.InputEvent, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.queue) == 0 {
+	if f.head == len(f.queue) {
 		return nil, false
 	}
-	ev := f.queue[0]
-	f.queue[0] = nil
-	f.queue = f.queue[1:]
-	if f.long && len(f.queue) < forwardWarn {
+	ev := f.queue[f.head]
+	f.queue[f.head] = nil
+	f.head++
+	if f.head == len(f.queue) {
+		f.queue = f.queue[:0]
+		f.head = 0
+	} else if f.head > 64 && f.head*2 >= len(f.queue) {
+		n := copy(f.queue, f.queue[f.head:])
+		clear(f.queue[n:])
+		f.queue = f.queue[:n]
+		f.head = 0
+	}
+	if queued := len(f.queue) - f.head; f.long && queued < forwardWarn {
 		f.long = false
-		f.log.Warn().Int("queued", len(f.queue)).Msg("input queue drained")
+		f.log.Warn().Int("queued", queued).Msg("input queue drained")
 	}
 	return ev, true
 }

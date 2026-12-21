@@ -84,6 +84,7 @@ func (h layerShell) GetLayerSurface(r *wlrlayershell.ZwlrLayerShellV1, id uint32
 		l.unmap()
 		l.captureDetach()
 		delete(h.server.layers, l.id)
+		h.server.router.forget(l.id)
 		state.layer = nil
 		state.role = nil
 		state.dropQueue()

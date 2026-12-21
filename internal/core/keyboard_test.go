@@ -1,8 +1,12 @@
 package core
 
 import (
+	"context"
+	"maps"
 	"testing"
 	"testing/synctest"
+
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 func TestKeyboardFocusOrder(t *testing.T) {
@@ -10,7 +14,7 @@ func TestKeyboardFocusOrder(t *testing.T) {
 		a := &screen{}
 		windows := map[*screen]WindowID{a: 1}
 		shown := true
-		cand := keyboardCandidates{window: 1, layerShown: func(WindowID) bool { return shown }, windows: func() map[*screen]WindowID { return windows }}
+		cand := keyboardCandidates{window: 1, layerShown: func(WindowID) bool { return shown }, windowsMatch: func(want map[*screen]WindowID) bool { return maps.Equal(want, windows) }}
 		var k keyboard
 		if got := k.focus(cand); got != 1 {
 			t.Fatalf("focus = %d, want the window", got)
@@ -53,7 +57,7 @@ func TestKeyboardHiddenLayerLosesFocus(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		windows := map[*screen]WindowID{}
 		shown := false
-		cand := keyboardCandidates{window: 1, layerShown: func(WindowID) bool { return shown }, windows: func() map[*screen]WindowID { return windows }}
+		cand := keyboardCandidates{window: 1, layerShown: func(WindowID) bool { return shown }, windowsMatch: func(want map[*screen]WindowID) bool { return maps.Equal(want, windows) }}
 		var k keyboard
 		k.clickLayer(5, map[*screen]WindowID{})
 		if got := k.focus(cand); got != 1 {
@@ -92,4 +96,24 @@ func TestKeyboardInhibit(t *testing.T) {
 		}
 
 	})
+}
+
+func TestKeyboardFocusLayerAllocations(t *testing.T) {
+	c := publishRig(t, 1)
+	c.setLayers([]domain.LayerSurface{{ID: 500, Layer: domain.LayerTop, Keyboard: 2, Width: 100, Height: 30}})
+	if err := c.publish(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.keyboard.clickLayer(500, c.windowFocus())
+	if got := c.keyboardFocus(); got != 500 {
+		t.Fatalf("focus = %d, want 500", got)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		if got := c.keyboardFocus(); got != 500 {
+			t.Fatalf("focus = %d, want 500", got)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("keyboardFocus with clicked layer allocated %.2f times/op, want 0", allocs)
+	}
 }

@@ -381,6 +381,7 @@ func (x *xdgSurface) GetToplevel(r *xdgshell.Surface, id uint32) {
 		x.surface.current, x.surface.next.buffer = nil, nil
 		x.surface.next.attached = false
 		delete(x.server.windows, w.id)
+		x.server.router.forget(w.id)
 		x.window = nil
 		x.surface.role = nil
 		x.configured = false

@@ -280,6 +280,7 @@ func (h hostImpl) Dissociate(slot xwm.Slot, destroyed bool) {
 			}
 		}
 		delete(h.s.windows, w.id)
+		h.s.router.forget(w.id)
 		delete(h.s.x11Slots, slot)
 		h.s.foreignToplevelGone(w)
 	}
@@ -462,6 +463,7 @@ func (h hostImpl) OverrideGone(slot xwm.Slot) {
 	win.x11.hide()
 	win.x11.drop()
 	delete(s.windows, win.id)
+	s.router.forget(win.id)
 	delete(s.x11Slots, slot)
 }
 

@@ -261,6 +261,7 @@ func (l *lockSurface) unmap() {
 	delete(l.server.lockSurfaces, l.id)
 	s.lock, s.role = nil, nil
 	l.server.emitContent(domain.SurfaceContent{ID: l.id}, damage{full: true})
+	l.server.router.forget(l.id)
 	l.server.lockSurfaceChanged()
 	if l.onUnmap != nil {
 		l.onUnmap(l)

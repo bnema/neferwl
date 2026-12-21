@@ -903,7 +903,11 @@ func (s *Server) forward(ctx context.Context) {
 		}
 		ev := s.events[0]
 		s.events[0] = nil
-		s.events = s.events[1:]
+		if len(s.events) == 1 {
+			s.events = s.events[:0]
+		} else {
+			s.events = s.events[1:]
+		}
 		s.eventMu.Unlock()
 		select {
 		case <-ctx.Done():

@@ -3,7 +3,6 @@ package wayland
 import (
 	"errors"
 	"image"
-	"reflect"
 	"slices"
 	"time"
 
@@ -480,12 +479,12 @@ func (s *Server) castInventoryChanged() {
 func (s *Server) publishCastInventory() {
 	s.castInvPosted = false
 	inv := s.castInventory()
-	if s.castInvSent && reflect.DeepEqual(inv, s.castInvLast) {
+	if s.castInvSent && inv.Equal(s.castInvLast) {
 		return
 	}
 	// The receiver owns what it is given: keep a copy of our own to compare.
 	s.castInvLast, s.castInvSent = inv, true
-	s.casts.Inventory(s.castInventory())
+	s.casts.Inventory(inv.Clone())
 }
 
 // castInventory is the outputs and, unless the session is protected, the

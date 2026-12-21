@@ -743,6 +743,21 @@ func (c *Core) windowFocus() map[*screen]WindowID {
 	return m
 }
 
+// windowFocusMatches reports whether every output still has the focused window
+// recorded in want, without allocating.
+func (c *Core) windowFocusMatches(want map[*screen]WindowID) bool {
+	if len(want) != len(c.screens) {
+		return false
+	}
+	for _, sc := range c.screens {
+		w, _ := sc.mon.Focused()
+		if got, ok := want[sc]; !ok || got != w {
+			return false
+		}
+	}
+	return true
+}
+
 // keyboardFocus is the surface holding the keyboard (see keyboard.focus).
 func (c *Core) keyboardFocus() WindowID {
 	if c.security.Protected {
@@ -764,7 +779,7 @@ func (c *Core) keyboardFocus() WindowID {
 		layerShown: func(id WindowID) bool {
 			return c.onDemand(id) && c.visible(id)
 		},
-		windows: c.windowFocus,
+		windowsMatch: c.windowFocusMatches,
 	})
 }
 

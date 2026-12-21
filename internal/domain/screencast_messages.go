@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // CastCommandKind selects the CastCommand fields in use.
 type CastCommandKind uint8
@@ -85,4 +88,43 @@ type CastInventory struct {
 	Outputs []CastOutput
 	Windows []CastWindow
 	Focused string // name of the focused output
+}
+
+// Equal reports whether a and b describe the same cast output.
+func (a CastOutput) Equal(b CastOutput) bool {
+	return a.Info == b.Info &&
+		a.Current == b.Current &&
+		a.X == b.X && a.Y == b.Y &&
+		a.Width == b.Width && a.Height == b.Height &&
+		a.Scale == b.Scale && a.Transform == b.Transform &&
+		slices.Equal(a.Modes, b.Modes)
+}
+
+// Equal reports whether a and b describe the same cast inventory.
+func (a CastInventory) Equal(b CastInventory) bool {
+	if a.Focused != b.Focused || len(a.Outputs) != len(b.Outputs) || !slices.Equal(a.Windows, b.Windows) {
+		return false
+	}
+	for i := range a.Outputs {
+		if !a.Outputs[i].Equal(b.Outputs[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// Clone returns a deep copy of a so caller and receiver do not share slices.
+func (a CastInventory) Clone() CastInventory {
+	out := CastInventory{
+		Focused: a.Focused,
+		Windows: slices.Clone(a.Windows),
+	}
+	if a.Outputs != nil {
+		out.Outputs = make([]CastOutput, len(a.Outputs))
+		for i, o := range a.Outputs {
+			o.Modes = slices.Clone(o.Modes)
+			out.Outputs[i] = o
+		}
+	}
+	return out
 }

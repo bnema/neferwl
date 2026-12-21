@@ -201,7 +201,11 @@ func (s *Server) forwardBackendSecurity(ctx context.Context) {
 			// Only this sender pops; appending on display preserves the head.
 			if len(s.securityPending) != 0 && s.securityPending[0] == state {
 				s.securityPending[0] = domain.SecurityState{}
-				s.securityPending = s.securityPending[1:]
+				if len(s.securityPending) == 1 {
+					s.securityPending = s.securityPending[:0]
+				} else {
+					s.securityPending = s.securityPending[1:]
+				}
 			}
 		}) {
 			return
