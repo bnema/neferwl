@@ -270,9 +270,15 @@ func TestHeadlessSubscribe(t *testing.T) {
 		last = l
 		return l
 	}
+	// Core publishes once before its first output, and the server may still
+	// hold that empty state when the scene is out: follow the stream to the
+	// output. The connection deadline bounds the wait.
 	first := next()
+	for len(first.State.Outputs) == 0 {
+		first = next()
+	}
 	if len(first.State.Outputs) != 1 {
-		t.Fatalf("first state: %+v", first.State)
+		t.Fatalf("first state with outputs: %+v", first.State)
 	}
 
 	_, ddec, denc := dial()
