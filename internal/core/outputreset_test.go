@@ -39,6 +39,12 @@ type resetRig struct {
 
 func newResetRig(t *testing.T) *resetRig {
 	t.Helper()
+	return newResetRigWith(t, core.Options{})
+}
+
+// newResetRigWith is newResetRig with base options (the gate is always set).
+func newResetRigWith(t *testing.T, opts core.Options) *resetRig {
+	t.Helper()
 	r := &resetRig{
 		input: make(chan ports.InputEvent), client: make(chan ports.ClientEvent),
 		output: make(chan ports.OutputEvent), control: make(chan ports.ControlRequest),
@@ -48,6 +54,7 @@ func newResetRig(t *testing.T) *resetRig {
 	r.epoch.Store(domain.SecurityState{})
 	gate := portsmocks.NewMockSessionSecurity(t)
 	gate.EXPECT().Snapshot().RunAndReturn(r.state)
+	opts.Security = gate
 	cfg := scrollDefaults()
 	cfg.Terminal.AutoOpen = "off"
 	cfg.Binds = map[string]string{
@@ -58,7 +65,7 @@ func newResetRig(t *testing.T) *resetRig {
 		"Super+m": "mode other",
 	}
 	cfg.Modes = map[string]map[string]string{"other": {"Super+r": "reset-outputs"}}
-	c, err := core.New(cfg, core.Channels{Input: r.input, Client: r.client, Output: r.output, Control: r.control, Commands: r.commands, Scenes: r.scenes, Spawn: r.spawn}, testOptions(t, core.Options{Security: gate}))
+	c, err := core.New(cfg, core.Channels{Input: r.input, Client: r.client, Output: r.output, Control: r.control, Commands: r.commands, Scenes: r.scenes, Spawn: r.spawn}, testOptions(t, opts))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,6 +271,10 @@ func TestResetOutputsForgetsOffGone(t *testing.T) {
 		send(r.output, ports.OutputEvent(ports.OutputRemoved{Name: "B"}))
 		reply := make(chan ports.ControlReply, 1)
 		send(r.control, ports.ControlRequest(ports.ControlDo{Action: "reset-outputs", Caps: domain.CapAct, Reply: reply}))
+		if got := receive(t, reply); got.Err != ports.ControlErrForbidden {
+			t.Fatalf("do with act: %q", got.Err)
+		}
+		send(r.control, ports.ControlRequest(ports.ControlDo{Action: "reset-outputs", Caps: domain.CapAct | domain.CapAdmin, Reply: reply}))
 		if got := receive(t, reply); got.Err != "" {
 			t.Fatalf("do: %q", got.Err)
 		}
@@ -345,7 +356,8 @@ func TestResetOutputsLockedWithoutSurface(t *testing.T) {
 }
 
 // A locked session runs no chain holding reset-outputs, no other bind, and
-// nothing from injected, control or virtual keyboard input.
+// nothing from injected or control input. Virtual keyboards never reach core's
+// binds; wayland refuses them (TestProtectedVirtualKeyboard).
 func TestResetOutputsLockedRunsNothingElse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newResetRig(t)
@@ -371,12 +383,115 @@ func TestResetOutputsLockedRunsNothingElse(t *testing.T) {
 		if got := receive(t, reply); got.Err != ports.ControlErrLocked {
 			t.Fatalf("do: %q", got.Err)
 		}
-		send(r.client, ports.ClientEvent(ports.VirtualKeyInput{}))
 		r.wantOff(t)
 		select {
 		case req := <-r.spawn:
 			t.Fatalf("spawned %+v", req)
 		default:
 		}
+	})
+}
+
+// A client turning an output off during the cycle has the last word.
+func TestResetOutputsClientOffMidCycle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newResetRig(t)
+		r.tap("r", codeR)
+		send(r.client, ports.ClientEvent(ports.OutputPower{Output: "A"}))
+		r.wantOff(t, "A", "B")
+		time.Sleep(time.Second)
+		r.wantOff(t, "A")
+	})
+}
+
+// The off phase does not survive the outputs: with all of them unplugged
+// mid-cycle, one that comes back is on once the cycle ends.
+func TestResetOutputsAllRemovedMidCycle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newResetRig(t)
+		r.tap("r", codeR)
+		for _, name := range []string{"V", "B", "A"} {
+			send(r.output, ports.OutputEvent(ports.OutputRemoved{Name: name}))
+		}
+		r.add("A", false)
+		r.wantOff(t, "A")
+		time.Sleep(time.Second)
+		r.wantOff(t)
+	})
+}
+
+// The bound key held over a lock or an unlock leaves no press or release on
+// either side.
+func TestResetOutputsKeyHeldAcrossLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newResetRig(t)
+		r.key("r", codeR, domain.ModSuper, true)
+		r.lock(true)
+		r.key("r", codeR, domain.ModSuper, false)
+		if keys := forwarded(r.sent()); len(keys) != 0 {
+			t.Fatalf("across lock: forwarded %+v", keys)
+		}
+		time.Sleep(time.Second)
+		r.key("r", codeR, domain.ModSuper, true)
+		r.wantOff(t, "A", "B")
+		r.unlock()
+		r.key("r", codeR, domain.ModSuper, false)
+		if keys := forwarded(r.sent()); len(keys) != 0 {
+			t.Fatalf("across unlock: forwarded %+v", keys)
+		}
+	})
+}
+
+// The locker sees the modifiers go down and up around the swallowed key, also
+// when the modifier is released first.
+func TestResetOutputsLockedModifiers(t *testing.T) {
+	down := domain.ModState{Depressed: 1 << 6}
+	for _, superFirst := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			r := newResetRig(t)
+			r.lock(true)
+			r.sent()
+			key := func(sym string, code uint32, mods domain.Mods, pressed bool, state domain.ModState) {
+				send(r.input, ports.InputEvent(ports.SecurityInput{State: r.state(), Event: ports.KeyEvent{Keysym: sym, Keycode: code, Mods: mods, Pressed: pressed, State: state}}))
+			}
+			key("Super_L", codeSuper, domain.ModSuper, true, down)
+			key("r", codeR, domain.ModSuper, true, down)
+			if superFirst {
+				key("Super_L", codeSuper, 0, false, domain.ModState{})
+				key("r", codeR, 0, false, domain.ModState{})
+			} else {
+				key("r", codeR, domain.ModSuper, false, down)
+				key("Super_L", codeSuper, 0, false, domain.ModState{})
+			}
+			cmds := r.sent()
+			keys := forwarded(cmds)
+			if len(keys) != 2 || keys[0].Keycode != codeSuper || !keys[0].Pressed || keys[0].State != down ||
+				keys[1].Keycode != codeSuper || keys[1].Pressed || keys[1].State != (domain.ModState{}) {
+				t.Fatalf("super first %v: locker got %+v", superFirst, keys)
+			}
+			for _, c := range cmds {
+				if v, ok := c.(ports.SetModifiers); ok {
+					t.Fatalf("modifiers set apart from a key: %+v", v)
+				}
+			}
+			r.wantOff(t, "A", "B")
+		})
+	}
+}
+
+// Core stops the cycle's timer when it shuts down mid-cycle.
+func TestResetOutputsShutdownMidCycle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		timer := portsmocks.NewMockTimer(t)
+		timer.EXPECT().C().Return(make(chan time.Time))
+		timer.EXPECT().Stop().Return(true).Once()
+		clock := portsmocks.NewMockClock(t)
+		clock.EXPECT().Now().RunAndReturn(time.Now)
+		clock.EXPECT().NewTimer(time.Second).Return(timer).Once()
+		// The rig's cleanup cancels Run and waits for it, before the mocks
+		// check that Stop was called.
+		r := newResetRigWith(t, core.Options{Clock: clock})
+		r.tap("r", codeR)
+		r.wantOff(t, "A", "B")
 	})
 }

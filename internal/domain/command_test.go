@@ -20,7 +20,7 @@ func TestCommands(t *testing.T) {
 		if spec.Kind == CommandAction || spec.Kind == CommandActionArg {
 			want := CapAct
 			switch spec.Name {
-			case "spawn", "stash", "spawn-terminal", "quit":
+			case "spawn", "stash", "spawn-terminal", "quit", "reset-outputs":
 				want = CapAdmin
 			}
 			if spec.Caps != want {
@@ -222,7 +222,7 @@ func TestActionCaps(t *testing.T) {
 		want   Caps
 	}{
 		{"spawn foot", CapAdmin}, {"stash foot", CapAdmin},
-		{"spawn-terminal", CapAdmin}, {"quit", CapAdmin},
+		{"spawn-terminal", CapAdmin}, {"quit", CapAdmin}, {"reset-outputs", CapAdmin},
 		{"focus-mark a foot", CapAdmin}, {"  focus-mark a foot -e htop ", CapAdmin},
 		{"focus-mark a", CapAct}, {"focus-mark a  ", CapAct},
 		{"close-window", CapAct}, {"focus-workspace 2", CapAct},

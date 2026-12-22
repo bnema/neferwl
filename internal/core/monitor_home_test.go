@@ -368,3 +368,25 @@ func TestStrandedWaitsForPoweredOffHome(t *testing.T) {
 		}
 	})
 }
+
+// reset-outputs turning a stranded workspace's home on brings it back, with
+// the focus.
+func TestStrandedReturnsOnOutputReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := startMulti(t, func(c *domain.Config) { c.Binds["Alt+F9"] = "reset-outputs" }, extA)
+		r.mapWindow(t, 2)
+		r.client <- ports.OutputPower{Output: "DP-5", On: false}
+		receive(t, r.scenes)
+		r.output <- ports.OutputRemoved{Name: "DP-5"}
+		receive(t, r.scenes)
+		r.plug(t, laptop)
+		r.plug(t, extA)
+		if focus, out := focusAndWindow(t, r, 2); focus != "eDP-1" || out != "eDP-1" {
+			t.Fatalf("home off: focus %q window on %q, want eDP-1", focus, out)
+		}
+		r.key(t, "F9", domain.ModAlt)
+		if focus, out := focusAndWindow(t, r, 2); focus != "DP-5" || out != "DP-5" {
+			t.Fatalf("after reset: focus %q window on %q, want DP-5", focus, out)
+		}
+	})
+}

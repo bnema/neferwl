@@ -260,7 +260,7 @@ with no caps can still send `hello` and receives `"caps":[]`.
 | `act` | `do` with actions that start no program |
 | `input` | `key`, `type`, `press`, `release`, `move`, `click`, `down`, `up`, `swipe` |
 | `capture` | `shot`, and `--shot` on an action |
-| `admin` | `do spawn`, `do stash`, `do spawn-terminal`, `do quit`, `do focus-mark NAME COMMAND`, and any action that would start a program (below) |
+| `admin` | `do spawn`, `do stash`, `do spawn-terminal`, `do quit`, `do reset-outputs`, `do focus-mark NAME COMMAND`, and any action that would start a program (below) |
 
 A request without `read` still works, but its reply carries no state.
 

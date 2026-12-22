@@ -78,7 +78,7 @@ terminal.
 | `act` | Run compositor actions on the control socket | `neferwl -s desktop do focus-workspace-next` |
 | `input` | Inject input on the control socket; requires `admin` | `neferwl -s desktop key Super+Return` |
 | `capture` | Capture through Wayland, D-Bus, or the control socket | `grim`, `nefercap`, GNOME portal |
-| `admin` | Run administrative control commands, including actions that spawn programs | `neferwl -s desktop do spawn foot` (also needs `act`) |
+| `admin` | Run administrative control commands, including `do reset-outputs` and actions that spawn programs | `neferwl -s desktop do spawn foot` (also needs `act`) |
 | `keyboard` | Use a Wayland virtual keyboard | `wtype`, `wayvnc` |
 | `pointer` | Use a Wayland virtual pointer | `neferwl pointer`, `wayvnc` |
 | `input-method` | Act as a Wayland input method: read text around the cursor and intercept keyboard input | IBus |
