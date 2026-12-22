@@ -220,7 +220,7 @@ func (c *Core) publishProtected(ctx context.Context) error {
 		sc.last = domain.Scene{}
 		sc.settledLayout, sc.shown = nil, nil
 		o := sc.mon.Output()
-		scene := domain.Scene{Security: c.security, Output: sc.name(), Seq: c.seq, OutputWidth: o.W, OutputHeight: o.H, Scale: sc.scale, Transform: sc.transform, Off: sc.off, Background: "#000000"}
+		scene := domain.Scene{Security: c.security, Output: sc.name(), Seq: c.seq, OutputWidth: o.W, OutputHeight: o.H, Scale: sc.scale, Transform: sc.transform, Off: c.sceneOff(sc), Background: "#000000"}
 		if s, ok := c.lockSurface(sc); ok {
 			scene.Windows = []domain.SceneWindow{{ID: s.ID, Rect: Rect{W: o.W, H: o.H}, Fullscreen: true, Focused: s.ID == focus}}
 		}
@@ -290,6 +290,29 @@ func (c *Core) suspendWindows(ctx context.Context) error {
 	return nil
 }
 
+// lockedReset runs the only bind of a locked session: a default-mode bind
+// whose whole action is reset-outputs, so a chain holding it runs nothing. It
+// reports whether it took the key: neither the press nor its release then
+// reaches the locker. Injected and virtual keys never get here.
+func (c *Core) lockedReset(ctx context.Context, key ports.KeyEvent) (bool, error) {
+	held := heldKey(key)
+	taken, down := c.pressed[held]
+	if !key.Pressed {
+		delete(c.pressed, held)
+		return taken, nil
+	}
+	// A key the locker holds keeps its release.
+	if down && !taken {
+		return false, nil
+	}
+	if action, ok := c.lookupBind(c.binds, key); !ok || action != ActionResetOutputs {
+		return false, nil
+	}
+	c.pressed[held] = true
+	c.bindCombo, c.bindSource = c.comboOf(key), domain.BindSourceKey
+	return true, c.runAction(ctx, ActionResetOutputs)
+}
+
 // inputLifecycle reports whether ev, unwrapped from its security epoch, is
 // a seat or device lifecycle notification rather than input from a person.
 // A new InputEvent kind that reports device state without anyone acting
@@ -349,8 +372,14 @@ func (c *Core) admitInput(ev ports.InputEvent) (_ ports.InputEvent, admitted, li
 func (c *Core) protectedInput(ctx context.Context, ev ports.InputEvent) error {
 	switch v := ev.(type) {
 	case ports.KeyEvent:
+		if taken, err := c.lockedReset(ctx, v); taken || err != nil {
+			return err
+		}
 		if id := c.lockKeyboardFocus(); id != 0 {
 			c.lock.pinned = true // typing must not move focus mid-secret
+			if v.Pressed {
+				c.pressed[heldKey(v)] = false // held by the locker
+			}
 			return c.command(ctx, ports.ForwardKey{ID: id, Key: v})
 		}
 	case ports.PointerMotion:

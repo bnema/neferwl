@@ -37,7 +37,7 @@ func (c *Core) visualScene(i int, sc *screen, only *screen, capture *capView) do
 	} else {
 		windows = make([]domain.SceneWindow, 0, windowCap)
 	}
-	scene := domain.Scene{Security: c.security, Output: sc.name(), OutputWidth: o.W, OutputHeight: o.H, WorkspaceClip: clip, Scale: sc.scale, Transform: sc.transform, Off: sc.off, Background: c.cfg.Background.Color, Font: c.cfg.Font, FontGen: c.cfg.FontGen, Border: domain.Border{Radius: c.cfg.Border.Radius, Width: c.cfg.Border.Width, Active: c.cfg.Border.Active, Inactive: c.cfg.Border.Inactive}, Windows: windows, Layers: shownLayers(sc)}
+	scene := domain.Scene{Security: c.security, Output: sc.name(), OutputWidth: o.W, OutputHeight: o.H, WorkspaceClip: clip, Scale: sc.scale, Transform: sc.transform, Off: c.sceneOff(sc), Background: c.cfg.Background.Color, Font: c.cfg.Font, FontGen: c.cfg.FontGen, Border: domain.Border{Radius: c.cfg.Border.Radius, Width: c.cfg.Border.Width, Active: c.cfg.Border.Active, Inactive: c.cfg.Border.Inactive}, Windows: windows, Layers: shownLayers(sc)}
 	if !sc.mon.previewing() {
 		// Tiles stop at the panels; the overview lays out previews over
 		// the whole output.

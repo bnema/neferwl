@@ -10,7 +10,8 @@ import (
 )
 
 // handleInput dispatches one input event to its handler. A protected
-// session routes every event to protectedInput instead.
+// session routes every event to protectedInput instead, where the only bind
+// is reset-outputs.
 func (c *Core) handleInput(ctx context.Context, ev ports.InputEvent) error {
 	defer c.observeLineageFocus()
 	c.inputActive = true
@@ -566,6 +567,9 @@ func (c *Core) runAction(ctx context.Context, action Action) error {
 	defer c.traceAction(action)()
 	if action == ActionScaleUp || action == ActionScaleDown {
 		return c.scaleBind(ctx, action)
+	}
+	if action == ActionResetOutputs {
+		return c.resetOutputs(ctx)
 	}
 	if dir := switchDir(action); dir != 0 {
 		return c.switchBind(ctx, dir)

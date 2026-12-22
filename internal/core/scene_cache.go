@@ -166,7 +166,7 @@ func (c *Core) sceneKey(i int, sc *screen) sceneCacheKey {
 	return sceneCacheKey{
 		security: c.security, output: sc.name(), size: sc.mon.Output(), view: sc.mon.viewport(),
 		physical: domain.OutputPhysical{Width: sc.info.Width, Height: sc.info.Height, MMWidth: sc.info.PhysicalW, MMHeight: sc.info.PhysicalH},
-		scale:    sc.scale, transform: sc.transform, off: sc.off, focused: i == c.focusScreen,
+		scale:    sc.scale, transform: sc.transform, off: c.sceneOff(sc), focused: i == c.focusScreen,
 		background: c.cfg.Background.Color, font: c.cfg.Font, fontGen: c.cfg.FontGen,
 		border: domain.Border{Radius: c.cfg.Border.Radius, Width: c.cfg.Border.Width, Active: c.cfg.Border.Active, Inactive: c.cfg.Border.Inactive},
 		gap:    sc.mon.Current().Gap(), stashDim: c.cfg.Stash.Dim,

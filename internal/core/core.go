@@ -272,6 +272,8 @@ type Core struct {
 	capt              captureState
 	flash             focusFlash
 	positionHintTimer positionHintTimer
+	// reset is the reset-outputs cycle (outputreset.go).
+	reset outputReset
 	// hint is keyboard hint mode (hint.go).
 	hint hintState
 	// keyState is the real modifier state of the latest key event, swallowed
@@ -421,7 +423,7 @@ func validAction(a Action, modes map[string]map[string]string) error {
 	}
 	switch a {
 	case "none", ActionSpawnTerminal, ActionFocusColumnLeft, ActionFocusColumnRight, ActionFocusWindowUp, ActionFocusWindowDown, ActionMoveColumnLeft, ActionMoveColumnRight, ActionCycleColumnWidth, ActionMaximizeColumn, ActionToggleFullscreen, ActionToggleWindowStash, ActionToggleStashVisible, ActionToggleOverview, ActionCloseWindow, ActionQuit, ActionFocusWorkspacePrev, ActionFocusWorkspaceNext, ActionMoveColumnToWorkspacePrev, ActionMoveColumnToWorkspaceNext, ActionMoveWindowToWorkspacePrev, ActionMoveWindowToWorkspaceNext, ActionFocusMonitorLeft, ActionFocusMonitorRight, ActionFocusMonitorUp, ActionFocusMonitorDown, ActionMoveWorkspaceLeft, ActionMoveWorkspaceRight, ActionMoveWorkspaceToMonitorUp, ActionMoveWorkspaceToMonitorDown, ActionConsumeOrExpelLeft, ActionConsumeOrExpelRight,
-		ActionMoveWindowUp, ActionMoveWindowDown, ActionMoveWorkspacePrev, ActionMoveWorkspaceNext, ActionToggleFloating, ActionSwitchColumnNext, ActionSwitchColumnPrev, ActionHint, ActionOSDPin, ActionToggleHelp, ActionToggleColumnTabbed, ActionTabWindowLeft, ActionTabWindowRight, ActionFocusTabNext, ActionFocusTabPrev, ActionMoveTabNext, ActionMoveTabPrev:
+		ActionMoveWindowUp, ActionMoveWindowDown, ActionMoveWorkspacePrev, ActionMoveWorkspaceNext, ActionToggleFloating, ActionSwitchColumnNext, ActionSwitchColumnPrev, ActionHint, ActionOSDPin, ActionToggleHelp, ActionResetOutputs, ActionToggleColumnTabbed, ActionTabWindowLeft, ActionTabWindowRight, ActionFocusTabNext, ActionFocusTabPrev, ActionMoveTabNext, ActionMoveTabPrev:
 	default:
 		return fmt.Errorf("invalid action %q", a)
 	}
@@ -1219,6 +1221,7 @@ func (c *Core) Run(ctx context.Context) error {
 	defer c.stopFrame()
 	defer c.stopCaptureTimer()
 	defer c.stopFlashTimer()
+	defer c.stopOutputReset()
 	defer c.stopPositionHintTimer()
 	defer c.cancelHover()
 	defer c.stopDragHover()
@@ -1332,6 +1335,13 @@ func (c *Core) Run(ctx context.Context) error {
 			continue
 		case <-c.positionHintTimer.timerC:
 			c.positionHintTimer.timerC = nil
+			if c.securityCheckpoint(ctx) != nil || c.publish(ctx) != nil {
+				return nil
+			}
+			continue
+		case <-c.reset.timerC:
+			// The off phase is over: the scenes turn the displays on.
+			c.reset = outputReset{}
 			if c.securityCheckpoint(ctx) != nil || c.publish(ctx) != nil {
 				return nil
 			}

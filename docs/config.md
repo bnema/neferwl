@@ -434,6 +434,7 @@ bind.XF86MonBrightnessDown = spawn brightnessctl set 5%-
 | `toggle-overview` | Open or close the [overview](#overview) |
 | `osd-pin` | Toggle the pinned [window info overlay](#window-info-overlay) |
 | `toggle-help` | Show or hide the [shortcut sheet](#shortcut-sheet) |
+| `reset-outputs` | Turn the displays off for about a second, then on: for a monitor that stays black after waking. Virtual outputs are left alone. It also works [while locked](desktop.md#while-locked). No default bind |
 | `hint` | Label the clickable elements on the focused screen, then click the one you type; OCR URLs open with `xdg-open` ([hint mode](#hint-mode)) |
 | `switch-column-next` / `-prev` | Switch to the previously used column. Hold `cmd` and press again to go further back |
 | `maximize-column` | Toggle full width for the focused column |

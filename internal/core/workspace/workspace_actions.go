@@ -116,6 +116,8 @@ const (
 	ActionOSDPin Action = "osd-pin"
 	// ActionToggleHelp shows or hides the keyboard shortcut sheet.
 	ActionToggleHelp Action = "toggle-help"
+	// ActionResetOutputs turns the displays off and on again.
+	ActionResetOutputs Action = "reset-outputs"
 )
 
 // Resize axes of ResizeArg.
@@ -385,7 +387,7 @@ func Actions() []Action {
 		ActionMoveWorkspaceToMonitorDown, ActionScaleUp, ActionScaleDown, ActionConsumeOrExpelLeft,
 		ActionConsumeOrExpelRight, ActionMoveWindowUp, ActionMoveWindowDown, ActionMoveWorkspacePrev,
 		ActionMoveWorkspaceNext, ActionToggleFloating, ActionSwitchColumnNext, ActionSwitchColumnPrev,
-		ActionHint, ActionOSDPin, ActionToggleHelp, ActionToggleColumnTabbed, ActionTabWindowLeft, ActionTabWindowRight,
+		ActionHint, ActionOSDPin, ActionToggleHelp, ActionResetOutputs, ActionToggleColumnTabbed, ActionTabWindowLeft, ActionTabWindowRight,
 		ActionFocusTabNext, ActionFocusTabPrev, ActionMoveTabNext, ActionMoveTabPrev,
 	}
 }

@@ -83,7 +83,7 @@ NeferWL supports `ext-session-lock-v1` with an external locker such as swaylock 
 
 ### While locked
 
-- Only the locker gets input. Binds, clipboard requests and new captures are refused.
+- Only the locker gets input. Binds, clipboard requests and new captures are refused. The one exception is a key bound to exactly `reset-outputs` in the default [mode](config.md#modes), for a monitor that stays black after waking (`bind.cmd+shift+o = reset-outputs`). A chain containing it does not run, and `do` stays refused.
 - Outputs show black and the locker's surfaces only.
 - Running captures stop.
 - Windows are suspended: their frame callbacks and FIFO pacing drop to 1 per second, and clients that support it are told they are suspended. A client that renders without waiting for the compositor keeps rendering. Windows on a powered-off output, or with no output at all, are suspended the same way.

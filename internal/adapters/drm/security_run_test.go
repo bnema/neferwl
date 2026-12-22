@@ -132,6 +132,24 @@ func TestSecurityRunWakePendingResumeAndOff(t *testing.T) {
 		proof(domain.ProtectionProtectedFrame) // reacquire requires a fresh black transaction
 		scenes <- domain.Scene{Security: domain.SecurityState{Generation: 1, Protected: true}, Off: true}
 		proof(domain.ProtectionInactiveOutput)
+		// On again under the same lock: the inactive proof is revoked and a
+		// black frame proves the output again (reset-outputs).
+		for len(black) > 0 {
+			<-black
+		}
+		scenes <- domain.Scene{Security: domain.SecurityState{Generation: 1, Protected: true}}
+		select {
+		case ev := <-events:
+			if _, ok := ev.(ports.SecurityOutputInvalidated); !ok {
+				t.Fatalf("power on did not invalidate: %+v", ev)
+			}
+		case <-ctx.Done():
+			t.Fatal("missing power-on invalidation")
+		}
+		proof(domain.ProtectionProtectedFrame)
+		if len(black) == 0 || len(desktop) != 0 {
+			t.Fatal("power on under protection did not render black only")
+		}
 		cancel()
 		if err := <-done; err != nil {
 			t.Fatal(err)

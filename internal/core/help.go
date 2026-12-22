@@ -126,6 +126,7 @@ var helpCatalog = []helpItem{
 	{helpSystem, "hint", []Action{ActionHint}},
 	{helpSystem, "pin window info", []Action{ActionOSDPin}},
 	{helpSystem, "this help", []Action{ActionToggleHelp}},
+	{helpSystem, "reset displays", []Action{ActionResetOutputs}},
 	{helpSystem, "quit", []Action{ActionQuit}},
 }
 
