@@ -98,7 +98,7 @@ func TestModeRunsItsBinds(t *testing.T) {
 		if len(w) != 5 || w[4] <= w[0] {
 			t.Fatalf("widths %v, want the focused column wider", w)
 		}
-		if got := r.forwarded(); len(got) != 0 {
+		if got := forwarded(r.sent()); len(got) != 0 {
 			t.Fatalf("forwarded %v", got)
 		}
 	})
@@ -116,7 +116,7 @@ func TestModeSwallowsUnboundKeys(t *testing.T) {
 			r.send(key(sym.name, sym.code, false))
 		}
 		synctest.Wait()
-		if got := r.forwarded(); len(got) != 0 {
+		if got := forwarded(r.sent()); len(got) != 0 {
 			t.Fatalf("forwarded %v, want none", got)
 		}
 		r.noState(t)
@@ -141,13 +141,13 @@ func TestModeForwardsReleaseOfEarlierPress(t *testing.T) {
 		r := runChainRig(t, "mode resize")
 		r.send(key("a", 38, true))
 		synctest.Wait()
-		if got := r.forwarded(); len(got) != 1 {
+		if got := forwarded(r.sent()); len(got) != 1 {
 			t.Fatalf("press forwarded %v", got)
 		}
 		r.enter(t)
 		r.send(key("a", 38, false))
 		synctest.Wait()
-		if got := r.forwarded(); len(got) != 1 || got[0].Pressed || got[0].Keysym != "a" {
+		if got := forwarded(r.sent()); len(got) != 1 || got[0].Pressed || got[0].Keysym != "a" {
 			t.Fatalf("release forwarded %v", got)
 		}
 	})
@@ -163,7 +163,7 @@ func TestModeEscapeReturnsToDefault(t *testing.T) {
 		}
 		r.send(key("Escape", 9, false))
 		synctest.Wait()
-		if got := r.forwarded(); len(got) != 0 {
+		if got := forwarded(r.sent()); len(got) != 0 {
 			t.Fatalf("forwarded %v", got)
 		}
 	})
@@ -197,7 +197,7 @@ func TestModeInhibitorTakesKeys(t *testing.T) {
 		r.drain()
 		r.send(key("h", 43, true))
 		synctest.Wait()
-		if got := r.forwarded(); len(got) != 1 || got[0].Keysym != "h" {
+		if got := forwarded(r.sent()); len(got) != 1 || got[0].Keysym != "h" {
 			t.Fatalf("forwarded %v, want h", got)
 		}
 		r.noState(t)

@@ -85,7 +85,8 @@ func (c *Core) controlDo(ctx context.Context, r ports.ControlDo) error {
 		return nil
 	}
 	// Only a lone quit runs on a locked session: session rm needs it.
-	// Protected input runs no binds (protectedInput); control mirrors it.
+	// Protected input runs only reset-outputs, from physical keys
+	// (lockedReset); control refuses it too.
 	// A locked desktop refuses even quit: its reply would carry state.
 	quit := slices.Contains(segments, string(ActionQuit))
 	loneQuit := len(segments) == 1 && quit

@@ -106,21 +106,10 @@ func (r *resetRig) sync() {
 	}
 }
 
-// sent drains the commands sent so far, without their security wrapper.
+// sent waits for core and drains the commands sent so far.
 func (r *resetRig) sent() []ports.ClientCommand {
 	synctest.Wait()
-	var out []ports.ClientCommand
-	for {
-		select {
-		case c := <-r.commands:
-			if v, ok := c.(ports.SecurityCommand); ok {
-				c = v.Command
-			}
-			out = append(out, c)
-		default:
-			return out
-		}
-	}
+	return drainCommands(r.commands)
 }
 
 // off lists the outputs whose latest scene is off.
@@ -146,7 +135,12 @@ func (r *resetRig) wantOff(t *testing.T, names ...string) {
 
 // key sends one physical key event of the current epoch.
 func (r *resetRig) key(sym string, code uint32, mods domain.Mods, pressed bool) {
-	send(r.input, ports.InputEvent(ports.SecurityInput{State: r.state(), Event: ports.KeyEvent{Keysym: sym, Keycode: code, Mods: mods, Pressed: pressed}}))
+	r.keyState(sym, code, mods, pressed, domain.ModState{})
+}
+
+// keyState is key with the keymap's modifier state.
+func (r *resetRig) keyState(sym string, code uint32, mods domain.Mods, pressed bool, state domain.ModState) {
+	send(r.input, ports.InputEvent(ports.SecurityInput{State: r.state(), Event: ports.KeyEvent{Keysym: sym, Keycode: code, Mods: mods, Pressed: pressed, State: state}}))
 }
 
 func (r *resetRig) tap(sym string, code uint32) {
@@ -182,16 +176,6 @@ func powerSent(cmds []ports.ClientCommand) [][]string {
 		}
 	}
 	return off
-}
-
-func forwarded(cmds []ports.ClientCommand) []ports.KeyEvent {
-	var keys []ports.KeyEvent
-	for _, c := range cmds {
-		if v, ok := c.(ports.ForwardKey); ok {
-			keys = append(keys, v.Key)
-		}
-	}
-	return keys
 }
 
 // The cycle turns the physical outputs off for a second, leaves the virtual
@@ -270,10 +254,6 @@ func TestResetOutputsForgetsOffGone(t *testing.T) {
 		send(r.client, ports.ClientEvent(ports.OutputPower{Output: "B"}))
 		send(r.output, ports.OutputEvent(ports.OutputRemoved{Name: "B"}))
 		reply := make(chan ports.ControlReply, 1)
-		send(r.control, ports.ControlRequest(ports.ControlDo{Action: "reset-outputs", Caps: domain.CapAct, Reply: reply}))
-		if got := receive(t, reply); got.Err != ports.ControlErrForbidden {
-			t.Fatalf("do with act: %q", got.Err)
-		}
 		send(r.control, ports.ControlRequest(ports.ControlDo{Action: "reset-outputs", Caps: domain.CapAct | domain.CapAdmin, Reply: reply}))
 		if got := receive(t, reply); got.Err != "" {
 			t.Fatalf("do: %q", got.Err)
@@ -281,6 +261,42 @@ func TestResetOutputsForgetsOffGone(t *testing.T) {
 		time.Sleep(time.Second)
 		r.add("B", false)
 		r.wantOff(t)
+	})
+}
+
+// Over control, act alone does not cycle the displays.
+func TestResetOutputsControlNeedsAdmin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newResetRig(t)
+		reply := make(chan ports.ControlReply, 1)
+		send(r.control, ports.ControlRequest(ports.ControlDo{Action: "reset-outputs", Caps: domain.CapAct, Reply: reply}))
+		if got := receive(t, reply); got.Err != ports.ControlErrForbidden {
+			t.Fatalf("do with act: %q", got.Err)
+		}
+		r.wantOff(t)
+	})
+}
+
+// On a locked session the bind also wakes outputs a client turned off, and
+// only protected scenes are published.
+func TestResetOutputsLockedWakesClientOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newResetRig(t)
+		r.lock(true)
+		send(r.client, ports.ClientEvent(ports.OutputPower{Output: "A"}))
+		send(r.client, ports.ClientEvent(ports.OutputPower{Output: "B"}))
+		r.wantOff(t, "A", "B")
+		r.sent()
+		r.tap("r", codeR)
+		if got := powerSent(r.sent()); len(got) != 1 || len(got[0]) != 0 {
+			t.Fatalf("power sent = %v", got)
+		}
+		r.wantOff(t, "A", "B")
+		time.Sleep(time.Second)
+		r.wantOff(t)
+		for _, s := range r.last {
+			assertProtected(t, s)
+		}
 	})
 }
 
@@ -316,13 +332,22 @@ func TestResetOutputsLocked(t *testing.T) {
 		r := newResetRig(t)
 		r.lock(true)
 		r.sent()
-		r.key("Super_L", codeSuper, domain.ModSuper, true)
-		r.tap("r", codeR)
+		down := domain.ModState{Depressed: 1 << 6}
+		r.keyState("Super_L", codeSuper, domain.ModSuper, true, down)
+		r.keyState("r", codeR, domain.ModSuper, true, down)
+		r.keyState("r", codeR, domain.ModSuper, false, down)
 		r.wantOff(t, "A", "B")
 		r.key("Super_L", codeSuper, 0, false)
-		keys := forwarded(r.sent())
-		if len(keys) != 2 || keys[0].Keycode != codeSuper || !keys[0].Pressed || keys[1].Keycode != codeSuper || keys[1].Pressed {
+		cmds := r.sent()
+		keys := forwarded(cmds)
+		if len(keys) != 2 || keys[0].Keycode != codeSuper || !keys[0].Pressed || keys[0].State != down ||
+			keys[1].Keycode != codeSuper || keys[1].Pressed || keys[1].State != (domain.ModState{}) {
 			t.Fatalf("locker got %+v", keys)
+		}
+		for _, c := range cmds {
+			if v, ok := c.(ports.SetModifiers); ok {
+				t.Fatalf("modifiers set apart from a key: %+v", v)
+			}
 		}
 		time.Sleep(time.Second)
 		r.wantOff(t)
@@ -404,8 +429,8 @@ func TestResetOutputsClientOffMidCycle(t *testing.T) {
 	})
 }
 
-// The off phase does not survive the outputs: with all of them unplugged
-// mid-cycle, one that comes back is on once the cycle ends.
+// The cycle outlives the outputs: with all of them unplugged, one that comes
+// back stays off until the cycle ends, then turns on.
 func TestResetOutputsAllRemovedMidCycle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newResetRig(t)
@@ -442,41 +467,31 @@ func TestResetOutputsKeyHeldAcrossLock(t *testing.T) {
 	})
 }
 
-// The locker sees the modifiers go down and up around the swallowed key, also
-// when the modifier is released first.
+// The locker sees the modifiers go up although Super is released before the
+// swallowed key.
 func TestResetOutputsLockedModifiers(t *testing.T) {
-	down := domain.ModState{Depressed: 1 << 6}
-	for _, superFirst := range []bool{false, true} {
-		synctest.Test(t, func(t *testing.T) {
-			r := newResetRig(t)
-			r.lock(true)
-			r.sent()
-			key := func(sym string, code uint32, mods domain.Mods, pressed bool, state domain.ModState) {
-				send(r.input, ports.InputEvent(ports.SecurityInput{State: r.state(), Event: ports.KeyEvent{Keysym: sym, Keycode: code, Mods: mods, Pressed: pressed, State: state}}))
+	synctest.Test(t, func(t *testing.T) {
+		r := newResetRig(t)
+		r.lock(true)
+		r.sent()
+		down := domain.ModState{Depressed: 1 << 6}
+		r.keyState("Super_L", codeSuper, domain.ModSuper, true, down)
+		r.keyState("r", codeR, domain.ModSuper, true, down)
+		r.key("Super_L", codeSuper, 0, false)
+		r.key("r", codeR, 0, false)
+		cmds := r.sent()
+		keys := forwarded(cmds)
+		if len(keys) != 2 || keys[0].Keycode != codeSuper || !keys[0].Pressed || keys[0].State != down ||
+			keys[1].Keycode != codeSuper || keys[1].Pressed || keys[1].State != (domain.ModState{}) {
+			t.Fatalf("locker got %+v", keys)
+		}
+		for _, c := range cmds {
+			if v, ok := c.(ports.SetModifiers); ok {
+				t.Fatalf("modifiers set apart from a key: %+v", v)
 			}
-			key("Super_L", codeSuper, domain.ModSuper, true, down)
-			key("r", codeR, domain.ModSuper, true, down)
-			if superFirst {
-				key("Super_L", codeSuper, 0, false, domain.ModState{})
-				key("r", codeR, 0, false, domain.ModState{})
-			} else {
-				key("r", codeR, domain.ModSuper, false, down)
-				key("Super_L", codeSuper, 0, false, domain.ModState{})
-			}
-			cmds := r.sent()
-			keys := forwarded(cmds)
-			if len(keys) != 2 || keys[0].Keycode != codeSuper || !keys[0].Pressed || keys[0].State != down ||
-				keys[1].Keycode != codeSuper || keys[1].Pressed || keys[1].State != (domain.ModState{}) {
-				t.Fatalf("super first %v: locker got %+v", superFirst, keys)
-			}
-			for _, c := range cmds {
-				if v, ok := c.(ports.SetModifiers); ok {
-					t.Fatalf("modifiers set apart from a key: %+v", v)
-				}
-			}
-			r.wantOff(t, "A", "B")
-		})
-	}
+		}
+		r.wantOff(t, "A", "B")
+	})
 }
 
 // Core stops the cycle's timer when it shuts down mid-cycle.

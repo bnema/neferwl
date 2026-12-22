@@ -593,21 +593,6 @@ func TestTitleRuleMovesOnceWithoutFocus(t *testing.T) {
 	})
 }
 
-func drainCommands(ch chan ports.ClientCommand) []ports.ClientCommand {
-	var out []ports.ClientCommand
-	for {
-		select {
-		case v := <-ch:
-			if s, ok := v.(ports.SecurityCommand); ok {
-				v = s.Command
-			}
-			out = append(out, v)
-		default:
-			return out
-		}
-	}
-}
-
 func TestTitleRuleMoveKeepsFocusOfFocusedWindow(t *testing.T) {
 	tv := domain.OutputInfo{Name: "tv", Virtual: true, Width: 640, Height: 360}
 	for _, tc := range []struct {

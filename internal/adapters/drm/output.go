@@ -197,7 +197,8 @@ type Output struct {
 	// from flipGapUntil on purpose: the flip stats must not hide a late
 	// read of the event inside the gap.
 	flipGapAt time.Duration
-	// wantOff is the latest Scene.Off: a client turned the display off.
+	// wantOff is the latest Scene.Off: a client or a reset cycle turned the
+	// display off.
 	// off: the CRTC is inactive for it. Every modeset (resume, recovery)
 	// follows wantOff, so a display turned off never lights up.
 	wantOff, off bool

@@ -257,7 +257,7 @@ with no caps can still send `hello` and receives `"caps":[]`.
 | Cap | Allows |
 |---|---|
 | `read` | `query state`, `--until` predicates, and the `state`, `diff` and `late` fields of replies |
-| `act` | `do` with actions that start no program |
+| `act` | `do` with any action not listed under `admin` |
 | `input` | `key`, `type`, `press`, `release`, `move`, `click`, `down`, `up`, `swipe` |
 | `capture` | `shot`, and `--shot` on an action |
 | `admin` | `do spawn`, `do stash`, `do spawn-terminal`, `do quit`, `do reset-outputs`, `do focus-mark NAME COMMAND`, and any action that would start a program (below) |

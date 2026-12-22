@@ -148,7 +148,8 @@ type Core struct {
 	activePointerDevice domain.InputDeviceID
 	lastUnboundOutput   string
 	// offGone names outputs unplugged while turned off: a display that
-	// reconnects from deep sleep comes back off, until the next input.
+	// reconnects from deep sleep comes back off, until the next input or
+	// reset-outputs.
 	offGone        map[string]bool
 	// twins holds the EDID fingerprints two connected physical screens have
 	// shared this session (noteTwins); never cleared.

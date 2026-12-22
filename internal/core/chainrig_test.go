@@ -104,16 +104,23 @@ func (r chainRig) send(ev ports.InputEvent) { r.input <- r.stamp(ev) }
 
 // sent returns the client commands sent since the last call, out of
 // their security envelopes.
-func (r chainRig) sent() []ports.ClientCommand {
+func (r chainRig) sent() []ports.ClientCommand { return drainCommands(r.commands) }
+
+// drainCommands takes the commands waiting in ch, out of their security
+// envelopes.
+func drainCommands(ch <-chan ports.ClientCommand) []ports.ClientCommand {
 	var cmds []ports.ClientCommand
-	for len(r.commands) > 0 {
-		cmd := <-r.commands
-		if s, ok := cmd.(ports.SecurityCommand); ok {
-			cmd = s.Command
+	for {
+		select {
+		case cmd := <-ch:
+			if s, ok := cmd.(ports.SecurityCommand); ok {
+				cmd = s.Command
+			}
+			cmds = append(cmds, cmd)
+		default:
+			return cmds
 		}
-		cmds = append(cmds, cmd)
 	}
-	return cmds
 }
 
 var cmdX = ports.KeyEvent{Keysym: "x", Keycode: 53, Mods: domain.ModSuper, Pressed: true}
@@ -163,10 +170,10 @@ func (r chainRig) enter(t *testing.T) {
 	r.drain()
 }
 
-// forwarded returns the keys forwarded since the last call.
-func (r chainRig) forwarded() []ports.KeyEvent {
+// forwarded returns the keys forwarded among cmds.
+func forwarded(cmds []ports.ClientCommand) []ports.KeyEvent {
 	var keys []ports.KeyEvent
-	for _, cmd := range r.sent() {
+	for _, cmd := range cmds {
 		if f, ok := cmd.(ports.ForwardKey); ok {
 			keys = append(keys, f.Key)
 		}

@@ -143,7 +143,7 @@ Both wait until state lists or drops the output (10s deadline).
 
 ## Actions
 
-Same names as `bind.<keys> = <action>` in the config. All need the `act` capability.
+Same names as `bind.<keys> = <action>` in the config. All need `act`; `spawn`, `stash`, `spawn-terminal`, `quit`, `reset-outputs` and `focus-mark NAME COMMAND` also need `admin`.
 
 | Group | Actions |
 |---|---|
@@ -154,7 +154,7 @@ Same names as `bind.<keys> = <action>` in the config. All need the `act` capabil
 | Monitors | `focus-monitor-left\|right\|up\|down`, `move-workspace-to-monitor-left\|right\|up\|down` |
 | Stash and overview | `toggle-window-stash`, `toggle-stash-visible`, `toggle-overview` |
 | Launch | `spawn-terminal`, `spawn COMMAND`, `stash COMMAND` (spawn into the stash); commands split on spaces, several separated by `;`, no shell |
-| Display | `scale-up`, `scale-down`, `hint`, `osd-pin`, `toggle-help`, `reset-outputs` (needs `admin`) |
+| Display | `scale-up`, `scale-down`, `hint`, `osd-pin`, `toggle-help`, `reset-outputs` |
 | Session | `close-window`, `quit`, `none` (no effect; use it to wait or capture) |
 
 The `hello` catalog also lists the non-action commands: `state` (query), `key`, `type`, `pointer`, `swipe` (inject), `shot` (capture), `output-add`, `output-rm` (admin).
