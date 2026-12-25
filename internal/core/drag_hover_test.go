@@ -148,7 +148,8 @@ func TestDragReleaseKeepsPreviewZone(t *testing.T) {
 // scene.
 func TestDragHoverStopsAtScrollEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := startDragRig(t, nil, dragOut)
+		// The position hint's timeout would publish a scene of its own.
+		r := startDragRig(t, func(c *domain.Config) { c.Focus.PositionHint = false }, dragOut)
 		one := fourColumnsAtStart(t, r)
 		grabTile(t, r, one, 1)
 		r.moveTo(995, 300, 2)

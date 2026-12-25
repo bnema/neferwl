@@ -19,21 +19,21 @@ func (w *sceneWalk) positionHint() {
 	// The white resting on a dot covers it: that dot has no grey under it,
 	// which would ring the white while the hint fades. A pouring white moves
 	// off its dots, so both keep their grey.
-	restCol, restRow := -1, -1
+	restWS, restDot := -1, -1
 	if h.PourDir == 0 {
-		restCol, restRow = positionHintCell(h, 0)
+		restWS, restDot = positionHintCell(h, 0)
 	}
-	for col := range min(int(h.Columns), domain.PositionHintMaxColumns) {
-		for row := range min(int(h.Counts[col]), domain.PositionHintMaxRows) {
-			if col == restCol && row == restRow {
+	for ws := range min(int(h.Workspaces), domain.PositionHintMax) {
+		for dot := range min(int(h.Counts[ws]), domain.PositionHintMax) {
+			if ws == restWS && dot == restDot {
 				continue
 			}
 			opacity, d := float32(0.2), domain.PositionHintDiameter
-			if !h.Vertical && col == int(h.ActiveCol) {
+			if ws == int(h.Active) {
 				opacity = 0.45
 			}
 			w.alpha = h.Opacity * opacity
-			x, y := positionHintCellOrigin(b, col, row)
+			x, y := positionHintCellOrigin(h, b, ws, dot)
 			w.hintRound(w.physRect(x, y, d, d), w.phys(d)/2, [3]uint8{190, 190, 200})
 		}
 	}
@@ -42,24 +42,25 @@ func (w *sceneWalk) positionHint() {
 	w.alpha = alpha
 }
 
-// positionHintCell is the (column, row) of the white's source dot (end 0)
-// or target dot (end 1). A drop pouring Across stays in its column, between
-// two of its bands.
-func positionHintCell(h domain.PositionHint, end int) (int, int) {
-	if h.Across && !h.Vertical {
-		return int(h.ActiveCol) + int(h.PourFrom), int(h.PourRows[end])
+// positionHintCell is the workspace and dot of the white's source (end 0)
+// or target (end 1). A drop pouring Across stays in its workspace, between
+// two of its dots.
+func positionHintCell(h domain.PositionHint, end int) (ws, dot int) {
+	ws = int(h.Active) + int(h.PourFrom)
+	if !h.Across {
+		ws += end * int(h.PourDir)
 	}
-	n := int(h.PourFrom) + end*int(h.PourDir)
-	if h.Vertical {
-		return int(h.ActiveCol), int(h.ActiveRow) + n
-	}
-	return int(h.ActiveCol) + n, int(h.PourRows[end])
+	return ws, int(h.PourDots[end])
 }
 
 // positionHintCellOrigin is the logical top-left of a dot's cell in the
-// hint's bounds b.
-func positionHintCellOrigin(b domain.Rect, col, row int) (int, int) {
+// hint's bounds b: the workspaces are columns of dots, rows when Vertical.
+func positionHintCellOrigin(h domain.PositionHint, b domain.Rect, ws, dot int) (int, int) {
 	const step = domain.PositionHintDiameter + domain.PositionHintGap
+	col, row := ws, dot
+	if h.Vertical {
+		col, row = dot, ws
+	}
 	return b.X + domain.PositionHintPadding + col*step, b.Y + domain.PositionHintPadding + row*step
 }
 
@@ -68,13 +69,13 @@ func positionHintCellOrigin(b domain.Rect, col, row int) (int, int) {
 // dot PourFrom, or pouring from it into the next. Resting and pouring share
 // the path, so the white does not shift by a pixel as a pour starts or
 // ends. It is white and opaque whatever border.active is: a grey accent
-// must not blend it into the other dots of its column.
+// must not blend it into the other dots of its workspace.
 func (w *sceneWalk) positionHintActive(h domain.PositionHint, b domain.Rect) {
 	const r = domain.PositionHintActiveDiameter / 2.0
 	// center is the logical center of the source (0) or target (1) dot.
 	center := func(end int) (float64, float64) {
-		col, row := positionHintCell(h, end)
-		x, y := positionHintCellOrigin(b, col, row)
+		ws, dot := positionHintCell(h, end)
+		x, y := positionHintCellOrigin(h, b, ws, dot)
 		return float64(x) + domain.PositionHintDiameter/2.0, float64(y) + domain.PositionHintDiameter/2.0
 	}
 	ax, ay := center(0)

@@ -47,6 +47,8 @@ func TestAnimatingKeyGetsFreshSeq(t *testing.T) {
 		{"width change", func(c *domain.Config) {
 			c.Layout.MaxColumns = 4
 			c.Binds["Cmd+Ctrl+Right"] = "set-column-width +1"
+			// The wider row has a second viewport: its hint would show.
+			c.Focus.PositionHint = false
 		},
 			func(t *testing.T, r *swipeRig) domain.Scene {
 				twoColumns(t, r)

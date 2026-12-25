@@ -45,7 +45,7 @@ func (f hintFrame) scene() domain.Scene {
 		s.CaptureIndicators = []domain.CaptureIndicator{{Rect: domain.Rect{W: 10, H: 10}}}
 	}
 	if f.posHint {
-		s.PositionHint = domain.PositionHint{Opacity: 1, Columns: 1}
+		s.PositionHint = domain.PositionHint{Opacity: 1, Workspaces: 1}
 	}
 	return s
 }

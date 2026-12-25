@@ -84,7 +84,11 @@ func TestAnimationsOffWorkspaceSwipeLandsAtOnce(t *testing.T) {
 
 func TestAnimationsOffSlowSwipeStays(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := startSwipe(t, animationsOff)
+		r := startSwipe(t, func(c *domain.Config) {
+			animationsOff(c)
+			// Its timeout would publish a scene of its own.
+			c.Focus.PositionHint = false
+		})
 		before := threeColumns(t, r)
 		r.begin()
 		r.stillMoves(t, 2, -10, 0)

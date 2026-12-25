@@ -26,14 +26,18 @@ var positionHintGlide = motion.Spring{
 // are fixed-size values, so no buffer recycling or renderer acknowledgement is
 // needed. The timer is retained (but stopped when idle) and Reset on reuse.
 type positionHintState struct {
-	workspace   *Workspace
-	band        int
-	focused     bool
-	initialized bool
-	start       time.Time
-	live        bool
-	fading      bool
-	sample      domain.PositionHint
+	workspace *Workspace
+	// dots is the workspace's dot count, dot the one on screen.
+	dots, dot int
+	// window is the focused window, fullscreen the fullscreen one: they tell
+	// a fullscreen toggle from a move.
+	window, fullscreen WindowID
+	focused            bool
+	initialized        bool
+	start              time.Time
+	live               bool
+	fading             bool
+	sample             domain.PositionHint
 	// glide is the white's place, in dots of the full list; vertical is
 	// the axis it measures along (a new one resets it). placed is set once
 	// glide holds a place: a reset hint starts on its dot.
@@ -45,15 +49,14 @@ type positionHintState struct {
 	// gap keeps its source: the drop flows back into it.
 	pourFrom int
 	pourDir  int
-	// band is the same across the bands of a workspace whose bands are
-	// rows of the hint (cascade): bandGlide is the white's row, in bands,
-	// chasing the columns' view; bandFrom and bandDir its pour, as
-	// pourFrom and pourDir. bandWS is the workspace it measures in: another
-	// one resets it.
-	bandGlide motion.Chase
-	bandWS    *Workspace
-	bandFrom  int
-	bandDir   int
+	// dotGlide is the same between the dots of one workspace (bands in
+	// cascade, viewports in scroll): the white's place, in dots; dotFrom and
+	// dotDir its pour, as pourFrom and pourDir. dotWS is the workspace it
+	// measures in: another one resets it.
+	dotGlide motion.Chase
+	dotWS    *Workspace
+	dotFrom  int
+	dotDir   int
 }
 
 // hide drops the hint's sample. Its white forgets its place: shown again,
@@ -61,8 +64,13 @@ type positionHintState struct {
 func (h *positionHintState) hide() {
 	h.live, h.sample, h.placed = false, domain.PositionHint{}, false
 	h.glide.Reset(0)
-	h.bandGlide.Reset(0)
-	h.bandWS, h.bandDir = nil, 0
+	h.resetDots()
+}
+
+// resetDots forgets the white's place between a workspace's dots.
+func (h *positionHintState) resetDots() {
+	h.dotGlide.Reset(0)
+	h.dotWS, h.dotDir = nil, 0
 }
 
 type positionHintTimer struct {
@@ -83,16 +91,26 @@ func (c *Core) updatePositionHints(only *screen) {
 			h.hide()
 			continue
 		}
-		// Disabled hints skip the band walk; dropping the baseline keeps a
+		// Disabled hints skip the column walk; dropping the baseline keeps a
 		// later re-enable from announcing the position it finds.
 		if !c.cfg.Focus.PositionHint {
 			*h = positionHintState{}
 			continue
 		}
 		w := sc.mon.Current()
-		band := w.LaneOf(w.Focus)
+		dots, dot := positionHintDots(w)
+		window, _ := w.Focused()
 		focused := i == c.focusScreen
-		changed := h.initialized && (h.workspace != w || h.band != band || focused && !h.focused)
+		content, _ := w.Engine().Axes()
+		// More viewports without a move: columns were pushed out of view.
+		moved := h.dot != dot || dots > h.dots && content == layout.Horizontal
+		if h.window == window && (h.fullscreen != w.Fullscreen || w.Fullscreen != 0 && (window == w.Fullscreen || w.Cover() != 0)) {
+			// Entering or leaving fullscreen resizes the column, and columns
+			// come and go behind it: the user did not move. One scrolled out
+			// of view changes nothing.
+			moved = false
+		}
+		changed := h.initialized && (h.workspace != w || moved || focused && !h.focused)
 		// Transferring the current workspace changes the source's fallback
 		// position too, but only the receiving output should announce it.
 		if h.initialized && h.workspace != w {
@@ -103,8 +121,15 @@ func (c *Core) updatePositionHints(only *screen) {
 				}
 			}
 		}
-		h.workspace, h.band, h.focused, h.initialized = w, band, focused, true
-		if c.protectionRequested() || w.Cover() != 0 {
+		if changed && h.workspace == w && h.dotWS != w && content == layout.Horizontal {
+			// Shown for a move along the row: the white pours from the
+			// viewport it left. Bands follow the columns' view instead.
+			h.dotWS, h.dotFrom = w, positionHintViewport(h.dots, h.dot)
+			h.dotGlide.Reset(float64(h.dotFrom))
+		}
+		h.workspace, h.dots, h.dot, h.focused, h.initialized = w, dots, dot, focused, true
+		h.window, h.fullscreen = window, w.Fullscreen
+		if c.protectionRequested() {
 			h.hide()
 			continue
 		}
@@ -114,7 +139,7 @@ func (c *Core) updatePositionHints(only *screen) {
 		// the slide itself.
 		// A band slide in cascade does the same with the columns' view.
 		bands := c.swipingBands(sc)
-		sliding := c.animOn() && sc.mon.shown == nil && sc.mon.switchView.Busy() || h.glide.On || h.bandGlide.On || bands
+		sliding := c.animOn() && sc.mon.shown == nil && sc.mon.switchView.Busy() || h.glide.On || h.dotGlide.On || bands
 		if changed || sliding && (h.live || c.swipingWorkspaces(sc) || bands) {
 			h.start, h.live, h.fading = c.now(), true, false
 		}
@@ -173,89 +198,120 @@ func (c *Core) glidePositionHint(sc *screen, active, first, total int) {
 		// A white shown again pours from the dot nearest to it.
 		h.pourFrom, h.pourDir = int(math.Round(target)), 0
 	}
+	if h.placed && h.sample.Vertical != h.vertical {
+		// The workspace's dots changed kind too: bands, viewports.
+		h.resetDots()
+	}
 	// The fingers move the white themselves: no spring between them.
 	if !follow || !h.placed || h.sample.Vertical != h.vertical || c.swipingWorkspaces(sc) {
 		h.glide.Reset(target)
 	}
 	h.vertical, h.placed = h.sample.Vertical, true
 	h.glide.Step(target, c.now(), positionHintGlide, c.cfg.Animations.Slowdown)
-	shown := int(h.sample.Columns)
-	if h.sample.Vertical {
-		shown = int(h.sample.Counts[0])
-	}
-	pos := clampFloat(h.glide.Pos, float64(first), float64(first+shown-1))
+	pos := clampFloat(h.glide.Pos, float64(first), float64(first+int(h.sample.Workspaces)-1))
 	h.pour(pos)
 	h.sample.Pour = float32(math.Abs(pos - float64(h.pourFrom)))
 	h.sample.PourFrom, h.sample.PourDir = int8(h.pourFrom-active), int8(h.pourDir)
-	if !h.sample.Vertical {
-		h.sample.PourRows = [2]uint8{positionHintRow(m, h.sample, h.pourFrom, first), positionHintRow(m, h.sample, h.pourFrom+h.pourDir, first)}
-	}
-	c.glidePositionHintBand(sc, active-first, h.pourDir != 0 || h.glide.On)
+	h.sample.PourDots = [2]uint8{positionHintDot(m, h.sample, h.pourFrom), positionHintDot(m, h.sample, h.pourFrom+h.pourDir)}
+	c.glidePositionHintDot(sc, h.pourDir != 0 || h.glide.On)
 }
 
-// glidePositionHintBand pours the white between the bands of the current
-// workspace when they are rows of the hint (cascade: the workspaces are
-// columns, the bands stack along the columns' view). Its row glides toward
-// where the columns' view shows the bands, like the workspace pour follows
-// the workspace slide: a band change pours the drop from the band it left
-// into the focused one, down or up, and a band swipe pours it under the
-// fingers. col is the active column of the sample. A workspace pour
-// (across) owns the white: the band glide rests on the focused band then.
-func (c *Core) glidePositionHintBand(sc *screen, col int, across bool) {
+// glidePositionHintDot pours the white between the dots of the current
+// workspace. In cascade it glides toward where the columns' view shows the
+// bands, like the workspace pour follows the workspace slide: a band change
+// pours the drop from the band it left into the focused one, and a band
+// swipe pours it under the fingers. A scrolling row can rest between two
+// viewports, so its white pours into the nearest once the view reaches it.
+// A workspace pour (across) owns the white: it rests on the active dot then.
+func (c *Core) glidePositionHintDot(sc *screen, across bool) {
 	h := &sc.positionHint
 	w := sc.mon.Current()
-	content, _ := w.Engine().Axes()
-	if h.sample.Vertical || content != layout.Vertical || col < 0 || col >= len(h.sample.Counts) {
-		h.bandGlide.Reset(0)
-		h.bandWS, h.bandDir = nil, 0
-		return
+	last := float64(max(1, int(h.sample.Counts[h.sample.Active])) - 1)
+	target := float64(h.sample.ActiveDot)
+	follow := c.animOn() && !across
+	if content, _ := w.Engine().Axes(); content == layout.Vertical {
+		follow = follow && w.Slidable() && w.Usable.H > 0
+		if follow {
+			target = w.ColumnsPosition() / float64(w.Usable.H)
+		}
 	}
-	rows := max(1, int(h.sample.Counts[col]))
-	target := float64(h.sample.ActiveRow)
-	follow := c.animOn() && !across && w.Slidable() && w.Usable.H > 0
-	if follow {
-		target = w.ColumnsPosition() / float64(w.Usable.H)
-	}
-	target = clampFloat(target, 0, float64(rows-1))
-	if h.bandWS != w || !follow {
-		h.bandFrom, h.bandDir = int(math.Round(target)), 0
+	target = clampFloat(target, 0, last)
+	if h.dotWS != w || !follow {
+		h.dotFrom, h.dotDir = int(math.Round(target)), 0
 	}
 	// The fingers move the white themselves: no spring between them.
-	if h.bandWS != w || !follow || c.swipingBands(sc) {
-		h.bandGlide.Reset(target)
+	if h.dotWS != w || !follow || c.swipingBands(sc) {
+		h.dotGlide.Reset(target)
 	}
-	h.bandWS = w
-	h.bandGlide.Step(target, c.now(), positionHintGlide, c.cfg.Animations.Slowdown)
+	h.dotWS = w
+	h.dotGlide.Step(target, c.now(), positionHintGlide, c.cfg.Animations.Slowdown)
 	if !follow {
 		return
 	}
-	pos := clampFloat(h.bandGlide.Pos, 0, float64(rows-1))
-	h.bandFrom, h.bandDir = pourStep(pos, h.bandFrom)
-	if h.bandDir == 0 && h.bandFrom == int(h.sample.ActiveRow) {
-		// Resting on the focused band: the plain white.
+	pos := clampFloat(h.dotGlide.Pos, 0, last)
+	h.dotFrom, h.dotDir = pourStep(pos, h.dotFrom)
+	if h.dotDir == 0 && h.dotFrom == int(h.sample.ActiveDot) {
+		// Resting on the active dot: the plain white.
 		return
 	}
 	h.sample.Across = true
-	h.sample.Pour = float32(math.Abs(pos - float64(h.bandFrom)))
-	h.sample.PourFrom, h.sample.PourDir = 0, int8(h.bandDir)
-	h.sample.PourRows = [2]uint8{uint8(h.bandFrom), uint8(h.bandFrom + h.bandDir)}
+	h.sample.Pour = float32(math.Abs(pos - float64(h.dotFrom)))
+	h.sample.PourFrom, h.sample.PourDir = 0, int8(h.dotDir)
+	h.sample.PourDots = [2]uint8{uint8(h.dotFrom), uint8(h.dotFrom + h.dotDir)}
 }
 
-// positionHintRow is the row of dot i (full list) in a hint whose
-// workspaces are columns: its workspace's focused band, in its column.
-func positionHintRow(m *Monitor, h domain.PositionHint, i, first int) uint8 {
+// positionHintDots is how many dots w has in a hint along its own workspace
+// axis, and the one on screen: its bands, or the viewports of its row. They
+// are not capped.
+func positionHintDots(w *Workspace) (count, at int) {
+	content, _ := w.Engine().Axes()
+	switch {
+	case content.Span(w.Usable) <= 0:
+		return 1, 0
+	case content == layout.Horizontal:
+		return w.Viewports()
+	default:
+		return max(1, w.Engine().LaneCount(w.Snapshot())), w.LaneOf(w.Focus)
+	}
+}
+
+// positionHintViewport is the dot of viewport at of count: past the cap, the
+// last dot stays the end of the row.
+func positionHintViewport(count, at int) int {
+	if count > domain.PositionHintMax && at < count-1 {
+		return min(at, domain.PositionHintMax-2)
+	}
+	return min(at, domain.PositionHintMax-1)
+}
+
+// positionHintLine is positionHintDots in m's hint, capped: a workspace
+// that steps along another axis than the hint has a single dot.
+func positionHintLine(m *Monitor, w *Workspace) (count, at uint8) {
+	if _, axis := w.Engine().Axes(); axis != m.overviewAxis() {
+		return 1, 0
+	}
+	n, i := positionHintDots(w)
+	if content, _ := w.Engine().Axes(); content == layout.Horizontal {
+		i = positionHintViewport(n, i)
+	}
+	n = min(n, domain.PositionHintMax)
+	return uint8(n), uint8(max(0, min(i, n-1)))
+}
+
+// positionHintDot is the dot on screen of workspace i (full list).
+func positionHintDot(m *Monitor, h domain.PositionHint, i int) uint8 {
 	n := 0
 	for w := range m.all() {
 		if !m.hasPositionDot(w) {
 			continue
 		}
-		if n == i && i >= first && i-first < len(h.Counts) {
-			count := max(1, int(h.Counts[i-first]))
-			return uint8(min(w.LaneOf(w.Focus), count-1))
+		if n == i {
+			_, at := positionHintLine(m, w)
+			return at
 		}
 		n++
 	}
-	return h.ActiveRow
+	return h.ActiveDot
 }
 
 // pourEpsilon is how close to a dot, in dots, the white rests on it.
@@ -314,10 +370,10 @@ func (c *Core) swipingWorkspaces(sc *screen) bool {
 	return c.swipe != nil && c.swipe.mode == swipeWorkspaces && c.swipe.screen == sc
 }
 
-// positionHintLayout has one dot per workspace of m.all() with
-// hasPositionDot, windowed at the active one when they exceed the cap.
-// Bands stay top-aligned; excess rows clamp. It returns the active dot's
-// index, the first dot shown and the dot count, in the full list.
+// positionHintLayout has one line of dots per workspace of m.all() with
+// hasPositionDot, windowed at the active one when they exceed the cap. The
+// lines share their start; excess dots clamp. It returns the active
+// workspace's index, the first one shown and their count, in the full list.
 func positionHintLayout(m *Monitor) (h domain.PositionHint, active, first, total int) {
 	h = domain.PositionHint{Vertical: m.overviewAxis() == layout.Vertical}
 	for w := range m.all() {
@@ -329,34 +385,22 @@ func positionHintLayout(m *Monitor) (h domain.PositionHint, active, first, total
 		}
 		total++
 	}
-	cap := domain.PositionHintMaxColumns
-	if h.Vertical {
-		cap = domain.PositionHintMaxRows
-	}
-	first = max(0, active-cap+1)
-	if h.Vertical {
-		h.Columns, h.Counts[0], h.ActiveRow = 1, uint8(min(total, cap)), uint8(active-first)
-		return h, active, first, total
-	}
-	h.Columns, h.ActiveCol = uint8(min(total, cap)), uint8(active-first)
+	first = max(0, active-domain.PositionHintMax+1)
+	h.Workspaces, h.Active = uint8(min(total, domain.PositionHintMax)), uint8(active-first)
 	i := 0
 	for w := range m.all() {
 		if !m.hasPositionDot(w) {
 			continue
 		}
-		if i >= first && i < first+cap {
-			n := max(1, w.Engine().LaneCount(w.Snapshot()))
-			content, _ := w.Engine().Axes()
-			if content.Span(w.Usable) <= 0 {
-				n = 1
+		if i >= first && i < first+domain.PositionHintMax {
+			count, at := positionHintLine(m, w)
+			h.Counts[i-first] = count
+			if i == active {
+				h.ActiveDot = at
 			}
-			h.Counts[i-first] = uint8(min(n, domain.PositionHintMaxRows))
 		}
 		i++
 	}
-	// The active row is a dot of the active column, as PourRows are.
-	w := m.Current()
-	h.ActiveRow = uint8(min(w.LaneOf(w.Focus), max(1, int(h.Counts[h.ActiveCol]))-1))
 	return h, active, first, total
 }
 
@@ -366,7 +410,7 @@ func positionHintLayout(m *Monitor) (h domain.PositionHint, active, first, total
 // itself allocates nothing.
 func (c *Core) positionHintAnimating(sc *screen) bool {
 	h := &sc.positionHint
-	return h.live && (h.fading || h.glide.On || h.bandGlide.On)
+	return h.live && (h.fading || h.glide.On || h.dotGlide.On)
 }
 
 // One timer wakes at the earliest hold boundary. Fade frames use the existing

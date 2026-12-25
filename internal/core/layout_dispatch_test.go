@@ -27,8 +27,8 @@ func TestPositionHintLaneCountDispatch(t *testing.T) {
 		l.EXPECT().LaneCount(mock.Anything).Return(3).Once()
 		l.EXPECT().LaneOf(mock.Anything, 0).Return(1).Once()
 		h := hintGrid(m)
-		if h.Counts[0] != 3 || h.ActiveRow != 1 {
-			t.Fatalf("hint rows %d, active row %d: want the layout's 3 lanes and lane 1", h.Counts[0], h.ActiveRow)
+		if h.Counts[0] != 3 || h.ActiveDot != 1 {
+			t.Fatalf("hint dots %d, active dot %d: want the layout's 3 lanes and lane 1", h.Counts[0], h.ActiveDot)
 		}
 
 	})

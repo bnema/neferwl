@@ -48,7 +48,7 @@ func TestPositionHintFollowsWorkspaceSwipe(t *testing.T) {
 			t.Fatal("the white never settled")
 		}
 		h = s.PositionHint
-		if !h.Shown() || h.ActiveRow != 1 || h.PourDir != 0 || h.PourFrom != 0 {
+		if !h.Shown() || h.Active != 1 || h.PourDir != 0 || h.PourFrom != 0 {
 			t.Fatalf("the white did not land on the second dot: %+v", h)
 		}
 	})
@@ -83,7 +83,7 @@ func TestPositionHintKeySwitchPours(t *testing.T) {
 		if pouring < 25 {
 			t.Fatalf("the drop shows for %d frames of 8ms", pouring)
 		}
-		if !last.Shown() || last.ActiveRow != 1 || last.PourDir != 0 || last.PourFrom != 0 {
+		if !last.Shown() || last.Active != 1 || last.PourDir != 0 || last.PourFrom != 0 {
 			t.Fatalf("the white did not land on the second dot: %+v", last)
 		}
 	})
@@ -126,7 +126,7 @@ func TestPositionHintBandChangePours(t *testing.T) {
 				}
 				last = set[0].PositionHint
 				if h := last; h.PourDir != 0 {
-					if !h.Across || h.Vertical || h.PourFrom != 0 || h.PourDir != step.dir || h.PourRows != [2]uint8{step.from, step.to} {
+					if !h.Across || h.Vertical || h.PourFrom != 0 || h.PourDir != step.dir || h.PourDots != [2]uint8{step.from, step.to} {
 						t.Fatalf("%s: the drop does not pour from band %d into band %d: %+v", step.sym, step.from, step.to, h)
 					}
 					if h.Opacity != 1 {
@@ -145,7 +145,7 @@ func TestPositionHintBandChangePours(t *testing.T) {
 			if pouring < 10 {
 				t.Fatalf("%s: the drop shows for %d frames of 8ms", step.sym, pouring)
 			}
-			if !last.Shown() || last.Across || last.PourDir != 0 || last.ActiveRow != step.wantResult {
+			if !last.Shown() || last.Across || last.PourDir != 0 || last.ActiveDot != step.wantResult {
 				t.Fatalf("%s: the white did not land on band %d: %+v", step.sym, step.wantResult, last)
 			}
 		}
@@ -159,7 +159,7 @@ func TestPositionHintFollowsBandSwipe(t *testing.T) {
 		r := cascadeBands(t, true)
 		r.begin()
 		h := r.move(t, 0, -30).PositionHint
-		if !h.Shown() || !h.Across || h.PourRows != [2]uint8{1, 0} || h.PourDir != -1 || h.Pour <= 0 {
+		if !h.Shown() || !h.Across || h.PourDots != [2]uint8{1, 0} || h.PourDir != -1 || h.Pour <= 0 {
 			t.Fatalf("the white does not pour up with the fingers: %+v", h)
 		}
 		prev := h.Pour
@@ -186,8 +186,76 @@ func TestPositionHintFollowsBandSwipe(t *testing.T) {
 		if frames == 120 {
 			t.Fatal("the white never settled")
 		}
-		if !last.Shown() || last.Across || last.PourDir != 0 || last.ActiveRow != 0 {
+		if !last.Shown() || last.Across || last.PourDir != 0 || last.ActiveDot != 0 {
 			t.Fatalf("the white did not land on the first band: %+v", last)
+		}
+	})
+}
+
+// In scroll the white pours into the next viewport's dot once the view is
+// nearer to it, over several frames, back and forth.
+func TestPositionHintViewportChangePours(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := startSwipe(t, func(c *domain.Config) {
+			c.Focus.PositionHint = true
+			c.Layout.Overflow, c.Layout.MaxColumns = "scroll", 1
+		})
+		r.mapWindow(t, 1)
+		r.mapWindow(t, 2)
+		r.advance(time.Second)
+		for _, step := range []struct {
+			sym  string
+			dots [2]uint8
+			dir  int8
+		}{{"Left", [2]uint8{1, 0}, -1}, {"Right", [2]uint8{0, 1}, 1}} {
+			last := r.key(t, step.sym, domain.ModAlt)[0].PositionHint
+			pouring, frames := 0, 0
+			for ; frames < 120; frames++ {
+				set, ok := r.clk.flip(t, r.frames, r.scenes, 8*time.Millisecond, wide.Name)
+				if !ok {
+					break
+				}
+				last = set[0].PositionHint
+				if h := last; h.PourDir != 0 {
+					if !h.Vertical || !h.Across || h.PourFrom != 0 || h.PourDir != step.dir || h.PourDots != step.dots {
+						t.Fatalf("%s: the drop does not pour between viewports %v: %+v", step.sym, step.dots, h)
+					}
+					pouring++
+				}
+			}
+			if frames == 120 {
+				t.Fatalf("%s: the white never settled", step.sym)
+			}
+			if pouring < 25 {
+				t.Fatalf("%s: the drop shows for %d frames of 8ms", step.sym, pouring)
+			}
+			if !last.Shown() || last.Across || last.PourDir != 0 || last.ActiveDot != step.dots[1] {
+				t.Fatalf("%s: the white did not land on viewport %d: %+v", step.sym, step.dots[1], last)
+			}
+		}
+	})
+}
+
+// A column swipe in scroll shows the hint once the fingers bring the view
+// nearer to another viewport.
+func TestPositionHintFollowsColumnSwipe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := startSwipe(t, func(c *domain.Config) {
+			c.Focus.PositionHint = true
+			c.Layout.Overflow, c.Layout.MaxColumns = "scroll", 1
+		})
+		r.mapWindow(t, 1)
+		r.mapWindow(t, 2)
+		r.begin()
+		r.advance(time.Second)
+		var h domain.PositionHint
+		for range 40 {
+			if h = r.move(t, -30, 0).PositionHint; h.Shown() && h.ActiveDot == 0 {
+				break
+			}
+		}
+		if !h.Shown() || h.ActiveDot != 0 || h.Counts[0] != 2 {
+			t.Fatalf("the hint does not follow the fingers to the first viewport: %+v", h)
 		}
 	})
 }
@@ -197,7 +265,7 @@ func TestPositionHintBandNoPourWithoutAnimations(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := cascadeBands(t, false)
 		h := r.key(t, "Up", domain.ModAlt)[0].PositionHint
-		if !h.Shown() || h.Across || h.PourDir != 0 || h.ActiveRow != 0 {
+		if !h.Shown() || h.Across || h.PourDir != 0 || h.ActiveDot != 0 {
 			t.Fatalf("the white is not on the first band's dot: %+v", h)
 		}
 	})
@@ -213,7 +281,7 @@ func TestPositionHintNoPourWithoutAnimations(t *testing.T) {
 		r.workspaces(t)
 		s := r.key(t, "Next", domain.ModAlt)[0]
 		h := s.PositionHint
-		if !h.Shown() || h.ActiveRow != 1 || h.PourDir != 0 || h.PourFrom != 0 {
+		if !h.Shown() || h.Active != 1 || h.PourDir != 0 || h.PourFrom != 0 {
 			t.Fatalf("the white is not on the second workspace's dot: %+v", h)
 		}
 	})

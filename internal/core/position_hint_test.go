@@ -142,11 +142,7 @@ func TestPositionHintSlideListChanges(t *testing.T) {
 				clock.now = clock.now.Add(16 * time.Millisecond)
 				c.updatePositionHints(nil)
 				h = sc.positionHint.sample
-				dots := int(h.Columns)
-				if h.Vertical {
-					dots = int(h.Counts[0])
-				}
-				require.Equal(t, tc.wantDots, dots)
+				require.Equal(t, tc.wantDots, int(h.Workspaces))
 				if tc.follows {
 					// Pouring from -1 (the dot left) into 0.
 					require.Equal(t, int8(tc.from-tc.to), h.PourFrom)
@@ -164,7 +160,7 @@ func TestPositionHintSlideListChanges(t *testing.T) {
 
 // With the workspaces as columns, the drop pours from the band focused in
 // the workspace it left into the one focused in the new workspace.
-func TestPositionHintPourRows(t *testing.T) {
+func TestPositionHintPourDots(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, clock := indicatorCore(t)
 		c.cfg.Focus.PositionHint, c.cfg.Animations.On = true, true
@@ -178,7 +174,7 @@ func TestPositionHintPourRows(t *testing.T) {
 		next.Columns = []Column{{Windows: []WindowID{3}}}
 		c.updatePositionHints(nil)
 		h, _, _, _ := positionHintLayout(m)
-		require.Equal(t, uint8(1), h.ActiveRow, "the second band is focused")
+		require.Equal(t, uint8(1), h.ActiveDot, "the second band is focused")
 		list := slices.Clone(m.Workspaces)
 		m.Focus(1)
 		m.switchList = list
@@ -193,12 +189,12 @@ func TestPositionHintPourRows(t *testing.T) {
 		require.False(t, h.Vertical)
 		require.Equal(t, int8(-1), h.PourFrom)
 		require.Equal(t, int8(1), h.PourDir)
-		require.Equal(t, [2]uint8{1, 0}, h.PourRows, "from band 1 of the first workspace into band 0 of the second")
+		require.Equal(t, [2]uint8{1, 0}, h.PourDots, "from band 1 of the first workspace into band 0 of the second")
 	})
 }
 
 func TestPositionHintWorkspaceAndSuppression(t *testing.T) {
-	for _, mode := range []string{"overview", "fullscreen", "off", "no-animation"} {
+	for _, mode := range []string{"overview", "off", "no-animation"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				c, clock := indicatorCore(t)
@@ -212,9 +208,6 @@ func TestPositionHintWorkspaceAndSuppression(t *testing.T) {
 				switch mode {
 				case "overview":
 					sc.mon.ov.open = true
-				case "fullscreen":
-					sc.mon.Current().Overflow = OverflowFixed
-					sc.mon.Current().Fullscreen = 1
 				case "off":
 					c.cfg.Focus.PositionHint = false
 				default:
@@ -247,15 +240,215 @@ func TestPositionHintGrid(t *testing.T) {
 		require.False(t, h.Vertical)
 		require.Equal(t, uint8(2), h.Counts[0])
 		require.Equal(t, uint8(1), h.Counts[1], "empty noncascade workspace")
-		require.Equal(t, uint8(1), h.ActiveRow)
+		require.Equal(t, uint8(1), h.ActiveDot)
 		m.show(m.Workspaces[1])
 		h = hintGrid(m)
 		require.True(t, h.Vertical, "current workspace decides axis")
-		require.Equal(t, uint8(1), h.Columns)
-		require.Equal(t, uint8(2), h.Counts[0])
-		require.Equal(t, uint8(1), h.ActiveRow)
+		require.Equal(t, uint8(2), h.Workspaces)
+		require.Equal(t, uint8(1), h.Counts[0], "bands stack along another axis: one dot")
+		require.Equal(t, uint8(1), h.Active)
 
 	})
+}
+
+// A scrolling workspace has a dot per viewport of its row, the one nearest
+// to the view lit: the focus moves inside a viewport without moving it.
+func TestPositionHintViewports(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := indicatorCore(t)
+		c.cfg.Focus.PositionHint = true
+		sc := c.cur()
+		w := sc.mon.Current()
+		w.Overflow, w.MaxColumns = OverflowScroll, 3
+		c.updatePositionHints(nil)
+		h := &sc.positionHint
+		for i, wantDots := range []int{1, 1, 1, 2, 2, 2, 3} {
+			before := h.dots
+			h.hide()
+			sc.mon.AddWindow(WindowID(i + 1))
+			c.updatePositionHints(nil)
+			require.Equal(t, wantDots > before, h.live, "column %d", i+1)
+			s := hintGrid(sc.mon)
+			require.True(t, s.Vertical)
+			require.Equal(t, uint8(wantDots), s.Counts[0], "column %d", i+1)
+			require.Equal(t, uint8(wantDots-1), s.ActiveDot, "a new column is on the last viewport")
+			require.Equal(t, uint8(1), s.Counts[1], "the empty spare")
+		}
+		// Seven columns: the view goes left a column at a time from the
+		// third focus step on. Only the row's end lights the last dot.
+		for _, step := range []struct {
+			dot   uint8
+			shown bool
+		}{{2, false}, {2, false}, {1, true}, {1, false}, {0, true}, {0, false}} {
+			h.hide()
+			require.True(t, w.FocusColumn(-1))
+			c.updatePositionHints(nil)
+			require.Equal(t, step.shown, h.live, "focus %d", w.Focus)
+			require.Equal(t, step.dot, hintGrid(sc.mon).ActiveDot, "focus %d", w.Focus)
+		}
+	})
+}
+
+// Past the dot cap the last dot is still the end of the row only.
+func TestPositionHintViewportsCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := indicatorCore(t)
+		c.cfg.Focus.PositionHint = true
+		m := c.cur().mon
+		w := m.Current()
+		w.Overflow, w.MaxColumns = OverflowScroll, 1
+		for i := range 20 {
+			c.cur().positionHint.hide()
+			m.AddWindow(WindowID(i + 1))
+			c.updatePositionHints(nil)
+			require.Equal(t, i > 0, c.cur().positionHint.live, "column %d", i+1)
+		}
+		h := hintGrid(m)
+		require.Equal(t, uint8(16), h.Counts[0])
+		require.Equal(t, uint8(15), h.ActiveDot)
+		require.True(t, w.FocusColumn(-1))
+		require.Equal(t, uint8(14), hintGrid(m).ActiveDot)
+	})
+}
+
+// A band added without moving the focus does not show the cascade hint.
+func TestPositionHintQuietBand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := indicatorCore(t)
+		c.cfg.Focus.PositionHint = true
+		sc := c.cur()
+		w := sc.mon.Current()
+		w.Overflow, w.MaxColumns = OverflowCascade, 1
+		sc.mon.AddWindow(1)
+		c.updatePositionHints(nil)
+		w.Columns = append(w.Columns, Column{Windows: []WindowID{2}})
+		c.updatePositionHints(nil)
+		require.Equal(t, 2, sc.positionHint.dots)
+		require.False(t, sc.positionHint.live)
+	})
+}
+
+// A viewport pour cut short by its dot going away, or by a workspace
+// switch, leaves the white on dots the hint has and comes to rest.
+func TestPositionHintViewportPourInterrupted(t *testing.T) {
+	for name, cut := range map[string]func(m *Monitor){
+		"columns closed": func(m *Monitor) {
+			w := m.Current()
+			w.Columns, w.Focus = w.Columns[:1], 0
+			w.ResetView()
+		},
+		"workspace switch": func(m *Monitor) { m.show(m.Workspaces[1]) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, clock := indicatorCore(t)
+				c.cfg.Focus.PositionHint, c.cfg.Animations.On = true, true
+				sc := c.cur()
+				m := sc.mon
+				w := m.Current()
+				w.Overflow, w.MaxColumns = OverflowScroll, 1
+				for id := WindowID(1); id <= 3; id++ {
+					m.AddWindow(id)
+				}
+				w.StopColumns()
+				c.updatePositionHints(nil)
+				step := func() domain.PositionHint {
+					clock.now = clock.now.Add(16 * time.Millisecond)
+					c.updatePositionHints(nil)
+					return sc.positionHint.sample
+				}
+				require.True(t, w.FocusColumn(-1))
+				w.StopColumns()
+				step()
+				require.True(t, step().Across, "pouring")
+				cut(m)
+				var h domain.PositionHint
+				for range 120 {
+					h = step()
+					if !h.Shown() {
+						break
+					}
+					ws := int(h.Active) + int(h.PourFrom)
+					require.Less(t, h.PourDots[0], h.Counts[ws], "source: %+v", h)
+					if !h.Across {
+						ws += int(h.PourDir)
+					}
+					require.Less(t, h.PourDots[1], h.Counts[ws], "target: %+v", h)
+				}
+				require.False(t, h.Shown(), "never settled: %+v", h)
+			})
+		})
+	}
+}
+
+// A fullscreen window scrolled out of view does not silence the moves of
+// the other columns.
+func TestPositionHintMoveBesideFullscreen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := indicatorCore(t)
+		c.cfg.Focus.PositionHint = true
+		sc := c.cur()
+		w := sc.mon.Current()
+		w.Overflow, w.MaxColumns = OverflowScroll, 1
+		for id := WindowID(1); id <= 4; id++ {
+			sc.mon.AddWindow(id)
+		}
+		w.ToggleFullscreen()
+		require.True(t, w.FocusColumn(-1))
+		require.True(t, w.FocusColumn(-1))
+		require.NotZero(t, w.Fullscreen)
+		require.Zero(t, w.Cover())
+		c.updatePositionHints(nil)
+		sc.positionHint.hide()
+		w.MoveColumn(-1)
+		c.updatePositionHints(nil)
+		focused, _ := w.Focused()
+		require.Equal(t, WindowID(2), focused)
+		require.True(t, sc.positionHint.live)
+	})
+}
+
+// The hint shows over a fullscreen window, in every layout, but toggling
+// the fullscreen is not a move.
+func TestPositionHintOverFullscreen(t *testing.T) {
+	for _, overflow := range []Overflow{OverflowScroll, OverflowCascade, OverflowFixed} {
+		t.Run(string(overflow), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, _ := indicatorCore(t)
+				c.cfg.Focus.PositionHint = true
+				sc := c.cur()
+				m := sc.mon
+				w := m.Current()
+				w.Overflow, w.MaxColumns = overflow, 2
+				m.AddWindow(1)
+				m.AddWindow(2)
+				c.updatePositionHints(nil)
+				w.ToggleFullscreen()
+				require.NotZero(t, w.Cover())
+				c.updatePositionHints(nil)
+				require.False(t, sc.positionHint.live, "entering fullscreen")
+				for id := WindowID(3); id <= 5; id++ {
+					m.AddWindow(id)
+					c.updatePositionHints(nil)
+					focused, _ := w.Focused()
+					require.Equal(t, WindowID(2), focused)
+					require.False(t, sc.positionHint.live, "window %d opened behind the fullscreen one", id)
+				}
+				m.show(m.Workspaces[1])
+				c.updatePositionHints(nil)
+				sc.positionHint.hide()
+				m.show(w)
+				c.updatePositionHints(nil)
+				require.NotZero(t, w.Cover())
+				require.True(t, sc.positionHint.sample.Shown(), "back on the fullscreen window")
+				sc.positionHint.hide()
+				w.ToggleFullscreen()
+				require.Zero(t, w.Cover())
+				c.updatePositionHints(nil)
+				require.False(t, sc.positionHint.live, "leaving fullscreen")
+			})
+		})
+	}
 }
 
 func TestPositionHintAllocations(t *testing.T) {
@@ -268,7 +461,8 @@ func TestPositionHintAllocations(t *testing.T) {
 	c.updatePositionHints(nil)
 
 	for name, run := range map[string]func(){
-		"trigger": func() { w.Focus = (w.Focus + 1) % 2; c.updatePositionHints(nil) },
+		"viewports": func() { w.Viewports(); positionHintLayout(sc.mon) },
+		"trigger":   func() { w.Focus = (w.Focus + 1) % 2; c.updatePositionHints(nil) },
 		"fade": func() {
 			sc.positionHint.live = true
 			sc.positionHint.start = c.now().Add(-positionHintHold - 50*time.Millisecond)
@@ -314,12 +508,12 @@ func TestPositionHintCapsAndProtection(t *testing.T) {
 		}
 		m.Active = 20
 		h := hintGrid(m)
-		require.Equal(t, uint8(16), h.Counts[0])
-		require.Equal(t, uint8(15), h.ActiveRow)
+		require.Equal(t, uint8(16), h.Workspaces)
+		require.Equal(t, uint8(15), h.Active)
 		m.Current().Overflow = OverflowCascade
 		h = hintGrid(m)
-		require.Equal(t, uint8(16), h.Columns)
-		require.Equal(t, uint8(15), h.ActiveCol)
+		require.Equal(t, uint8(16), h.Workspaces)
+		require.Equal(t, uint8(15), h.Active)
 		c.updatePositionHints(nil)
 		c.cur().positionHint.live = true
 		c.security.Protected = true
@@ -350,24 +544,24 @@ func TestPositionHintSkipsEmptyHiddenNamedAndMixesOverflow(t *testing.T) {
 		m.hidden = append(m.hidden, empty)
 		// Empty hidden named workspaces have no dot, as in the overview.
 		h := hintGrid(m)
-		require.Equal(t, uint8(3), h.Columns)
+		require.Equal(t, uint8(3), h.Workspaces)
 		require.Equal(t, [16]uint8{2, 1, 1}, h.Counts)
-		require.Equal(t, uint8(0), h.ActiveCol)
+		require.Equal(t, uint8(0), h.Active)
 		// A skipped entry before the active one shifts no index (vertical
 		// axis: the shown workspace scrolls).
 		m.show(named)
 		h = hintGrid(m)
 		require.True(t, h.Vertical)
-		require.Equal(t, uint8(3), h.Counts[0])
-		require.Equal(t, uint8(2), h.ActiveRow)
+		require.Equal(t, uint8(3), h.Workspaces)
+		require.Equal(t, uint8(2), h.Active)
 		// Shown, an empty one gets its dot back and is the active one.
 		m.show(empty)
 		h = hintGrid(m)
-		require.Equal(t, uint8(4), h.Columns)
-		require.Equal(t, uint8(3), h.ActiveCol)
+		require.Equal(t, uint8(4), h.Workspaces)
+		require.Equal(t, uint8(3), h.Active)
 		// Left, it loses it again.
 		m.Focus(0)
-		require.Equal(t, uint8(3), hintGrid(m).Columns)
+		require.Equal(t, uint8(3), hintGrid(m).Workspaces)
 
 	})
 }

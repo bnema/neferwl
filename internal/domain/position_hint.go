@@ -3,9 +3,9 @@ package domain
 import "math"
 
 const (
-	PositionHintMaxColumns = 16
-	PositionHintMaxRows    = 16
-	PositionHintDiameter   = 12
+	// PositionHintMax caps the workspaces of a hint, and the dots of each.
+	PositionHintMax      = 16
+	PositionHintDiameter = 12
 	// PositionHintActiveDiameter fits in the padding and gap around its cell.
 	PositionHintActiveDiameter = 16
 	PositionHintGap            = 12
@@ -19,26 +19,28 @@ const (
 
 // PositionHint is a bounded, comparable snapshot. Scenes copy it by value;
 // neither fading nor a changed grid shares mutable storage with a renderer.
+//
+// Each workspace is a line of dots, one per part of its content: a column
+// of bands, or a row of viewports when Vertical (the workspaces stack).
 type PositionHint struct {
-	Opacity              float32
-	Vertical             bool
-	Columns              uint8
-	Counts               [PositionHintMaxColumns]uint8
-	ActiveCol, ActiveRow uint8
-	// The white is a drop that pours from dot PourFrom to dot
-	// PourFrom+PourDir, Pour of the way (0..1). Dots are counted from the
-	// active one along the workspace axis (columns, or rows when
-	// Vertical); PourDir is -1, 1, or 0 for a white resting on PourFrom.
+	Opacity    float32
+	Vertical   bool
+	Workspaces uint8
+	// Counts are the dots of each workspace.
+	Counts [PositionHintMax]uint8
+	// Active is the shown workspace, ActiveDot its dot on screen.
+	Active, ActiveDot uint8
+	// The white is a drop that pours from workspace PourFrom to workspace
+	// PourFrom+PourDir, counted from the active one, Pour of the way
+	// (0..1). PourDir is -1, 1, or 0 for a white resting on PourFrom.
 	Pour              float32
 	PourFrom, PourDir int8
-	// PourRows are the rows of the source and target dots when the
-	// workspaces are columns (not Vertical): each column's own focused
-	// band, as ActiveRow is the active column's.
-	PourRows [2]uint8
-	// Across pours the drop between two bands of one workspace instead:
-	// in column ActiveCol+PourFrom, from row PourRows[0] into row
-	// PourRows[1] (PourRows[0]+PourDir), Pour of the way. Only when the
-	// workspaces are columns (not Vertical).
+	// PourDots are the dots of the source and target workspaces the white
+	// pours between: each one's own, as ActiveDot is the active one's.
+	PourDots [2]uint8
+	// Across pours the drop between two dots of one workspace instead:
+	// in workspace Active+PourFrom, from dot PourDots[0] into dot
+	// PourDots[1] (PourDots[0]+PourDir), Pour of the way.
 	Across bool
 }
 
@@ -100,16 +102,19 @@ func PositionHintDropAt(p float64) PositionHintDrop {
 	return d
 }
 
-func (h PositionHint) Shown() bool { return h.Opacity > 0 && h.Columns > 0 }
+func (h PositionHint) Shown() bool { return h.Opacity > 0 && h.Workspaces > 0 }
 
 // Bounds is the hint's logical output-local background rectangle.
 func (h PositionHint) Bounds(width, height int) Rect {
 	if !h.Shown() {
 		return Rect{}
 	}
-	cols, rows := min(int(h.Columns), PositionHintMaxColumns), 1
+	cols, rows := min(int(h.Workspaces), PositionHintMax), 1
 	for _, n := range h.Counts[:cols] {
-		rows = max(rows, min(int(n), PositionHintMaxRows))
+		rows = max(rows, min(int(n), PositionHintMax))
+	}
+	if h.Vertical {
+		cols, rows = rows, cols
 	}
 	w := 2*PositionHintPadding + cols*PositionHintDiameter + (cols-1)*PositionHintGap
 	ht := 2*PositionHintPadding + rows*PositionHintDiameter + (rows-1)*PositionHintGap

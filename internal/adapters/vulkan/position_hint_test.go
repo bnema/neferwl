@@ -14,7 +14,7 @@ import (
 func TestPositionHintGeometryDamageAllocations(t *testing.T) {
 	for _, scale := range []float64{1, 1.5, 2} {
 		r := &Renderer{width: int(640 * scale), height: int(480 * scale)}
-		s := domain.Scene{OutputWidth: 640, OutputHeight: 480, Scale: scale, Border: domain.Border{Active: "#abcdef"}, PositionHint: domain.PositionHint{Opacity: 1, Columns: 2, Counts: [16]uint8{2, 1}, ActiveRow: 1, PourRows: [2]uint8{1, 1}}}
+		s := domain.Scene{OutputWidth: 640, OutputHeight: 480, Scale: scale, Border: domain.Border{Active: "#abcdef"}, PositionHint: domain.PositionHint{Opacity: 1, Workspaces: 2, Counts: [16]uint8{2, 1}, ActiveDot: 1, PourDots: [2]uint8{1, 1}}}
 		dmg := newDamage(&target{}, s, image.Rect(0, 0, r.width, r.height))
 		draws := r.draws(s, nil, dmg)
 		require.NotEmpty(t, draws)
@@ -41,7 +41,7 @@ func TestPositionHintGeometryDamageAllocations(t *testing.T) {
 }
 
 func TestPositionHintDamageTransitions(t *testing.T) {
-	base := domain.Scene{Scale: 1, OutputWidth: 640, OutputHeight: 480, PositionHint: domain.PositionHint{Opacity: 1, Columns: 2, Counts: [16]uint8{2, 1}}}
+	base := domain.Scene{Scale: 1, OutputWidth: 640, OutputHeight: 480, PositionHint: domain.PositionHint{Opacity: 1, Workspaces: 2, Counts: [16]uint8{2, 1}}}
 	phys := func(r domain.Rect) image.Rectangle { return image.Rect(r.X, r.Y, r.X+r.W, r.Y+r.H) }
 	bounds := func(s domain.Scene) image.Rectangle {
 		return phys(s.PositionHint.Bounds(s.OutputWidth, s.OutputHeight))
@@ -55,7 +55,7 @@ func TestPositionHintDamageTransitions(t *testing.T) {
 	})
 	t.Run("shape", func(t *testing.T) {
 		cur := base
-		cur.PositionHint.Columns = 3
+		cur.PositionHint.Workspaces = 3
 		cur.PositionHint.Counts[2] = 4
 		got, ok := sceneDelta(base, cur, phys, 640*480)
 		require.True(t, ok)
@@ -111,11 +111,11 @@ func TestPositionHintRoundedQuads(t *testing.T) {
 func TestPositionHintActiveDot(t *testing.T) {
 	r := &Renderer{width: 640, height: 480}
 	h := hintGrid(3, 1)
-	h.ActiveRow, h.PourRows = 0, [2]uint8{}
+	h.ActiveDot, h.PourDots = 0, [2]uint8{}
 	s := domain.Scene{OutputWidth: 640, OutputHeight: 480, Scale: 1, PositionHint: h}
 	draws := r.draws(s, nil, newDamage(&target{}, s, image.Rect(0, 0, r.width, r.height)))
 	require.Len(t, draws, 1+2+1)
-	cx, cy := hintCenter(h, 640, 480, int(h.ActiveCol), 0)
+	cx, cy := hintCenter(h, 640, 480, int(h.Active), 0)
 	const rr = domain.PositionHintActiveDiameter / 2
 	for _, d := range draws[1 : len(draws)-1] {
 		require.False(t, image.Pt(int(cx), int(cy)).In(drawRect(d)), "no grey dot under the white")
@@ -129,8 +129,12 @@ func TestPositionHintActiveDot(t *testing.T) {
 	require.Zero(t, active.expand[0], "no neck")
 }
 
-// hintCenter is the logical center of the dot at (col, row).
-func hintCenter(h domain.PositionHint, w, ht, col, row int) (float64, float64) {
+// hintCenter is the logical center of a workspace's dot.
+func hintCenter(h domain.PositionHint, w, ht, ws, dot int) (float64, float64) {
+	col, row := ws, dot
+	if h.Vertical {
+		col, row = dot, ws
+	}
 	const step = domain.PositionHintDiameter + domain.PositionHintGap
 	b := h.Bounds(w, ht)
 	return float64(b.X+domain.PositionHintPadding+col*step) + domain.PositionHintDiameter/2.0,
@@ -162,6 +166,10 @@ func TestPositionHintDropDraw(t *testing.T) {
 		{"into the active from the left", false, false, -1, 1, [2]uint8{}, 1},
 		{"into the active from the right", false, false, 1, -1, [2]uint8{}, 1},
 		{"into the active from above", true, false, -1, 1, [2]uint8{}, 1},
+		{"from a viewport into another", true, false, -1, 1, [2]uint8{1, 0}, 1},
+		// A viewport change pours within the active row, left or right.
+		{"viewport left", true, true, 0, -1, [2]uint8{1, 0}, 1},
+		{"viewport right", true, true, 0, 1, [2]uint8{0, 1}, 1.25},
 		// Each column's white sits on its own focused band.
 		{"from a band into another", false, false, -1, 1, [2]uint8{1, 0}, 1},
 		// A band change pours within the active column, up or down.
@@ -171,31 +179,24 @@ func TestPositionHintDropDraw(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &Renderer{width: int(640 * tc.scale), height: int(480 * tc.scale)}
 			h := hintGrid(3, 2)
-			h.ActiveRow, h.PourRows = tc.rows[1], tc.rows
-			if tc.vertical {
-				h = domain.PositionHint{Opacity: 1, Vertical: true, Columns: 1, Counts: [16]uint8{3}, ActiveRow: 1}
-			}
+			h.Vertical, h.ActiveDot, h.PourDots = tc.vertical, tc.rows[1], tc.rows
 			h.Pour, h.PourFrom, h.PourDir, h.Across = 0.5, tc.from, tc.dir, tc.across
 			s := domain.Scene{OutputWidth: 640, OutputHeight: 480, Scale: tc.scale, PositionHint: h}
 			draws := r.draws(s, nil, newDamage(&target{}, s, image.Rect(0, 0, r.width, r.height)))
-			dots := 6
-			if tc.vertical {
-				dots = 3
-			}
-			require.Len(t, draws, 1+dots+1, "a pouring white keeps every grey dot")
+			require.Len(t, draws, 1+6+1, "a pouring white keeps every grey dot")
 			dr := draws[len(draws)-1]
 			require.NotZero(t, dr.pc.misc[1]&flagDrop)
 			require.Equal(t, uint32(modeSolid), dr.pc.misc[0])
 			require.Equal(t, [4]float32{1, 1, 1, 1}, dr.pc.color, "opaque white")
-			ax, ay := hintCenter(h, 640, 480, int(h.ActiveCol)+int(tc.from), int(tc.rows[0]))
-			bx, by := hintCenter(h, 640, 480, int(h.ActiveCol)+int(tc.from+tc.dir), int(tc.rows[1]))
+			ax, ay := hintCenter(h, 640, 480, int(h.Active)+int(tc.from), int(tc.rows[0]))
+			bx, by := hintCenter(h, 640, 480, int(h.Active)+int(tc.from+tc.dir), int(tc.rows[1]))
 			if tc.across {
-				bx, by = hintCenter(h, 640, 480, int(h.ActiveCol)+int(tc.from), int(tc.rows[1]))
-				require.Equal(t, ax, bx, "a band pour stays in its column")
-			}
-			if tc.vertical {
-				ax, ay = hintCenter(h, 640, 480, 0, int(h.ActiveRow)+int(tc.from))
-				bx, by = hintCenter(h, 640, 480, 0, int(h.ActiveRow)+int(tc.from+tc.dir))
+				bx, by = hintCenter(h, 640, 480, int(h.Active)+int(tc.from), int(tc.rows[1]))
+				if tc.vertical {
+					require.Equal(t, ay, by, "a pour across stays in its workspace")
+				} else {
+					require.Equal(t, ax, bx, "a pour across stays in its workspace")
+				}
 			}
 			at := func(f float64) (float32, float32) {
 				return float32((ax + (bx-ax)*f) * tc.scale), float32((ay + (by-ay)*f) * tc.scale)
@@ -235,8 +236,8 @@ func TestPositionHintDropEndsMatchRest(t *testing.T) {
 		return ds[len(ds)-1].pc
 	}
 	h := hintGrid(3, 1)
-	h.PourRows = [2]uint8{}
-	h.ActiveRow = 0
+	h.PourDots = [2]uint8{}
+	h.ActiveDot = 0
 	rest := drop(h)
 	require.NotZero(t, rest.mapv[0]-float32(math.Floor(float64(rest.mapv[0]))), "the center falls between pixels")
 	// A pour from the active dot starts on the resting white...
@@ -255,7 +256,7 @@ func TestPositionHintDropOrient(t *testing.T) {
 	for transform := domain.BufferTransform(1); transform < 8; transform++ {
 		r := &Renderer{width: 640, height: 480}
 		h := hintGrid(3, 1)
-		h.ActiveRow, h.PourRows, h.Pour, h.PourDir = 0, [2]uint8{}, 0.5, 1
+		h.ActiveDot, h.PourDots, h.Pour, h.PourDir = 0, [2]uint8{}, 0.5, 1
 		sw, sh := r.sceneSize(transform)
 		s := domain.Scene{OutputWidth: sw, OutputHeight: sh, Scale: 1, Transform: transform, PositionHint: h}
 		ds := r.draws(s, nil, newDamage(&target{}, s, image.Rect(0, 0, sw, sh)))
@@ -350,7 +351,7 @@ func TestPositionHintDropPixels(t *testing.T) {
 	const step = domain.PositionHintDiameter + domain.PositionHintGap
 	r := newTestRenderer(t, 200, 100)
 	h := hintGrid(2, 1)
-	h.ActiveCol, h.ActiveRow, h.PourRows, h.PourDir = 0, 0, [2]uint8{}, 1
+	h.Active, h.ActiveDot, h.PourDots, h.PourDir = 0, 0, [2]uint8{}, 1
 	b := h.Bounds(200, 100)
 	ax := b.X + domain.PositionHintPadding + domain.PositionHintDiameter/2
 	cy := b.Y + domain.PositionHintPadding + domain.PositionHintDiameter/2

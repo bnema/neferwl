@@ -198,7 +198,7 @@ func TestSplitWindowFailsClosed(t *testing.T) {
 }
 
 func TestPositionHintRemovedFromPlainCapture(t *testing.T) {
-	s := domain.Scene{PositionHint: domain.PositionHint{Opacity: 1, Columns: 1, Counts: [16]uint8{1}}}
+	s := domain.Scene{PositionHint: domain.PositionHint{Opacity: 1, Workspaces: 1, Counts: [16]uint8{1}}}
 	require.True(t, s.PositionHint.Shown())
 	require.False(t, plain(s).PositionHint.Shown())
 	p := NewPipeline(context.Background(), make(chan domain.CaptureDone, 1))

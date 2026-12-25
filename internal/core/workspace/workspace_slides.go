@@ -9,6 +9,16 @@ import (
 // ColumnsPosition is the last drawn column view, in logical pixels.
 func (w *Workspace) ColumnsPosition() float64 { return float64(w.View) + w.view.Off }
 
+// Viewports is ViewportsAt the view the user steers: the drawn one under
+// the fingers, else the settled one, which a landing slide heads for.
+func (w *Workspace) Viewports() (count, at int) {
+	view := w.View
+	if !w.view.Motion.On {
+		view += w.shiftPixels()
+	}
+	return w.ViewportsAt(view)
+}
+
 // StashPosition is the last drawn stash selection, in stash windows.
 func (w *Workspace) StashPosition() float64 { return float64(w.st().at) + w.st().view.Off }
 

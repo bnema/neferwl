@@ -7,8 +7,9 @@ import (
 	"github.com/bnema/neferwl/internal/domain"
 )
 
+// hintGrid is a hint of cols workspaces of rows dots each.
 func hintGrid(cols, rows int) domain.PositionHint {
-	h := domain.PositionHint{Opacity: 1, Columns: uint8(cols), ActiveCol: 1, ActiveRow: 1, PourRows: [2]uint8{1, 1}}
+	h := domain.PositionHint{Opacity: 1, Workspaces: uint8(cols), Active: 1, ActiveDot: 1, PourDots: [2]uint8{1, 1}}
 	for c := range cols {
 		h.Counts[c] = uint8(rows)
 	}
