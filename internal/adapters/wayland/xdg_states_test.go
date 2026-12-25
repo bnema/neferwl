@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/bnema/go-wayland-bindings/server/xdgshell"
+	"bnema.dev/go-wayland-bindings/server/xdgshell"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )

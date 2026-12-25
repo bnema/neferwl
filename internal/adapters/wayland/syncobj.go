@@ -7,10 +7,10 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"bnema.dev/go-wayland-bindings/server/linuxdrmsyncobj"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
 	"bnema.dev/zerowrap"
-	"github.com/bnema/go-wayland-bindings/server/linuxdrmsyncobj"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/fdwait"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"

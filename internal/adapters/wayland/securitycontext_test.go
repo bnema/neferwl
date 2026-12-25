@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/securitycontext"
 	"bnema.dev/purego-libwayland/server"
 	"bnema.dev/wlturbo"
-	"github.com/bnema/go-wayland-bindings/server/securitycontext"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"

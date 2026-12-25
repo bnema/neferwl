@@ -4,14 +4,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/pointerconstraints"
-	"github.com/bnema/go-wayland-bindings/server/pointerwarp"
-	"github.com/bnema/go-wayland-bindings/server/relativepointer"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/xdgshell"
+	"bnema.dev/go-wayland-bindings/server/pointerconstraints"
+	"bnema.dev/go-wayland-bindings/server/pointerwarp"
+	"bnema.dev/go-wayland-bindings/server/relativepointer"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/xdgshell"
+	"bnema.dev/wlturbo"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/wlturbo"
 )
 
 // eventLog records the opcodes (and first fixed args) a proxy receives.

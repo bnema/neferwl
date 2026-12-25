@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
+	extlist "bnema.dev/go-wayland-bindings/server/extforeigntoplevellist"
+	"bnema.dev/go-wayland-bindings/server/virtualkeyboard"
+	power "bnema.dev/go-wayland-bindings/server/wlroutputpowermanagement"
 	"bnema.dev/purego-libwayland/server"
-	extlist "github.com/bnema/go-wayland-bindings/server/extforeigntoplevellist"
-	"github.com/bnema/go-wayland-bindings/server/virtualkeyboard"
-	power "github.com/bnema/go-wayland-bindings/server/wlroutputpowermanagement"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )

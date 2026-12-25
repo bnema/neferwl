@@ -1,11 +1,11 @@
 package wayland
 
 import (
+	"bnema.dev/go-wayland-bindings/server/serverdecoration"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/xdgdecoration"
+	"bnema.dev/go-wayland-bindings/server/xdgshell"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/serverdecoration"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/xdgdecoration"
-	"github.com/bnema/go-wayland-bindings/server/xdgshell"
 )
 
 // Server-side decorations: neferwl draws the border, so clients must not draw

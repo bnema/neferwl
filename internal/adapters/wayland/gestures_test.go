@@ -4,11 +4,11 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/bnema/go-wayland-bindings/server/pointergestures"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/pointergestures"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/wlturbo"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/wlturbo"
 )
 
 // gestureLog records the events of a zwp_pointer_gesture_*_v1 object as

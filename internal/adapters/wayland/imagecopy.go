@@ -6,16 +6,16 @@ import (
 	"math"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/extforeigntoplevellist"
+	"bnema.dev/go-wayland-bindings/server/extforeigntoplevellist"
 	"github.com/bnema/neferwl/internal/domain"
 
-	source "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
+	source "bnema.dev/go-wayland-bindings/server/extimagecapturesource"
 
-	ext "github.com/bnema/go-wayland-bindings/server/extimagecopycapture"
+	ext "bnema.dev/go-wayland-bindings/server/extimagecopycapture"
 
+	extworkspace "bnema.dev/go-wayland-bindings/server/extworkspace"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
-	extworkspace "github.com/bnema/go-wayland-bindings/server/extworkspace"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/wayland/imagecapture"
 	"github.com/bnema/neferwl/internal/ports"
 )

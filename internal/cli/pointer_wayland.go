@@ -8,9 +8,9 @@ import (
 	"os"
 	"time"
 
+	clientcore "bnema.dev/go-wayland-bindings/client/wayland"
+	clientvp "bnema.dev/go-wayland-bindings/client/wlrvirtualpointer"
 	"bnema.dev/wlturbo"
-	clientcore "github.com/bnema/go-wayland-bindings/client/wayland"
-	clientvp "github.com/bnema/go-wayland-bindings/client/wlrvirtualpointer"
 )
 
 // pointerSession is a connected virtual pointer.

@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/wlturbo"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )

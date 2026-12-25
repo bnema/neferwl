@@ -1,8 +1,8 @@
 package wayland
 
 import (
-	"github.com/bnema/go-wayland-bindings/server/colorrepresentation"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/colorrepresentation"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
 )
 

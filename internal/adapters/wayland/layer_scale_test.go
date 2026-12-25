@@ -3,12 +3,12 @@ package wayland
 import (
 	"testing"
 
-	"github.com/bnema/go-wayland-bindings/server/fractionalscale"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/wlrlayershell"
+	"bnema.dev/go-wayland-bindings/server/fractionalscale"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/wlrlayershell"
+	"bnema.dev/wlturbo"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/wlturbo"
 )
 
 // layerScaleOrderProxy is a real protocol client recording fractional-scale

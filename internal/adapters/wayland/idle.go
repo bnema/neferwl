@@ -3,10 +3,10 @@ package wayland
 import (
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/extidlenotify"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/wlroutputpowermanagement"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/extidlenotify"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/wlroutputpowermanagement"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )

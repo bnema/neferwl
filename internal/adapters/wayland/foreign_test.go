@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/xdgforeign"
+	xdgshell "bnema.dev/go-wayland-bindings/server/xdgshell"
 	"bnema.dev/wlturbo"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/xdgforeign"
-	xdgshell "github.com/bnema/go-wayland-bindings/server/xdgshell"
 	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"
 )

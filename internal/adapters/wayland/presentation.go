@@ -3,9 +3,9 @@ package wayland
 import (
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/presentationtime"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/presentationtime"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"
 )

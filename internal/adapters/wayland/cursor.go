@@ -3,11 +3,11 @@ package wayland
 import (
 	"context"
 
-	"github.com/bnema/go-wayland-bindings/server/cursorshape"
-	"github.com/bnema/go-wayland-bindings/server/tablet"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/neferwl/internal/domain"
+	"bnema.dev/go-wayland-bindings/server/cursorshape"
+	"bnema.dev/go-wayland-bindings/server/tablet"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 // The client under the pointer picks the cursor: a theme shape

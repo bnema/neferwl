@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/viewporter"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/viewporter"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 )
 
 // A queued attachment that was destroyed cannot apply either its new crop or

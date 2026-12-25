@@ -8,12 +8,12 @@ import (
 	"slices"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
 
+	wlr "bnema.dev/go-wayland-bindings/server/wlrscreencopy"
 	"bnema.dev/purego-libwayland/server"
 	"bnema.dev/zerowrap"
-	wlr "github.com/bnema/go-wayland-bindings/server/wlrscreencopy"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"

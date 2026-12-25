@@ -1,9 +1,9 @@
 package wayland
 
 import (
+	"bnema.dev/go-wayland-bindings/server/xdgdialog"
+	"bnema.dev/go-wayland-bindings/server/xdgshell"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/xdgdialog"
-	"github.com/bnema/go-wayland-bindings/server/xdgshell"
 	"github.com/bnema/neferwl/internal/ports"
 )
 

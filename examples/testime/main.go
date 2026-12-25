@@ -12,10 +12,10 @@ import (
 	"os"
 	"time"
 
+	clientime "bnema.dev/go-wayland-bindings/client/inputmethod"
+	clientcore "bnema.dev/go-wayland-bindings/client/wayland"
+	"bnema.dev/go-wayland-bindings/server/inputmethod"
 	"bnema.dev/wlturbo"
-	clientime "github.com/bnema/go-wayland-bindings/client/inputmethod"
-	clientcore "github.com/bnema/go-wayland-bindings/client/wayland"
-	"github.com/bnema/go-wayland-bindings/server/inputmethod"
 )
 
 func main() {

@@ -5,13 +5,13 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/fifo"
+	"bnema.dev/go-wayland-bindings/server/presentationtime"
+	"bnema.dev/go-wayland-bindings/server/viewporter"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/wlrlayershell"
+	"bnema.dev/go-wayland-bindings/server/xdgshell"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/fifo"
-	"github.com/bnema/go-wayland-bindings/server/presentationtime"
-	"github.com/bnema/go-wayland-bindings/server/viewporter"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/wlrlayershell"
-	"github.com/bnema/go-wayland-bindings/server/xdgshell"
 	"github.com/bnema/neferwl/internal/domain"
 )
 

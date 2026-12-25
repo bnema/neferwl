@@ -3,6 +3,7 @@ module github.com/bnema/neferwl
 go 1.27
 
 require (
+	bnema.dev/go-wayland-bindings v0.4.0
 	bnema.dev/kvconf v0.2.0
 	bnema.dev/purego v0.13.0-bnema.4
 	bnema.dev/purego-libwayland v0.15.0
@@ -12,7 +13,6 @@ require (
 	bnema.dev/xturbo v0.1.0
 	bnema.dev/zerobus v0.6.0
 	bnema.dev/zerowrap v1.5.0
-	github.com/bnema/go-wayland-bindings v0.3.1
 	github.com/rs/zerolog v1.35.1
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/image v0.49.0

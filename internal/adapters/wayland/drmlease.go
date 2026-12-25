@@ -5,8 +5,8 @@ import (
 	"os"
 	"slices"
 
+	"bnema.dev/go-wayland-bindings/server/drmlease"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/drmlease"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"

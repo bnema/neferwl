@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/fifo"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/fifo"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/outputkit/presented"
 	"github.com/bnema/neferwl/internal/domain"

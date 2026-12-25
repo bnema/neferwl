@@ -9,9 +9,9 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
+	ext "bnema.dev/go-wayland-bindings/server/extimagecopycapture"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
-	ext "github.com/bnema/go-wayland-bindings/server/extimagecopycapture"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/wayland/imagecapture"
 	"github.com/bnema/neferwl/internal/ports"
 )

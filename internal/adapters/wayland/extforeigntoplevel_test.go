@@ -6,13 +6,13 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
-	ext "github.com/bnema/go-wayland-bindings/server/extforeigntoplevellist"
+	ext "bnema.dev/go-wayland-bindings/server/extforeigntoplevellist"
 
-	source "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	source "bnema.dev/go-wayland-bindings/server/extimagecapturesource"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 
+	xdgshell "bnema.dev/go-wayland-bindings/server/xdgshell"
 	"bnema.dev/wlturbo"
-	xdgshell "github.com/bnema/go-wayland-bindings/server/xdgshell"
 	"github.com/bnema/neferwl/internal/ports"
 )
 

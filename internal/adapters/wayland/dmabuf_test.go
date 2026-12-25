@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/linuxdmabuf"
 	"bnema.dev/wlturbo"
-	"github.com/bnema/go-wayland-bindings/server/linuxdmabuf"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"

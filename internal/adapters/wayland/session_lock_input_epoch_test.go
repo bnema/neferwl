@@ -9,12 +9,12 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
-	core "github.com/bnema/go-wayland-bindings/client/wayland"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	core "bnema.dev/go-wayland-bindings/client/wayland"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/wlturbo"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/sessionsecurity"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/wlturbo"
 )
 
 // This fixture wires real channel ports before starting the display owner.

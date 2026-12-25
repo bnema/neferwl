@@ -1,10 +1,10 @@
 package wayland
 
 import (
+	"bnema.dev/go-wayland-bindings/server/idleinhibit"
+	"bnema.dev/go-wayland-bindings/server/keyboardshortcutsinhibit"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/idleinhibit"
-	"github.com/bnema/go-wayland-bindings/server/keyboardshortcutsinhibit"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )

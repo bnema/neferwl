@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/securitycontext"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/securitycontext"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"golang.org/x/sys/unix"
 )

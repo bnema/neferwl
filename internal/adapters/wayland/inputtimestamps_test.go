@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/inputtimestamps"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/inputtimestamps"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/wlturbo"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/wlturbo"
 )
 
 // stampRecorder is the ordered log shared by the proxies of one client, so a

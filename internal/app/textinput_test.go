@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	clienttext "bnema.dev/go-wayland-bindings/client/textinput"
+	clientcore "bnema.dev/go-wayland-bindings/client/wayland"
+	clientxdg "bnema.dev/go-wayland-bindings/client/xdgshell"
 	"bnema.dev/wlturbo"
-	clienttext "github.com/bnema/go-wayland-bindings/client/textinput"
-	clientcore "github.com/bnema/go-wayland-bindings/client/wayland"
-	clientxdg "github.com/bnema/go-wayland-bindings/client/xdgshell"
 	"github.com/bnema/neferwl/internal/adapters/config"
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"

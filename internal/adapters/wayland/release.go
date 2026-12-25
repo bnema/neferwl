@@ -5,7 +5,7 @@ import (
 
 	"github.com/bnema/neferwl/internal/ports"
 
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
 )
 

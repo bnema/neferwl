@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	linuxdmabuf "github.com/bnema/go-wayland-bindings/server/linuxdmabuf"
-	wlr "github.com/bnema/go-wayland-bindings/server/wlrscreencopy"
+	linuxdmabuf "bnema.dev/go-wayland-bindings/server/linuxdmabuf"
+	wlr "bnema.dev/go-wayland-bindings/server/wlrscreencopy"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"

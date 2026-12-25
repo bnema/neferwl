@@ -1,9 +1,9 @@
 package wayland
 
 import (
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/neferwl/internal/ports"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
+	"github.com/bnema/neferwl/internal/ports"
 )
 
 // pointerHit samples committed stacking, from the topmost child down to the

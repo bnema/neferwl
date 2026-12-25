@@ -9,8 +9,8 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
+	ext "bnema.dev/go-wayland-bindings/server/extworkspace"
 	"bnema.dev/wlturbo"
-	ext "github.com/bnema/go-wayland-bindings/server/extworkspace"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/workspaceid"
 	"github.com/bnema/neferwl/internal/ports"

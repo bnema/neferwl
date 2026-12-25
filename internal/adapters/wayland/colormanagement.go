@@ -3,9 +3,9 @@ package wayland
 import (
 	"math"
 
+	cm "bnema.dev/go-wayland-bindings/server/colormanagement"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
-	cm "github.com/bnema/go-wayland-bindings/server/colormanagement"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 )
 
 // SurfaceColor is the committed color encoding of a client surface. Set is false

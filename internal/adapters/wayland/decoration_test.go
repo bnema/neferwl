@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/serverdecoration"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/neferwl/internal/domain"
+	"bnema.dev/go-wayland-bindings/server/serverdecoration"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/wlturbo"
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 type kdeModeProxy struct {

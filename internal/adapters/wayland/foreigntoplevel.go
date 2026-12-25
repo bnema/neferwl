@@ -5,11 +5,11 @@ import (
 	"encoding/binary"
 	"slices"
 
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
 
+	wlr "bnema.dev/go-wayland-bindings/server/wlrforeigntoplevelmanagement"
 	"bnema.dev/purego-libwayland/server"
-	wlr "github.com/bnema/go-wayland-bindings/server/wlrforeigntoplevelmanagement"
 	"github.com/bnema/neferwl/internal/ports"
 )
 

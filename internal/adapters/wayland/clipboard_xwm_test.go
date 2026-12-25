@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"github.com/stretchr/testify/mock"
 	"golang.org/x/sys/unix"
 )

@@ -3,7 +3,7 @@ package wayland
 import (
 	"testing"
 
-	"github.com/bnema/go-wayland-bindings/server/linuxdmabuf"
+	"bnema.dev/go-wayland-bindings/server/linuxdmabuf"
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"
 )

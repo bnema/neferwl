@@ -3,8 +3,8 @@ package wayland
 import (
 	"math"
 
-	"github.com/bnema/go-wayland-bindings/server/alphamodifier"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/alphamodifier"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
 )
 

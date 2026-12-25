@@ -3,11 +3,11 @@ package wayland
 import (
 	"context"
 
-	"github.com/bnema/go-wayland-bindings/server/extsessionlock"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/extsessionlock"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/purego-libwayland/server"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/purego-libwayland/server"
 )
 
 // sessionLock is owned by the display goroutine. Resource destruction removes

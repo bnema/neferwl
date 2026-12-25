@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	wlr "bnema.dev/go-wayland-bindings/server/wlrforeigntoplevelmanagement"
+	"bnema.dev/go-wayland-bindings/server/xdgshell"
 	"bnema.dev/wlturbo"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	wlr "github.com/bnema/go-wayland-bindings/server/wlrforeigntoplevelmanagement"
-	"github.com/bnema/go-wayland-bindings/server/xdgshell"
 	"github.com/bnema/neferwl/internal/ports"
 )
 

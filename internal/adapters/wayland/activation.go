@@ -4,9 +4,9 @@ import (
 	"crypto/rand"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/xdgactivation"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/xdgactivation"
 	"github.com/bnema/neferwl/internal/ports"
 )
 

@@ -1,9 +1,9 @@
 package wayland
 
 import (
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/xwaylandkeyboardgrab"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/xwaylandkeyboardgrab"
 	"github.com/bnema/neferwl/internal/domain"
 )
 

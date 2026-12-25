@@ -3,10 +3,10 @@ package wayland
 import (
 	"math"
 
-	"github.com/bnema/go-wayland-bindings/server/singlepixelbuffer"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/neferwl/internal/domain"
+	"bnema.dev/go-wayland-bindings/server/singlepixelbuffer"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
+	"github.com/bnema/neferwl/internal/domain"
 )
 
 // wp_single_pixel_buffer_v1: a 1x1 wl_buffer of one color. Clients use it

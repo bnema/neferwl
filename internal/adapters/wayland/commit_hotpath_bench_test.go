@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/fifo"
+	"bnema.dev/go-wayland-bindings/server/viewporter"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/wlturbo"
-	"github.com/bnema/go-wayland-bindings/server/fifo"
-	"github.com/bnema/go-wayland-bindings/server/viewporter"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"golang.org/x/sys/unix"
 )

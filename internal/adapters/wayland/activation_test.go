@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/xdgactivation"
+	"bnema.dev/go-wayland-bindings/server/xdgactivation"
+	"bnema.dev/wlturbo"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/wlturbo"
 )
 
 // tokenProxy receives an xdg_activation_token_v1.done token.

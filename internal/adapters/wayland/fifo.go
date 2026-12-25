@@ -4,11 +4,11 @@ import (
 	"sync"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/committiming"
+	"bnema.dev/go-wayland-bindings/server/contenttype"
+	"bnema.dev/go-wayland-bindings/server/fifo"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/committiming"
-	"github.com/bnema/go-wayland-bindings/server/contenttype"
-	"github.com/bnema/go-wayland-bindings/server/fifo"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"
 )

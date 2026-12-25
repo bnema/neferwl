@@ -33,11 +33,11 @@ import (
 	"os"
 	"syscall"
 
+	"bnema.dev/go-wayland-bindings/client/colormanagement"
+	"bnema.dev/go-wayland-bindings/client/linuxdmabuf"
+	clientcore "bnema.dev/go-wayland-bindings/client/wayland"
+	"bnema.dev/go-wayland-bindings/client/xdgshell"
 	"bnema.dev/wlturbo"
-	"github.com/bnema/go-wayland-bindings/client/colormanagement"
-	"github.com/bnema/go-wayland-bindings/client/linuxdmabuf"
-	clientcore "github.com/bnema/go-wayland-bindings/client/wayland"
-	"github.com/bnema/go-wayland-bindings/client/xdgshell"
 	"github.com/bnema/neferwl/examples/testpattern/pattern"
 	"golang.org/x/sys/unix"
 )

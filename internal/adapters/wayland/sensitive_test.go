@@ -5,24 +5,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/cursorshape"
+	"bnema.dev/go-wayland-bindings/server/cursorshape"
 	"github.com/bnema/neferwl/internal/domain"
 
-	wlr "github.com/bnema/go-wayland-bindings/server/wlrforeigntoplevelmanagement"
+	wlr "bnema.dev/go-wayland-bindings/server/wlrforeigntoplevelmanagement"
 
-	screencopy "github.com/bnema/go-wayland-bindings/server/wlrscreencopy"
-	"github.com/bnema/go-wayland-bindings/server/xdgactivation"
-	"github.com/bnema/go-wayland-bindings/server/xdgshell"
+	screencopy "bnema.dev/go-wayland-bindings/server/wlrscreencopy"
+	"bnema.dev/go-wayland-bindings/server/xdgactivation"
+	"bnema.dev/go-wayland-bindings/server/xdgshell"
 	"github.com/bnema/neferwl/internal/adapters/sessionsecurity"
 	"github.com/bnema/neferwl/internal/adapters/wayland/imagecapture"
 
-	source "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
+	source "bnema.dev/go-wayland-bindings/server/extimagecapturesource"
 
-	ext "github.com/bnema/go-wayland-bindings/server/extimagecopycapture"
-	"github.com/bnema/go-wayland-bindings/server/inputmethod"
-	"github.com/bnema/go-wayland-bindings/server/textinput"
-	"github.com/bnema/go-wayland-bindings/server/virtualkeyboard"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	ext "bnema.dev/go-wayland-bindings/server/extimagecopycapture"
+	"bnema.dev/go-wayland-bindings/server/inputmethod"
+	"bnema.dev/go-wayland-bindings/server/textinput"
+	"bnema.dev/go-wayland-bindings/server/virtualkeyboard"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"
 	"github.com/bnema/neferwl/internal/ports"

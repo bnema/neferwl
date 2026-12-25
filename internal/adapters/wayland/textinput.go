@@ -1,10 +1,10 @@
 package wayland
 
 import (
+	"bnema.dev/go-wayland-bindings/server/inputmethod"
+	"bnema.dev/go-wayland-bindings/server/textinput"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/inputmethod"
-	"github.com/bnema/go-wayland-bindings/server/textinput"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )

@@ -7,10 +7,10 @@ import (
 	"os"
 	"slices"
 
+	"bnema.dev/go-wayland-bindings/server/linuxdmabuf"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
 	"bnema.dev/zerowrap"
-	"github.com/bnema/go-wayland-bindings/server/linuxdmabuf"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
 	"golang.org/x/sys/unix"

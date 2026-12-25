@@ -9,14 +9,14 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
-	lockclient "github.com/bnema/go-wayland-bindings/client/extsessionlock"
+	lockclient "bnema.dev/go-wayland-bindings/client/extsessionlock"
 
-	core "github.com/bnema/go-wayland-bindings/client/wayland"
-	"github.com/bnema/go-wayland-bindings/server/drmlease"
+	core "bnema.dev/go-wayland-bindings/client/wayland"
+	"bnema.dev/go-wayland-bindings/server/drmlease"
 
+	serverlock "bnema.dev/go-wayland-bindings/server/extsessionlock"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/wlturbo"
-	serverlock "github.com/bnema/go-wayland-bindings/server/extsessionlock"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/sessionsecurity"
 	"github.com/bnema/neferwl/internal/ports"

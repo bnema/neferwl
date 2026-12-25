@@ -7,12 +7,12 @@
 package imagecapture
 
 import (
-	"fmt"
-	extimagecapturesource "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
-	extimagecopycapture "github.com/bnema/go-wayland-bindings/server/extimagecopycapture"
-	extworkspace "github.com/bnema/go-wayland-bindings/server/extworkspace"
-	wayland "github.com/bnema/go-wayland-bindings/server/wayland"
+	extimagecapturesource "bnema.dev/go-wayland-bindings/server/extimagecapturesource"
+	extimagecopycapture "bnema.dev/go-wayland-bindings/server/extimagecopycapture"
+	extworkspace "bnema.dev/go-wayland-bindings/server/extworkspace"
+	wayland "bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
+	"fmt"
 	"runtime"
 )
 

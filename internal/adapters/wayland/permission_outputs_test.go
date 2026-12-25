@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	wlr "bnema.dev/go-wayland-bindings/server/wlroutputmanagement"
+	power "bnema.dev/go-wayland-bindings/server/wlroutputpowermanagement"
 	"bnema.dev/wlturbo"
-	wlr "github.com/bnema/go-wayland-bindings/server/wlroutputmanagement"
-	power "github.com/bnema/go-wayland-bindings/server/wlroutputpowermanagement"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"

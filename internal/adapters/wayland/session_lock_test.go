@@ -7,11 +7,11 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
-	lockclient "github.com/bnema/go-wayland-bindings/client/extsessionlock"
+	lockclient "bnema.dev/go-wayland-bindings/client/extsessionlock"
+	"bnema.dev/wlturbo"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/adapters/sessionsecurity"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/wlturbo"
 )
 
 //testpolicy:realtime Server.Run waits on its libwayland epoll fd through the netpoller and Do/Post wake it with an eventfd; that wait is not durably blocked, so synctest.Wait hangs even with no client socket (verified)

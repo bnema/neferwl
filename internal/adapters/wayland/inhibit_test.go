@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/go-wayland-bindings/server/idleinhibit"
-	"github.com/bnema/go-wayland-bindings/server/keyboardshortcutsinhibit"
-	"github.com/bnema/neferwl/internal/ports"
+	"bnema.dev/go-wayland-bindings/server/idleinhibit"
+	"bnema.dev/go-wayland-bindings/server/keyboardshortcutsinhibit"
 	"bnema.dev/wlturbo"
+	"github.com/bnema/neferwl/internal/ports"
 )
 
 type inhibitorProxy struct {

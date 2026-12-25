@@ -4,13 +4,13 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/extsessionlock"
+	"bnema.dev/go-wayland-bindings/server/linuxdrmsyncobj"
+	"bnema.dev/go-wayland-bindings/server/viewporter"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/wlrlayershell"
+	"bnema.dev/go-wayland-bindings/server/xdgshell"
 	"bnema.dev/wlturbo"
-	"github.com/bnema/go-wayland-bindings/server/extsessionlock"
-	"github.com/bnema/go-wayland-bindings/server/linuxdrmsyncobj"
-	"github.com/bnema/go-wayland-bindings/server/viewporter"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/wlrlayershell"
-	"github.com/bnema/go-wayland-bindings/server/xdgshell"
 	"golang.org/x/sys/unix"
 )
 

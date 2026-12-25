@@ -10,10 +10,10 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
-	client "github.com/bnema/go-wayland-bindings/client/wlroutputmanagement"
+	client "bnema.dev/go-wayland-bindings/client/wlroutputmanagement"
 
+	wlr "bnema.dev/go-wayland-bindings/server/wlroutputmanagement"
 	"bnema.dev/wlturbo"
-	wlr "github.com/bnema/go-wayland-bindings/server/wlroutputmanagement"
 	"github.com/bnema/neferwl/internal/adapters/config"
 )
 

@@ -10,9 +10,9 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
+	dl "bnema.dev/go-wayland-bindings/server/drmlease"
 	"bnema.dev/purego-libwayland/server"
 	"bnema.dev/wlturbo"
-	dl "github.com/bnema/go-wayland-bindings/server/drmlease"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"

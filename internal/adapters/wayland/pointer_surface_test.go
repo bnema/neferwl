@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/bnema/go-wayland-bindings/server/cursorshape"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/xdgshell"
+	"bnema.dev/go-wayland-bindings/server/cursorshape"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/xdgshell"
+	"bnema.dev/wlturbo"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
-	"bnema.dev/wlturbo"
 )
 
 // surfacePointer is a real wire client, recording the implicit event target.

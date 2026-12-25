@@ -6,9 +6,9 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
-	ext "github.com/bnema/go-wayland-bindings/server/extworkspace"
-	"github.com/bnema/neferwl/internal/ports"
+	ext "bnema.dev/go-wayland-bindings/server/extworkspace"
 	"bnema.dev/wlturbo"
+	"github.com/bnema/neferwl/internal/ports"
 )
 
 // protectedWorkspaceEvents is a real wire client recorder. Child inventory

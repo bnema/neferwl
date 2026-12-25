@@ -3,8 +3,8 @@ package wayland
 import (
 	"testing"
 
-	cm "github.com/bnema/go-wayland-bindings/server/colormanagement"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	cm "bnema.dev/go-wayland-bindings/server/colormanagement"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/ports"
 )
 

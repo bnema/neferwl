@@ -3,9 +3,9 @@ package wayland
 import (
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/pointergestures"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/pointergestures"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
 	"github.com/bnema/neferwl/internal/ports"
 )

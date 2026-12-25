@@ -13,14 +13,14 @@ import (
 	"bnema.dev/zerowrap"
 	"github.com/bnema/neferwl/internal/domain"
 
-	lockclient "github.com/bnema/go-wayland-bindings/client/extsessionlock"
+	lockclient "bnema.dev/go-wayland-bindings/client/extsessionlock"
 
-	clientcore "github.com/bnema/go-wayland-bindings/client/wayland"
+	clientcore "bnema.dev/go-wayland-bindings/client/wayland"
 
-	captureclient "github.com/bnema/go-wayland-bindings/client/wlrscreencopy"
+	captureclient "bnema.dev/go-wayland-bindings/client/wlrscreencopy"
 
+	clientxdg "bnema.dev/go-wayland-bindings/client/xdgshell"
 	"bnema.dev/wlturbo"
-	clientxdg "github.com/bnema/go-wayland-bindings/client/xdgshell"
 	"github.com/bnema/neferwl/internal/adapters/config"
 	"github.com/bnema/neferwl/internal/adapters/vulkan"
 	"golang.org/x/sys/unix"

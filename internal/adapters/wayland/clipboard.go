@@ -1,10 +1,10 @@
 package wayland
 
 import (
+	"bnema.dev/go-wayland-bindings/server/extdatacontrol"
+	"bnema.dev/go-wayland-bindings/server/primaryselection"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/extdatacontrol"
-	"github.com/bnema/go-wayland-bindings/server/primaryselection"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
 )

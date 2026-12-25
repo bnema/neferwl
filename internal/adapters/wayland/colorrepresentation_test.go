@@ -3,8 +3,8 @@ package wayland
 import (
 	"testing"
 
-	cr "github.com/bnema/go-wayland-bindings/server/colorrepresentation"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	cr "bnema.dev/go-wayland-bindings/server/colorrepresentation"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 )
 
 func TestColorRepresentationProtocol(t *testing.T) {

@@ -3,10 +3,10 @@ package wayland
 import (
 	"math"
 
+	"bnema.dev/go-wayland-bindings/server/fractionalscale"
+	"bnema.dev/go-wayland-bindings/server/viewporter"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 	"bnema.dev/purego-libwayland/server"
-	"github.com/bnema/go-wayland-bindings/server/fractionalscale"
-	"github.com/bnema/go-wayland-bindings/server/viewporter"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
 	"github.com/bnema/neferwl/internal/domain"
 )
 

@@ -6,8 +6,8 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
+	wlr "bnema.dev/go-wayland-bindings/server/wlroutputmanagement"
 	"bnema.dev/purego-libwayland/server"
-	wlr "github.com/bnema/go-wayland-bindings/server/wlroutputmanagement"
 )
 
 type outputConfiguration struct {

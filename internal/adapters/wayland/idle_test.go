@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/server/extidlenotify"
+	"bnema.dev/go-wayland-bindings/server/idleinhibit"
+	"bnema.dev/go-wayland-bindings/server/wlroutputpowermanagement"
 	"bnema.dev/wlturbo"
-	"github.com/bnema/go-wayland-bindings/server/extidlenotify"
-	"github.com/bnema/go-wayland-bindings/server/idleinhibit"
-	"github.com/bnema/go-wayland-bindings/server/wlroutputpowermanagement"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/domain"
 	portsmocks "github.com/bnema/neferwl/internal/mocks/ports"

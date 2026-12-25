@@ -12,13 +12,13 @@ import (
 
 	"github.com/bnema/neferwl/internal/domain"
 
-	source "github.com/bnema/go-wayland-bindings/server/extimagecapturesource"
+	source "bnema.dev/go-wayland-bindings/server/extimagecapturesource"
 
-	ext "github.com/bnema/go-wayland-bindings/server/extimagecopycapture"
-	"github.com/bnema/go-wayland-bindings/server/wayland"
+	ext "bnema.dev/go-wayland-bindings/server/extimagecopycapture"
+	"bnema.dev/go-wayland-bindings/server/wayland"
 
+	wlr "bnema.dev/go-wayland-bindings/server/wlrscreencopy"
 	"bnema.dev/wlturbo"
-	wlr "github.com/bnema/go-wayland-bindings/server/wlrscreencopy"
 	"github.com/bnema/neferwl/internal/adapters/logging"
 	"github.com/bnema/neferwl/internal/ports"
 	"golang.org/x/sys/unix"

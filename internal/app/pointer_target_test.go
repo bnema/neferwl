@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
+	clientcore "bnema.dev/go-wayland-bindings/client/wayland"
+	clientxdg "bnema.dev/go-wayland-bindings/client/xdgshell"
 	"bnema.dev/wlturbo"
-	clientcore "github.com/bnema/go-wayland-bindings/client/wayland"
-	clientxdg "github.com/bnema/go-wayland-bindings/client/xdgshell"
 	"golang.org/x/sys/unix"
 )
 

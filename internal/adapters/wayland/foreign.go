@@ -4,8 +4,8 @@ import (
 	"crypto/rand"
 	"slices"
 
-	"github.com/bnema/go-wayland-bindings/server/wayland"
-	"github.com/bnema/go-wayland-bindings/server/xdgforeign"
+	"bnema.dev/go-wayland-bindings/server/wayland"
+	"bnema.dev/go-wayland-bindings/server/xdgforeign"
 	"bnema.dev/purego-libwayland/server"
 )
 

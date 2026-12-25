@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	lockclient "bnema.dev/go-wayland-bindings/client/extsessionlock"
+	clientcore "bnema.dev/go-wayland-bindings/client/wayland"
+	clientxdg "bnema.dev/go-wayland-bindings/client/xdgshell"
 	"bnema.dev/wlturbo"
-	lockclient "github.com/bnema/go-wayland-bindings/client/extsessionlock"
-	clientcore "github.com/bnema/go-wayland-bindings/client/wayland"
-	clientxdg "github.com/bnema/go-wayland-bindings/client/xdgshell"
 
 	"github.com/bnema/neferwl/internal/adapters/config"
 	"github.com/bnema/neferwl/internal/domain"
