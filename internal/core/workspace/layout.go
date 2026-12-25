@@ -662,9 +662,10 @@ func (w *Workspace) AppendLayout(dst []Placement) []Placement {
 	return result
 }
 
-// setVisibleNeighbors reserves client space only for shared lines that
-// are actually in the usable area. A scrolled-off, hidden or under-panel
-// tile cannot give a lone visible tile a border (or shrink its client).
+// setVisibleNeighbors marks the lines a visible tile shares with another in
+// the usable area: a scrolled-off, hidden or under-panel tile cannot give a
+// lone visible tile a line. It sets the insets too: without gaps they follow
+// those lines, with gaps every tile but a fullscreen one has all four.
 func setVisibleNeighbors(tiles []Placement, gap int, area Rect) {
 	visible := func(p Placement) bool {
 		return !p.Hidden && !p.Fullscreen && p.Rect.Overlaps(area)
@@ -673,6 +674,11 @@ func setVisibleNeighbors(tiles []Placement, gap int, area Rect) {
 	for i := range tiles {
 		a := &tiles[i]
 		a.Neighbors, a.Inset = 0, 0
+		// With gaps a tile has its whole border in view or not, so
+		// scrolling never changes its client size.
+		if gap != 0 && !a.Fullscreen {
+			a.Inset = domain.SideAll
+		}
 		if !visible(*a) {
 			continue
 		}
@@ -693,11 +699,8 @@ func setVisibleNeighbors(tiles []Placement, gap int, area Rect) {
 				a.Neighbors |= domain.SideTop
 			}
 		}
-		a.Inset = a.Neighbors
 		if gap == 0 {
-			a.Inset &= domain.SideRight | domain.SideBottom
-		} else {
-			a.Inset = domain.SideAll
+			a.Inset = a.Neighbors & (domain.SideRight | domain.SideBottom)
 		}
 	}
 }

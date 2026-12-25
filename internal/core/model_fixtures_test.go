@@ -216,6 +216,9 @@ func setVisibleNeighbors(tiles []Placement, gap int, area Rect) {
 	for i := range tiles {
 		a := &tiles[i]
 		a.Neighbors, a.Inset = 0, 0
+		if gap != 0 && !a.Fullscreen {
+			a.Inset = domain.SideAll
+		}
 		if !visible(*a) {
 			continue
 		}
@@ -236,11 +239,8 @@ func setVisibleNeighbors(tiles []Placement, gap int, area Rect) {
 				a.Neighbors |= domain.SideTop
 			}
 		}
-		a.Inset = a.Neighbors
 		if gap == 0 {
-			a.Inset &= domain.SideRight | domain.SideBottom
-		} else {
-			a.Inset = domain.SideAll
+			a.Inset = a.Neighbors & (domain.SideRight | domain.SideBottom)
 		}
 	}
 }
