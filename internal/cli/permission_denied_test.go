@@ -74,12 +74,28 @@ func TestPermissionDeniedList(t *testing.T) {
 	from, _ := deniedFixture(t, domain.CapKeyboard, exes...)
 	path := permFile(t, exes[1]+" keyboard\n", 0o644)
 	code, out, errOut := runDenied(t, trustedUser(t, false), "", "--file", path, "--from", from)
-	if code != 0 || errOut != "" || !strings.HasSuffix(out, "\n1. true ("+exes[0]+"): keyboard\n") || strings.Contains(out, "Allow") {
+	if code != 0 || errOut != "" || !strings.HasSuffix(out, "\n1. true: keyboard\n   Type as a virtual keyboard\n   "+exes[0]+"\n") || strings.Contains(out, "Allow") {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	empty := filepath.Join(t.TempDir(), "denied")
 	if code, out, _ := runDenied(t, trustedUser(t, false), "", "--file", path, "--from", empty); code != 0 || !strings.Contains(out, "no denied program") {
 		t.Fatalf("empty: code %d, stdout %q", code, out)
+	}
+}
+
+// Each refused cap is described on its own line.
+func TestPermissionDeniedSeveralCaps(t *testing.T) {
+	exe := rootExes[0]
+	from, _ := deniedFixture(t, domain.CapCapture|domain.CapKeyboard|domain.CapAdmin, exe)
+	path := permFile(t, "", 0o644)
+	code, out, _ := runDenied(t, trustedUser(t, true), "", "--file", path, "--from", from)
+	for _, want := range []string{
+		"\n1. true: capture, admin, keyboard\n   Capture the screen\n   Run administrative commands, such as starting programs\n   Type as a virtual keyboard\n   " + exe + "\n   admin is granted only by hand: ",
+		"Allow all of:\n  capture, keyboard: " + exe + "\n?",
+	} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("code %d, stdout %q, want %q", code, out, want)
+		}
 	}
 }
 
@@ -93,11 +109,11 @@ func TestPermissionDeniedGrants(t *testing.T) {
 		out           string
 		want          func(path string, ids []string) []string
 	}{
-		{"allow all", "1\n", domain.CapClipboard, "Allow all of:\n  " + exes[0] + " clipboard\n  " + exes[1] + " clipboard\n?",
+		{"allow all", "1\n", domain.CapClipboard, "Allow all of:\n  clipboard: " + exes[0] + "\n  clipboard: " + exes[1] + "\n?",
 			func(path string, ids []string) []string {
 				return []string{neferwlBin, "permission", "add", "--file", path, "--for", "1h", "--expect-id", ids[0], "--expect-id", ids[1], "--", exes[0], "clipboard", exes[1], "clipboard"}
 			}},
-		{"one by one", "c\nn\na\n", domain.CapKeyboard, "Allow " + exes[0],
+		{"one by one", "c\nn\na\n", domain.CapKeyboard, "1. Allow keyboard for true? ",
 			func(path string, ids []string) []string {
 				return []string{neferwlBin, "permission", "add", "--file", path, "--expect-id", ids[1], "--", exes[1], "keyboard"}
 			}},
@@ -131,7 +147,7 @@ func TestPermissionDeniedUntrusted(t *testing.T) {
 	untrusted := asUser(t, 1000)
 	untrusted.EXPECT().Interactive().Return(true)
 	code, out, _ := runDenied(t, untrusted, "", "--file", path, "--from", from)
-	if code != 0 || strings.Contains(out, "Allow all") || !strings.Contains(out, "warning:") || !strings.Contains(out, "Allow "+temp[0]) {
+	if code != 0 || strings.Contains(out, "Allow all") || !strings.Contains(out, "   "+temp[0]+"\n   ⚠ This file can be replaced without root rights.\nAllow keyboard for tool? ") {
 		t.Fatalf("untrusted: code %d, stdout %q", code, out)
 	}
 }
@@ -152,7 +168,7 @@ func TestPermissionDeniedSymlinkUnsafe(t *testing.T) {
 		path := permFile(t, "", 0o644)
 		// End of input: no grant, and no "allow all" offered.
 		code, out, _ := runDenied(t, trustedUser(t, true), "a", "--file", path, "--from", from)
-		if code != 0 || strings.Contains(out, "Allow all") || !strings.Contains(out, "   warning: ") {
+		if code != 0 || strings.Contains(out, "Allow all") || !strings.Contains(out, "\n   ⚠ ") {
 			t.Fatalf("%s: code %d, stdout %q", exe, code, out)
 		}
 	}

@@ -62,16 +62,24 @@ func (p permCmd) denied(argv []string) error {
 		_, err := fmt.Fprintln(p.env.Stdout, "no denied program waits for a permission")
 		return err
 	}
-	if _, err := fmt.Fprintln(p.env.Stdout, "Programs the desktop refused. Any program running as you can add entries to this list: check every program and permission before you allow it."); err != nil {
+	if _, err := fmt.Fprintln(p.env.Stdout, "Programs the desktop refused. Check each one: any program you run can add entries to this list."); err != nil {
 		return err
 	}
 	for i, d := range progs {
 		caps := d.grantable | d.manual
-		if _, err := fmt.Fprintf(p.env.Stdout, "%d. %s (%s): %s\n", i+1, filepath.Base(d.Exe), d.Exe, caps.CSV()); err != nil {
+		if _, err := fmt.Fprintf(p.env.Stdout, "%d. %s: %s\n", i+1, filepath.Base(d.Exe), strings.Join(caps.Names(), ", ")); err != nil {
+			return err
+		}
+		for _, desc := range caps.Descriptions() {
+			if _, err := fmt.Fprintf(p.env.Stdout, "   %s%s\n", strings.ToUpper(desc[:1]), desc[1:]); err != nil {
+				return err
+			}
+		}
+		if _, err := fmt.Fprintf(p.env.Stdout, "   %s\n", d.Exe); err != nil {
 			return err
 		}
 		if d.warning != "" {
-			if _, err := fmt.Fprintf(p.env.Stdout, "   warning: %s\n", displayPath(d.warning)); err != nil {
+			if _, err := fmt.Fprintf(p.env.Stdout, "   ⚠ %s\n", displayPath(d.warning)); err != nil {
 				return err
 			}
 		}
@@ -115,10 +123,14 @@ func (p permCmd) stillDenied(recorded []permissions.Denial, pol *permissions.Pol
 // unsafe says why granting exe is unsafe, or "" when only root can replace
 // it and the path is its canonical file.
 func (p permCmd) unsafe(exe string) string {
-	if trust, msg := permissions.CanonicalTrust(exe, p.priv.ExeOwner()); trust != permissions.TrustTrusted {
+	switch trust, msg := permissions.CanonicalTrust(exe, p.priv.ExeOwner()); trust {
+	case permissions.TrustTrusted:
+		return ""
+	case permissions.TrustReplaceable:
+		return "This file can be replaced without root rights."
+	default:
 		return msg
 	}
-	return ""
 }
 
 // manualCaps is the caps argument that grants c by hand: input needs admin.
@@ -166,7 +178,7 @@ func (p permCmd) offer(progs []deniedProgram, file string) error {
 	if len(safe) > 0 {
 		names := make([]string, len(safe))
 		for i, d := range safe {
-			names[i] = d.Exe + " " + d.grantable.CSV()
+			names[i] = strings.Join(d.grantable.Names(), ", ") + ": " + d.Exe
 		}
 		question := "Allow all of:\n  " + strings.Join(names, "\n  ") + "\n? [a]lways, [1]h, [24]h, [c]hoose one by one, [N]o: "
 		answer, err := p.ask(in, question)
@@ -181,11 +193,15 @@ func (p permCmd) offer(progs []deniedProgram, file string) error {
 			return nil
 		}
 	}
-	for _, d := range progs {
+	for i, d := range progs {
 		if d.grantable == 0 {
 			continue
 		}
-		answer, err := p.ask(in, fmt.Sprintf("Allow %s %s? [a]lways, [1]h, [24]h, [N]o: ", d.Exe, d.grantable.CSV()))
+		number := "" // tells apart programs with the same name
+		if len(progs) > 1 {
+			number = strconv.Itoa(i+1) + ". "
+		}
+		answer, err := p.ask(in, fmt.Sprintf("%sAllow %s for %s? [a]lways, [1]h, [24]h, [N]o: ", number, strings.Join(d.grantable.Names(), ", "), filepath.Base(d.Exe)))
 		if err != nil {
 			return err
 		}

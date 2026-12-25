@@ -157,17 +157,20 @@ func answer(action string) func(context.Context, *promptHarness, string, []strin
 	}
 }
 
-func promptArgv(body string) []string {
-	return []string{"--app-name=neferwl", "--urgency=critical", "--expire-time=0", "--wait", "-A", "1h=Allow for 1 hour", "-A", "24h=Allow for 24 hours", "-A", "always=Always allow", "--", "NeferWL blocked a program", body}
+func promptArgv(title, body string) []string {
+	return []string{"--app-name=neferwl", "--urgency=critical", "--expire-time=0", "--wait", "-A", "1h=Allow for 1 hour", "-A", "24h=Allow for 24 hours", "-A", "always=Always allow", "--", title, body}
 }
 
-func batchArgv(body string) []string {
-	return []string{"--app-name=neferwl", "--urgency=critical", "--expire-time=0", "--wait", "-A", "always=Always allow all", "-A", "1h=Allow all for 1 hour", "-A", "each=Choose one by one", "--", "NeferWL blocked a program", body}
+func batchArgv(title, body string) []string {
+	return []string{"--app-name=neferwl", "--urgency=critical", "--expire-time=0", "--wait", "-A", "always=Always allow all", "-A", "1h=Allow all for 1 hour", "-A", "each=Choose one by one", "--", title, body}
 }
 
-func plainArgv(body string) []string {
-	return []string{"--app-name=neferwl", "--", "NeferWL blocked a program", body}
+func plainArgv(title, body string) []string {
+	return []string{"--app-name=neferwl", "--", title, body}
 }
+
+// capturePrompt is the prompt for testExe refused screen capture.
+var capturePrompt = call{testNotifySend, promptArgv("Screen capture blocked", "neferwl-test-app wants to capture the screen.\n"+testExe)}
 
 func assertCalls(t *testing.T, got []call, want ...call) {
 	t.Helper()
@@ -200,7 +203,7 @@ func TestPermissionPromptGrants(t *testing.T) {
 				synctest.Wait()
 				grant := append(append([]string{"/usr/bin/neferwl", "permission", "add"}, tc.flags...), "--expect-id", "1:2", "--", testExe, "capture")
 				assertCalls(t, h.stop(),
-					call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: screen capture.")},
+					capturePrompt,
 					call{testPkexec, grant},
 				)
 			})
@@ -209,16 +212,16 @@ func TestPermissionPromptGrants(t *testing.T) {
 }
 
 func TestPermissionPromptCapDescriptions(t *testing.T) {
-	for c, desc := range map[domain.Caps]string{
-		domain.CapCapture:     "screen capture",
-		domain.CapKeyboard:    "type as a virtual keyboard",
-		domain.CapPointer:     "move and click as a virtual pointer",
-		domain.CapInputMethod: "act as an input method: read text around the cursor and intercept keyboard input",
-		domain.CapClipboard:   "read and set the clipboard of every app",
-		domain.CapWindows:     "list, focus and close windows and switch workspaces",
-		domain.CapOutputs:     "output configuration and power",
-		domain.CapRead:        "read compositor state",
-		domain.CapAct:         "control windows",
+	for c, want := range map[domain.Caps][2]string{
+		domain.CapCapture:     {"Screen capture blocked", "capture the screen"},
+		domain.CapKeyboard:    {"Virtual keyboard blocked", "type as a virtual keyboard"},
+		domain.CapPointer:     {"Virtual pointer blocked", "move and click as a virtual pointer"},
+		domain.CapInputMethod: {"Input method blocked", "read text around the cursor and intercept keyboard input"},
+		domain.CapClipboard:   {"Clipboard access blocked", "read and set the clipboard of every app"},
+		domain.CapWindows:     {"Window management blocked", "list, focus and close windows and switch workspaces"},
+		domain.CapOutputs:     {"Display settings access blocked", "change display settings and power"},
+		domain.CapRead:        {"Compositor state access blocked", "read compositor state"},
+		domain.CapAct:         {"Window control blocked", "control windows"},
 	} {
 		t.Run(c.Names()[0], func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -227,7 +230,7 @@ func TestPermissionPromptCapDescriptions(t *testing.T) {
 				h.deny(testExe, c)
 				<-time.After(promptGroupWindow)
 				synctest.Wait()
-				assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: " + desc + ".")})
+				assertCalls(t, h.stop(), call{testNotifySend, promptArgv(want[0], "neferwl-test-app wants to "+want[1]+".\n"+testExe)})
 			})
 		})
 	}
@@ -253,10 +256,9 @@ func TestPermissionPromptDedupe(t *testing.T) {
 		h.deny(testExe, domain.CapCapture)
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
-		capture := promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")
-		assertCalls(t, h.stop(), call{testNotifySend, capture},
-			call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: type as a virtual keyboard.")},
-			call{testNotifySend, capture})
+		assertCalls(t, h.stop(), capturePrompt,
+			call{testNotifySend, promptArgv("Virtual keyboard blocked", "neferwl-test-app wants to type as a virtual keyboard.\n"+testExe)},
+			capturePrompt)
 	})
 }
 
@@ -316,9 +318,9 @@ func TestPermissionPromptTimeout(t *testing.T) {
 }
 
 func TestPermissionPromptGrantFailures(t *testing.T) {
-	prompt := call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ")" + " was denied access to: screen capture.")}
+	prompt := capturePrompt
 	grant := call{testPkexec, []string{"/usr/bin/neferwl", "permission", "add", "--expect-id", "1:2", "--", testExe, "capture"}}
-	fallback := call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant. Is a polkit authentication agent running? Run: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '" + testExe + "' 'capture'")}
+	fallback := call{testNotifySend, plainArgv("Screen capture blocked", "neferwl-test-app: Could not grant. Is a polkit authentication agent running? Run: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '"+testExe+"' 'capture'")}
 	for _, tc := range []struct {
 		name    string
 		code    int
@@ -395,8 +397,8 @@ func TestPermissionPromptNotGrantable(t *testing.T) {
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
 		assertCalls(t, h.stop(),
-			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '" + testExe + "' 'input,admin'")},
-			call{testNotifySend, plainArgv("other (/usr/bin/other) was blocked.\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '/usr/bin/other' 'admin'")},
+			call{testNotifySend, plainArgv("Input injection blocked", "neferwl-test-app wants to inject keyboard and pointer input.\n"+testExe+"\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '"+testExe+"' 'input,admin'")},
+			call{testNotifySend, plainArgv("Administrative access blocked", "other wants to run administrative commands, such as starting programs.\n/usr/bin/other\nRun: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '/usr/bin/other' 'admin'")},
 		)
 	})
 }
@@ -413,8 +415,8 @@ func TestPermissionPromptMarkup(t *testing.T) {
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
 		assertCalls(t, h.stop(),
-			call{testNotifySend, promptArgv(`a\\074&amp;&lt;b&gt; (/usr/bin/a\\074&amp;&lt;b&gt;) was denied access to: screen capture.`)},
-			call{testNotifySend, plainArgv("Path too long to display safely; use `sudo neferwl permission add` in a terminal.")},
+			call{testNotifySend, promptArgv("Screen capture blocked", `a\\074&amp;&lt;b&gt; wants to capture the screen.`+"\n"+`/usr/bin/a\\074&amp;&lt;b&gt;`)},
+			call{testNotifySend, plainArgv("Screen capture blocked", "Path too long to display safely; use `sudo neferwl permission add` in a terminal.")},
 		)
 	})
 }
@@ -450,9 +452,8 @@ func TestPermissionPromptExecutableTrust(t *testing.T) {
 				synctest.Wait()
 				<-time.After(promptGroupWindow)
 				synctest.Wait()
-				shown := filepath.Base(tc.path) + " (" + tc.path + ")"
 				if tc.actionable {
-					assertCalls(t, h.stop(), call{testNotifySend, promptArgv(shown + " was denied access to: screen capture.\n" + writableWarning)})
+					assertCalls(t, h.stop(), call{testNotifySend, promptArgv("Screen capture blocked", "app wants to capture the screen.\n"+shortPath(tc.path, "")+"\n"+writableWarning)})
 				} else {
 					assertCalls(t, h.stop())
 				}
@@ -494,9 +495,9 @@ func TestPermissionPromptTimedFallbackQuotesArgv(t *testing.T) {
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
 		assertCalls(t, h.stop(),
-			call{testNotifySend, promptArgv(`a '$(not-a-command);\\074&lt;&amp; (/usr/bin/a '$(not-a-command);\\074&lt;&amp;) was denied access to: screen capture.`)},
-			call{testNotifySend, plainArgv(`a '$(not-a-command);\\074&lt;&amp; (/usr/bin/a '$(not-a-command);\\074&lt;&amp;) was blocked.` + "\n" +
-				`Could not grant. Is a polkit authentication agent running? Run: sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '24h' '--expect-id' '1:2' '--' '/usr/bin/a '\\''$(not-a-command);\\074&lt;&amp;' 'capture'`)},
+			call{testNotifySend, promptArgv("Screen capture blocked", `a '$(not-a-command);\\074&lt;&amp; wants to capture the screen.`+"\n"+`/usr/bin/a '$(not-a-command);\\074&lt;&amp;`)},
+			call{testNotifySend, plainArgv("Screen capture blocked",
+				`a '$(not-a-command);\\074&lt;&amp;: Could not grant. Is a polkit authentication agent running? Run: sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '24h' '--expect-id' '1:2' '--' '/usr/bin/a '\\''$(not-a-command);\\074&lt;&amp;' 'capture'`)},
 		)
 	})
 }
@@ -554,9 +555,9 @@ func TestPermissionPromptGroupsDenials(t *testing.T) {
 		<-time.After(time.Second)
 		synctest.Wait()
 		assertCalls(t, h.stop(),
-			call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to:\n• screen capture\n• type as a virtual keyboard\nFor other denied permissions, run: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '" + testExe + "' 'input,admin'")},
+			call{testNotifySend, promptArgv("3 permissions blocked", "neferwl-test-app wants to:\n• capture the screen\n• type as a virtual keyboard\n• inject keyboard and pointer input (terminal only)\n"+testExe+"\nFor terminal-only permissions, run: sudo '/usr/bin/neferwl' 'permission' 'add' '--expect-id' '1:2' '--' '"+testExe+"' 'input,admin'")},
 			call{testPkexec, []string{neferwlBin, "permission", "add", "--for", "1h", "--expect-id", "1:2", "--", testExe, "capture,keyboard"}},
-			call{testNotifySend, plainArgv("neferwl-test-app (" + testExe + ") was blocked.\nCould not grant. Is a polkit authentication agent running? Run: sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--expect-id' '1:2' '--' '" + testExe + "' 'capture,keyboard'")},
+			call{testNotifySend, plainArgv("2 permissions blocked", "neferwl-test-app: Could not grant. Is a polkit authentication agent running? Run: sudo '/usr/bin/neferwl' 'permission' 'add' '--for' '1h' '--expect-id' '1:2' '--' '"+testExe+"' 'capture,keyboard'")},
 		)
 	})
 }
@@ -723,7 +724,7 @@ func TestPermissionPromptRestatsBeforeGrant(t *testing.T) {
 				h.deny(testExe, domain.CapCapture)
 				<-time.After(promptGroupWindow)
 				synctest.Wait()
-				assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")})
+				assertCalls(t, h.stop(), capturePrompt)
 				if !strings.Contains(h.log.String(), `"level":"warn"`) || !strings.Contains(h.log.String(), "executable identity changed") {
 					t.Fatalf("missing identity warning: %s", h.log)
 				}
@@ -774,7 +775,7 @@ func TestPermissionPromptIdentityMismatchDoesNotChargeLimits(t *testing.T) {
 		h.deny(testExe, domain.CapCapture)
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
-		assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")})
+		assertCalls(t, h.stop(), capturePrompt)
 	})
 }
 
@@ -800,8 +801,8 @@ func TestPermissionPromptSymlinkOnlyShowsIdentityBoundHint(t *testing.T) {
 		synctest.Wait()
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
-		assertCalls(t, h.stop(), call{testNotifySend, plainArgv("link (" + path + ") was denied access to: screen capture.\n" +
-			"Warning: the executable path could not be verified as canonical; no automatic grant was offered.\nRun: " +
+		assertCalls(t, h.stop(), call{testNotifySend, plainArgv("Screen capture blocked", "link wants to capture the screen.\n"+shortPath(path, "")+"\n"+
+			unverifiedPathWarning+"\nRun: "+
 			sudoHint(grantArgs(promptKey{path, dev, ino}, "capture", "")))})
 	})
 }
@@ -818,7 +819,7 @@ func TestPermissionPromptRejectsActionWhenTrustDeteriorates(t *testing.T) {
 		h.deny(testExe, domain.CapCapture)
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
-		assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")})
+		assertCalls(t, h.stop(), capturePrompt)
 	})
 }
 
@@ -848,9 +849,9 @@ func TestPermissionPromptStartupBatch(t *testing.T) {
 		synctest.Wait()
 		args := []string{neferwlBin, "permission", "add", "--expect-id", "1:2", "--expect-id", "1:2", "--", "/usr/bin/a", "clipboard", "/usr/bin/b", "keyboard"}
 		assertCalls(t, h.stop(),
-			call{testNotifySend, batchArgv("2 programs were blocked:\n• a (/usr/bin/a): clipboard\n• b (/usr/bin/b): input, keyboard\nSome permissions need a terminal: run neferwl permission denied.")},
+			call{testNotifySend, batchArgv("2 programs blocked", "• Clipboard access: /usr/bin/a\n• Input injection, virtual keyboard: /usr/bin/b\nSome permissions need a terminal: run neferwl permission denied.")},
 			call{testPkexec, args},
-			call{testNotifySend, plainArgv("Programs were blocked.\nCould not grant. Is a polkit authentication agent running? Run: " + sudoHint(args))},
+			call{testNotifySend, plainArgv("2 programs blocked", "Could not grant. Is a polkit authentication agent running? Run: "+sudoHint(args))},
 		)
 		if logs := h.log.String(); !strings.Contains(logs, "no polkit authentication agent") {
 			t.Fatalf("missing polkit hint:\n%s", logs)
@@ -867,7 +868,7 @@ func TestPermissionPromptAfterStartupWindow(t *testing.T) {
 		h.deny(testExe, domain.CapCapture)
 		<-time.After(promptGroupWindow)
 		synctest.Wait()
-		assertCalls(t, h.stop(), call{testNotifySend, promptArgv("neferwl-test-app (" + testExe + ") was denied access to: screen capture.")})
+		assertCalls(t, h.stop(), capturePrompt)
 	})
 }
 
@@ -896,9 +897,9 @@ func TestPermissionPromptBatchChooseEach(t *testing.T) {
 		<-time.After(promptStartupWindow)
 		synctest.Wait()
 		assertCalls(t, h.stop(),
-			call{testNotifySend, batchArgv("2 programs were blocked:\n• a (/usr/bin/a): clipboard\n• b (/home/u/b): keyboard ⚠ user-writable file: choose one by one")},
-			call{testNotifySend, promptArgv("a (/usr/bin/a) was denied access to: read and set the clipboard of every app.")},
-			call{testNotifySend, promptArgv("b (/home/u/b) was denied access to: type as a virtual keyboard.\n" + writableWarning)},
+			call{testNotifySend, batchArgv("2 programs blocked", "• Clipboard access: /usr/bin/a\n• Virtual keyboard: /home/u/b ⚠ user-writable file: choose one by one")},
+			call{testNotifySend, promptArgv("Clipboard access blocked", "a wants to read and set the clipboard of every app.\n/usr/bin/a")},
+			call{testNotifySend, promptArgv("Virtual keyboard blocked", "b wants to type as a virtual keyboard.\n/home/u/b\n"+writableWarning)},
 			call{testPkexec, []string{neferwlBin, "permission", "add", "--expect-id", "1:2", "--", "/home/u/b", "keyboard"}},
 		)
 	})
@@ -915,11 +916,88 @@ func TestPermissionPromptBatchSplits(t *testing.T) {
 		<-time.After(promptStartupWindow)
 		synctest.Wait()
 		got := h.stop()
-		// Workers run concurrently: order the calls by body.
-		slices.SortFunc(got, func(a, b call) int { return strings.Compare(a.args[len(a.args)-1], b.args[len(b.args)-1]) })
-		if len(got) != 2 || !strings.HasPrefix(got[0].args[len(got[0].args)-1], fmt.Sprintf("%d programs", promptBatchMax)) ||
-			got[1].args[len(got[1].args)-1] != "t8 (/usr/bin/t8) was denied access to: screen capture." {
+		// Workers run concurrently: order the calls by title.
+		title := func(c call) string { return c.args[len(c.args)-2] }
+		slices.SortFunc(got, func(a, b call) int { return strings.Compare(title(a), title(b)) })
+		if len(got) != 2 || title(got[0]) != fmt.Sprintf("%d programs blocked", promptBatchMax) ||
+			got[1].args[len(got[1].args)-1] != "t8 wants to capture the screen.\n/usr/bin/t8" {
 			t.Fatalf("unexpected split: %q", got)
 		}
 	})
+}
+
+// A file in the home directory shows its short path; one that cannot be
+// verified gets no button, alone or with others.
+func TestPermissionPromptShortAndUnverifiedPaths(t *testing.T) {
+	const long = "/home/u/.bun/install/global/node_modules/vendor/bin/codex"
+	for _, tc := range []struct {
+		name  string
+		trust permissions.Trust
+		exes  []string
+		want  []string
+	}{
+		{"replaceable", permissions.TrustReplaceable, []string{long},
+			promptArgv("Clipboard access blocked", "codex wants to read and set the clipboard of every app.\n~/.bun/…/vendor/bin/codex\n"+writableWarning)},
+		{"unverifiable", permissions.TrustUnverifiable, []string{long},
+			plainArgv("Clipboard access blocked", "codex wants to read and set the clipboard of every app.\n~/.bun/…/vendor/bin/codex\n⚠ The executable could not be verified; no grant was offered.")},
+		{"unverifiable batch", permissions.TrustUnverifiable, []string{long, "/usr/bin/b"},
+			plainArgv("2 programs blocked", "• Clipboard access: ~/.bun/…/vendor/bin/codex ⚠ unverified path\n• Clipboard access: /usr/bin/b ⚠ unverified path\nSome permissions need a terminal: run neferwl permission denied.")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				exe := newMockpromptExecutables(t)
+				exe.EXPECT().Identity(mock.Anything).Return(1, 2, true)
+				exe.EXPECT().Trust(mock.Anything).Return(tc.trust)
+				h := newPromptHarness(t, answer(""), func(p *PermissionPrompter) {
+					p.executables, p.home, p.startupWindow = exe, "/home/u", promptStartupWindow
+				})
+				h.lookPath("notify-send", testNotifySend, nil)
+				for _, path := range tc.exes {
+					h.deny(path, domain.CapClipboard)
+				}
+				<-time.After(promptStartupWindow)
+				synctest.Wait()
+				assertCalls(t, h.stop(), call{testNotifySend, tc.want})
+			})
+		})
+	}
+}
+
+// Every cap can be named in a title and described in a body.
+func TestPermissionPromptNamesEveryCap(t *testing.T) {
+	for _, name := range domain.CapsEvery.Names() {
+		c, _ := domain.LookupCap(name)
+		if capsLabel(c) == "" || len(c.Descriptions()) != 1 {
+			t.Errorf("%s: label %q, descriptions %q", name, capsLabel(c), c.Descriptions())
+		}
+	}
+}
+
+func TestShortPath(t *testing.T) {
+	const home = "/home/u"
+	for _, tc := range []struct{ name, exe, home, want string }{
+		{"system", "/usr/bin/grim", home, "/usr/bin/grim"},
+		{"home", "/home/u/bin/tool", home, "~/bin/tool"},
+		{"other user", "/home/u2/bin/tool", home, "/home/u2/bin/tool"},
+		{"unknown home", "/home/u/bin/tool", "", "/home/u/bin/tool"},
+		{"long in home", "/home/u/.bun/install/global/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex", home, "~/.bun/…/bin/codex"},
+		{"long system", "/opt/vendor/some-application/releases/current/bin/tool", home, "/opt/…/releases/current/bin/tool"},
+		{"long name", "/opt/a/b/" + strings.Repeat("n", 40), home, "/opt/…/" + strings.Repeat("n", 40)},
+		{"no middle", "/opt/" + strings.Repeat("n", 40), home, "/opt/" + strings.Repeat("n", 40)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shortPath(tc.exe, tc.home); got != tc.want {
+				t.Fatalf("shortPath(%q) = %q, want %q", tc.exe, got, tc.want)
+			}
+		})
+	}
+}
+
+// The prompter takes the home directory from the child environment.
+func TestPermissionPromptHome(t *testing.T) {
+	for env, want := range map[string]string{"HOME=/home/u/": "/home/u", "HOME=/": "", "HOME=rel": "", "X=1": ""} {
+		if p := NewPermissionPrompter(zerowrap.Default(), clock.System{}, nil, []string{env}, nil); p.home != want {
+			t.Errorf("%s: home %q, want %q", env, p.home, want)
+		}
+	}
 }

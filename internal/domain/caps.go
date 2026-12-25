@@ -41,22 +41,23 @@ const CapsAll = CapRead | CapAct | CapInput | CapCapture | CapAdmin
 // CapsEvery is the set of every defined cap.
 const CapsEvery = CapsAll | CapKeyboard | CapPointer | CapInputMethod | CapClipboard | CapWindows | CapOutputs
 
-// capNames lists every cap with its token name, in the fixed display order.
+// capNames lists every cap with its token name and what it lets a program
+// do ("wants to ..."), in the fixed display order.
 var capNames = [...]struct {
-	bit  Caps
-	name string
+	bit        Caps
+	name, desc string
 }{
-	{CapRead, "read"},
-	{CapAct, "act"},
-	{CapInput, "input"},
-	{CapCapture, "capture"},
-	{CapAdmin, "admin"},
-	{CapKeyboard, "keyboard"},
-	{CapPointer, "pointer"},
-	{CapInputMethod, "input-method"},
-	{CapClipboard, "clipboard"},
-	{CapWindows, "windows"},
-	{CapOutputs, "outputs"},
+	{CapRead, "read", "read compositor state"},
+	{CapAct, "act", "control windows"},
+	{CapInput, "input", "inject keyboard and pointer input"},
+	{CapCapture, "capture", "capture the screen"},
+	{CapAdmin, "admin", "run administrative commands, such as starting programs"},
+	{CapKeyboard, "keyboard", "type as a virtual keyboard"},
+	{CapPointer, "pointer", "move and click as a virtual pointer"},
+	{CapInputMethod, "input-method", "read text around the cursor and intercept keyboard input"},
+	{CapClipboard, "clipboard", "read and set the clipboard of every app"},
+	{CapWindows, "windows", "list, focus and close windows and switch workspaces"},
+	{CapOutputs, "outputs", "change display settings and power"},
 }
 
 // ParseCaps parses a comma-separated list of cap names as ParseCapNames
@@ -114,6 +115,18 @@ func (c Caps) Names() []string {
 		}
 	}
 	return names
+}
+
+// Descriptions says what each cap set in c lets a program do, in the order
+// of Names.
+func (c Caps) Descriptions() []string {
+	var descs []string
+	for _, n := range capNames {
+		if c&n.bit != 0 {
+			descs = append(descs, n.desc)
+		}
+	}
+	return descs
 }
 
 // PermissionDenial reports that the client executable Exe was refused the

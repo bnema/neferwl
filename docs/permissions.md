@@ -165,6 +165,11 @@ executable (path, device and inode) within a 3-second window are grouped into
 one notification. During the first 10 seconds of the session, denials wait
 until the end of that window, and programs blocked at startup share one
 notification (up to eight per notification), one short line per program.
+For one program, the title names the refused permission, or counts them if
+there are several; the body says what the program wants to do and where its
+file is. For several programs, the title counts them and each line names the
+permissions and the path. A long path shows only its start and end:
+`neferwl permission denied` shows it whole.
 Notifications with buttons are critical and do not expire: they stay until
 answered (at most 12 hours). **Always allow all** and
 **Allow all for 1 hour** grant, in one `pkexec` call, every listed program
